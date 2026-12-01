@@ -52,6 +52,17 @@
   --chart-slot-5: #b07878;
   --chart-slot-6: #c8b468;
   --chart-other: #5e574c;
+
+  /* project option colours (scripts/option-colors.ts) */
+  --option-h-blue: 250;
+  --option-l-blue: 0;
+  --option-c-blue: 1;
+  --option-h-orange: 45;
+  --option-l-orange: 0.02;
+  --option-c-orange: 1;
+  --option-h-pink: 350;
+  --option-l-pink: -0.08;
+  --option-c-pink: 1;
 }
 
 [data-theme="ember"] {

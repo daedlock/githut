@@ -66,12 +66,15 @@ export function SelectionRoot({
   visible,
   bar,
   children,
+  className,
 }: {
   /** Keys of the rows currently rendered, in display order. */
   visible: readonly number[];
   /** The floating bar; it renders inside the selection context. */
   bar: ReactNode;
   children: ReactNode;
+  /** Layout for the wrapper (e.g. to stay inside a fixed-height flex column). */
+  className?: string;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const anchor = useRef<HTMLElement | null>(null);
@@ -159,10 +162,10 @@ export function SelectionRoot({
 
   return (
     <SelectionContext value={value}>
-      <div ref={root}>
+      <div ref={root} className={className}>
         {children}
         {/* Keep the last rows reachable above the floating bar. */}
-        {count > 0 && <div aria-hidden className="h-16" />}
+        {count > 0 && <div aria-hidden className="h-16 shrink-0" />}
       </div>
       {bar}
     </SelectionContext>
@@ -274,6 +277,10 @@ function BulkActionsContext({
 
 export type BulkRow = {
   selected: boolean;
+  /** Something is selected: every row is a toggle. */
+  active: boolean;
+  /** Toggle this row (e.g. from a row's context menu). */
+  toggle: () => void;
   /** Surface classes for the row's outermost element. */
   className: string;
   /** Spread onto the row's outermost element. */
@@ -294,6 +301,11 @@ export function useBulkRow(number: number): BulkRow | null {
   const active = selected.size > 0;
   return {
     selected: isSelected,
+    active,
+    toggle: () => {
+      const row = document.querySelector<HTMLElement>(`${ROW}[data-bulk-row="${number}"]`);
+      if (row) toggle(row, false);
+    },
     className: cn(
       "group/bulk group relative rounded-lg transition-colors",
       isSelected
@@ -327,7 +339,18 @@ export function useBulkRow(number: number): BulkRow | null {
 }
 
 /** The row's checkbox, absolutely placed in the gutter rows reserve with `pl-10`. */
-export function BulkRowCheckbox({ number, label }: { number: number; label: string }) {
+export function BulkRowCheckbox({
+  number,
+  label,
+  className,
+  tabbable = true,
+}: {
+  number: number;
+  label: string;
+  className?: string;
+  /** False for roving-focus lists, where x selects and the row keeps the one tab stop. */
+  tabbable?: boolean;
+}) {
   const { selected, toggle } = useSelection();
   const checked = selected.has(number);
   return (
@@ -337,10 +360,12 @@ export function BulkRowCheckbox({ number, label }: { number: number; label: stri
         selected.size > 0
           ? "opacity-100"
           : "opacity-0 group-hover/bulk:opacity-100 group-focus-within/bulk:opacity-100 [@media(hover:none)]:opacity-100",
+        className,
       )}
     >
       <Checkbox
         checked={checked}
+        tabIndex={tabbable ? undefined : -1}
         aria-label={label}
         onClick={(event) => {
           // Controlled: the provider owns the state so Shift can extend a range.

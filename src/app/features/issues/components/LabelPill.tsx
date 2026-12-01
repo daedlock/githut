@@ -13,7 +13,8 @@ export function LabelPill({
   size = "sm",
   className,
 }: {
-  label: IssueLabel;
+  /** Any label shape: REST (issues) or GraphQL (projects). */
+  label: Pick<IssueLabel, "name" | "color"> & { id?: string | number; description?: string | null };
   size?: "xs" | "sm";
   className?: string;
 }) {

@@ -28,7 +28,7 @@ type ThemeState = {
 };
 
 const PREF_ORDER: ThemePreference[] = ["light", "dark", "system"];
-const DARK_DATA_THEMES = new Set([
+export const DARK_DATA_THEMES = new Set([
   "main-dark",
   "ember",
   "ember-soft",

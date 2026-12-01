@@ -70,6 +70,17 @@
   --chart-slot-5: #1a756f;
   --chart-slot-6: #5d62ad;
   --chart-other: #657b83;
+
+  /* project option colours (scripts/option-colors.ts) */
+  --option-h-blue: 250;
+  --option-l-blue: 0.08;
+  --option-c-blue: 1;
+  --option-h-orange: 45;
+  --option-l-orange: 0;
+  --option-c-orange: 1;
+  --option-h-pink: 350;
+  --option-l-pink: 0;
+  --option-c-pink: 1;
 }
 
 [data-theme="solarized-dark"] {
@@ -141,4 +152,15 @@
   --chart-slot-5: #43b5ac;
   --chart-slot-6: #9b9fe3;
   --chart-other: #657b83;
+
+  /* project option colours (scripts/option-colors.ts) */
+  --option-h-blue: 260;
+  --option-l-blue: 0;
+  --option-c-blue: 1;
+  --option-h-orange: 55;
+  --option-l-orange: 0;
+  --option-c-orange: 1;
+  --option-h-pink: 350;
+  --option-l-pink: 0;
+  --option-c-pink: 1;
 }

@@ -20,6 +20,8 @@ export type PickerItem = {
   color?: string;
   avatarUrl?: string;
   icon?: ReactNode;
+  /** Section heading this item sits under (items keep their order within it). */
+  group?: string;
 };
 
 export type SidebarPickerProps = {
@@ -41,6 +43,8 @@ export type SidebarPickerProps = {
   closeOnSelect?: boolean;
   side?: "top" | "bottom";
   align?: "start" | "center" | "end";
+  /** With an empty query, 1–9 picks the nth item (shown as a quiet hint). */
+  quickKeys?: boolean;
 };
 
 export function SidebarPicker({
@@ -61,6 +65,7 @@ export function SidebarPicker({
   closeOnSelect,
   side = "bottom",
   align = "end",
+  quickKeys,
 }: SidebarPickerProps) {
   const { canMutate, reason } = useCanMutate();
   const unavailable = disabled || !canMutate;
@@ -88,6 +93,15 @@ export function SidebarPicker({
         i.label.toLowerCase().includes(q) || (i.description?.toLowerCase().includes(q) ?? false),
     );
   }, [items, query]);
+  const groups = useMemo(() => {
+    const out: [string | undefined, PickerItem[]][] = [];
+    for (const item of filtered) {
+      const last = out[out.length - 1];
+      if (last && last[0] === item.group) last[1].push(item);
+      else out.push([item.group, [item]]);
+    }
+    return out;
+  }, [filtered]);
 
   return (
     <Popover open={open} onOpenChange={updateOpen}>
@@ -121,6 +135,22 @@ export function SidebarPicker({
             <input
               value={query}
               onChange={(e) => updateQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (
+                  !quickKeys ||
+                  query ||
+                  !/^[1-9]$/.test(e.key) ||
+                  e.metaKey ||
+                  e.ctrlKey ||
+                  e.altKey
+                )
+                  return;
+                const item = filtered[Number(e.key) - 1];
+                if (!item || unavailable) return;
+                e.preventDefault();
+                onToggle(item.id, !selectedIds.has(item.id));
+                if (closeOnSelect) updateOpen(false);
+              }}
               placeholder={placeholder}
               aria-label={title}
               className={cn(
@@ -143,57 +173,72 @@ export function SidebarPicker({
             ) : filtered.length === 0 ? (
               <CommandEmpty>{emptyText}</CommandEmpty>
             ) : (
-              <CommandGroup>
-                {filtered.map((item) => {
-                  const isSelected = selectedIds.has(item.id);
-                  const isMixed = !isSelected && !!mixedIds?.has(item.id);
-                  return (
-                    <CommandItem
-                      key={item.id}
-                      value={item.id}
-                      style={{ contentVisibility: "auto", containIntrinsicSize: "auto 32px" }}
-                      data-checked={isSelected ? "true" : isMixed ? "mixed" : "false"}
-                      onSelect={() => {
-                        if (unavailable) return;
-                        onToggle(item.id, !isSelected);
-                        if (closeOnSelect) updateOpen(false);
-                      }}
-                      className="gap-2.5 px-2 py-1.5"
-                      disabled={unavailable}
-                    >
-                      {item.icon ? (
-                        <span
-                          aria-hidden
-                          className="flex size-5 shrink-0 items-center justify-center"
-                        >
-                          {item.icon}
-                        </span>
-                      ) : item.color ? (
-                        <span
-                          aria-hidden
-                          className="size-3 shrink-0 rounded-full ring-1 ring-inset ring-black/10 dark:ring-white/10"
-                          style={{ backgroundColor: `#${item.color}` }}
-                        />
-                      ) : item.avatarUrl ? (
-                        <img src={item.avatarUrl} alt="" className="size-5 shrink-0 rounded-full" />
-                      ) : null}
-                      <span className="min-w-0 flex-1 truncate text-caption">{item.label}</span>
-                      {item.description && <span className="hidden" />}
-                      {isMixed ? (
-                        <Minus className="size-3 shrink-0 text-muted-foreground" aria-hidden />
-                      ) : (
-                        <Check
-                          className={cn(
-                            "size-3 shrink-0 transition-opacity duration-75",
-                            isSelected ? "opacity-100 text-[var(--color-success)]" : "opacity-0",
-                          )}
-                          aria-hidden
-                        />
-                      )}
-                    </CommandItem>
-                  );
-                })}
-              </CommandGroup>
+              groups.map(([heading, groupItems]) => (
+                <CommandGroup key={heading ?? "_"} heading={heading}>
+                  {groupItems.map((item) => {
+                    const index = filtered.indexOf(item);
+                    const isSelected = selectedIds.has(item.id);
+                    const isMixed = !isSelected && !!mixedIds?.has(item.id);
+                    return (
+                      <CommandItem
+                        key={item.id}
+                        value={item.id}
+                        style={{ contentVisibility: "auto", containIntrinsicSize: "auto 32px" }}
+                        data-checked={isSelected ? "true" : isMixed ? "mixed" : "false"}
+                        onSelect={() => {
+                          if (unavailable) return;
+                          onToggle(item.id, !isSelected);
+                          if (closeOnSelect) updateOpen(false);
+                        }}
+                        className="gap-2.5 px-2 py-1.5"
+                        disabled={unavailable}
+                      >
+                        {item.icon ? (
+                          <span
+                            aria-hidden
+                            className="flex size-5 shrink-0 items-center justify-center"
+                          >
+                            {item.icon}
+                          </span>
+                        ) : item.color ? (
+                          <span
+                            aria-hidden
+                            className="size-3 shrink-0 rounded-full ring-1 ring-inset ring-black/10 dark:ring-white/10"
+                            style={{ backgroundColor: `#${item.color}` }}
+                          />
+                        ) : item.avatarUrl ? (
+                          <img
+                            src={item.avatarUrl}
+                            alt=""
+                            className="size-5 shrink-0 rounded-full"
+                          />
+                        ) : null}
+                        <span className="min-w-0 flex-1 truncate text-caption">{item.label}</span>
+                        {item.description && <span className="hidden" />}
+                        {quickKeys && !query && index < 9 && (
+                          <span
+                            aria-hidden
+                            className="text-caption tabular-nums text-(--color-fg-faint)"
+                          >
+                            {index + 1}
+                          </span>
+                        )}
+                        {isMixed ? (
+                          <Minus className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+                        ) : (
+                          <Check
+                            className={cn(
+                              "size-3 shrink-0 transition-opacity duration-75",
+                              isSelected ? "opacity-100 text-[var(--color-success)]" : "opacity-0",
+                            )}
+                            aria-hidden
+                          />
+                        )}
+                      </CommandItem>
+                    );
+                  })}
+                </CommandGroup>
+              ))
             )}
           </CommandList>
         </Command>

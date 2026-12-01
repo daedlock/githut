@@ -10,11 +10,21 @@ export function getNextListIndex(current: number, length: number, direction: 1 |
   return Math.min(length - 1, Math.max(0, current + direction));
 }
 
-export function useListNavigation(enabled = true): void {
+/**
+ * A virtual list owns its focus (rows outside the window aren't in the DOM),
+ * so it passes a controller instead of letting j/k query rows.
+ */
+export type ListNavigationController = { move: (direction: 1 | -1) => void };
+
+export function useListNavigation(enabled = true, controller?: ListNavigationController): void {
   const scope = useTabScope();
   const moveFocus = useCallback(
     (direction: 1 | -1) => {
       if (!enabled) return;
+      if (controller) {
+        controller.move(direction);
+        return;
+      }
 
       // Only this page's rows: other islands show lists of their own.
       const items = Array.from(
@@ -30,7 +40,7 @@ export function useListNavigation(enabled = true): void {
       next?.focus({ preventScroll: true });
       next?.scrollIntoView({ block: "nearest" });
     },
-    [enabled, scope],
+    [enabled, scope, controller],
   );
 
   const shortcuts = useMemo(

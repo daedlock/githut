@@ -7,7 +7,7 @@ import { cn } from "@/app/lib/cn";
 import { MOD_KEY } from "@/app/lib/shortcuts";
 import { useKeyboardHelpStore } from "@/app/stores/keyboardHelp";
 
-type Scope = "global" | "tabs" | "repo" | "diff" | "list" | "inbox";
+type Scope = "global" | "tabs" | "repo" | "diff" | "list" | "inbox" | "projects";
 
 type Shortcut = {
   chord: string;
@@ -56,6 +56,38 @@ const SHORTCUTS: readonly Shortcut[] = [
   { chord: "a", label: "Assign selection", scope: "list" },
   { chord: "e", label: "Mark notification or selection done", scope: "inbox" },
   { chord: "⇧ U", label: "Toggle read / unread (unread is device only)", scope: "inbox" },
+
+  // Projects (docs/design/projects.md §12)
+  { chord: "j", label: "Next item (also in the item panel)", scope: "projects" },
+  { chord: "k", label: "Previous item", scope: "projects" },
+  { chord: "Enter", label: "Open the item panel", scope: "projects" },
+  { chord: "Space", label: "Peek: toggle the panel, keep focus on the row", scope: "projects" },
+  { chord: "c", label: "New item in the focused group or lane", scope: "projects" },
+  { chord: "s", label: "Status of the focused or selected items", scope: "projects" },
+  { chord: "p", label: "Priority", scope: "projects" },
+  { chord: "i", label: "Iteration", scope: "projects" },
+  { chord: "a", label: "Assign", scope: "projects" },
+  { chord: "l", label: "Labels", scope: "projects" },
+  { chord: "d", label: "Target date", scope: "projects" },
+  { chord: "e", label: "Edit the summed number (e.g. Estimate)", scope: "projects" },
+  { chord: "Alt ↑↓", label: "Reorder (manual order)", scope: "projects" },
+  { chord: "← →", label: "Board: move between lanes", scope: "projects" },
+  { chord: "⇧ ← →", label: "Board: move the card to the previous or next lane", scope: "projects" },
+  { chord: "→", label: "Roadmap: from a row to its bar (or schedule it)", scope: "projects" },
+  {
+    chord: "← →",
+    label: "Roadmap bar: shift a day (⇧ a week; Alt resizes the end)",
+    scope: "projects",
+  },
+  { chord: "⇧ T", label: "Roadmap: scroll to today", scope: "projects" },
+  { chord: "- =", label: "Roadmap: zoom out / in", scope: "projects" },
+  { chord: "g 1–9", label: "Go to view n", scope: "projects" },
+  { chord: "g 0", label: "Go to Overview", scope: "projects" },
+  { chord: "/", label: "Search items", scope: "projects" },
+  { chord: "⇧ V", label: "Display options", scope: "projects" },
+  { chord: "t", label: "Toggle the focused group (Alt T: all)", scope: "projects" },
+  { chord: "⇧ F10", label: "Context menu for the focused item", scope: "projects" },
+  { chord: "⌘ ,", label: "Project settings", scope: "projects" },
 ];
 
 const SCOPE_TITLES: Record<Scope, string> = {
@@ -65,9 +97,18 @@ const SCOPE_TITLES: Record<Scope, string> = {
   diff: "Diff viewer",
   list: "List",
   inbox: "Inbox",
+  projects: "Projects",
 };
 
-const DEFAULT_ORDER: readonly Scope[] = ["global", "tabs", "repo", "diff", "list", "inbox"];
+const DEFAULT_ORDER: readonly Scope[] = [
+  "global",
+  "tabs",
+  "repo",
+  "diff",
+  "list",
+  "inbox",
+  "projects",
+];
 
 function promoteScope(scope: Scope): readonly Scope[] {
   if (scope === "global") return DEFAULT_ORDER;
@@ -76,6 +117,7 @@ function promoteScope(scope: Scope): readonly Scope[] {
 
 function scopeForPath(pathname: string): Scope {
   if (pathname === "/") return "inbox";
+  if (pathname.startsWith("/projects/")) return "projects";
   if (/\/[^/]+\/[^/]+\/commit\/[^/]+/.test(pathname)) return "diff";
   if (/\/[^/]+\/[^/]+\/pr\/[^/]+/.test(pathname)) return "diff";
   if (/^\/[^/]+\/[^/]+\/(pulls|issues|commits|actions)\/?$/.test(pathname)) return "list";
@@ -118,6 +160,7 @@ export function KeyboardHelp() {
       diff: [],
       list: [],
       inbox: [],
+      projects: [],
     };
     for (const s of SHORTCUTS) byScope[s.scope].push(s);
     return order

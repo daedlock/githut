@@ -97,7 +97,13 @@ export const BreadcrumbRow = memo(function BreadcrumbRow({
         aria-label="Location"
         className="flex min-w-0 flex-1 items-center gap-px overflow-hidden"
       >
-        {crumbs ? <RepoTrail tab={tab} crumbs={crumbs} open={open} /> : <PageCrumb tab={tab} />}
+        {crumbs ? (
+          <RepoTrail tab={tab} crumbs={crumbs} open={open} />
+        ) : /^\/projects\/(users|orgs)\//.test(hrefPathname(tab.href)) ? (
+          <ProjectCrumbs tab={tab} open={open} />
+        ) : (
+          <PageCrumb tab={tab} />
+        )}
       </nav>
       {crumbs && branch && (
         <BranchChip tab={tab} repo={crumbs.repo} branch={branch.branch} open={open} />
@@ -161,6 +167,36 @@ function RepoTrail({ tab, crumbs, open }: { tab: Tab; crumbs: Breadcrumbs; open:
           </CrumbGroup>
         </>
       )}
+    </>
+  );
+}
+
+/** A project page: `Projects › Hushbox`, the project's title from the tab label. */
+function ProjectCrumbs({ tab, open }: { tab: Tab; open: Open }) {
+  const display = useTabDisplay(tab.href, tab.id);
+  return (
+    <>
+      <CrumbGroup>
+        <a
+          href="/projects"
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey) return;
+            e.preventDefault();
+            open("/projects", e.shiftKey ? "tab" : e.altKey ? "side" : "here");
+          }}
+          className="flex h-6 items-center gap-1.5 rounded-md px-1.5 outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-foreground/15"
+        >
+          <ProjectIcon aria-hidden className="size-3.5 shrink-0" />
+          Projects
+        </a>
+      </CrumbGroup>
+      <Separator />
+      <span
+        aria-current="page"
+        className="flex h-6 min-w-0 items-center px-1.5 font-medium text-foreground"
+      >
+        <span className="truncate">{display.label}</span>
+      </span>
     </>
   );
 }

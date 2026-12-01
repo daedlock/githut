@@ -366,6 +366,50 @@
   --color-destructive-foreground: var(--color-brand-fg);
   --color-input: var(--color-control-border);
   --color-ring: var(--color-focus);
+
+  /*
+   * GitHub project option colours (docs/design/projects.md §4). Aliased to, or
+   * derived from, the theme's own status colours, so no option outshouts a
+   * status in any palette: relative colour syntax keeps the status L and C and
+   * only the per-palette --option-* geometry moves hue, lightness and chroma.
+   * optionColors.test.ts holds every derived option ≥ 0.08 OKLab ΔE from the
+   * brand (0.09 with buffer) and from every other option, in every palette.
+   */
+  /* DESIGN.md › Motion: the one micro-interaction curve (`ease-snappy`). */
+  --ease-snappy: cubic-bezier(0.16, 1, 0.3, 1);
+
+  --color-option-gray: var(--color-fg-muted);
+  --color-option-blue: oklch(
+    from var(--color-success) calc(l + var(--option-l-blue)) calc(c * var(--option-c-blue))
+      var(--option-h-blue)
+  );
+  --color-option-green: var(--color-success);
+  --color-option-yellow: var(--color-warning);
+  --color-option-orange: oklch(
+    from var(--color-warning) calc(l + var(--option-l-orange)) calc(c * var(--option-c-orange))
+      var(--option-h-orange)
+  );
+  --color-option-red: var(--color-danger);
+  --color-option-pink: oklch(
+    from var(--color-danger) calc(l + var(--option-l-pink)) calc(c * var(--option-c-pink))
+      var(--option-h-pink)
+  );
+  --color-option-purple: var(--color-pr-merged);
+}
+
+/* Derived project option geometry (docs/design/projects.md §4). Plain
+   numbers, not @theme tokens, so Tailwind generates no utilities for them. */
+:root {
+  /* project option colours (scripts/option-colors.ts) */
+  --option-h-blue: 250;
+  --option-l-blue: 0;
+  --option-c-blue: 1;
+  --option-h-orange: 65;
+  --option-l-orange: -0.06;
+  --option-c-orange: 1;
+  --option-h-pink: 350;
+  --option-l-pink: 0;
+  --option-c-pink: 1;
 }
 
 .dark {
@@ -442,4 +486,15 @@
   --chart-slot-5: oklch(0.72522 0.18152 347.3992); /* pink-400 */
   --chart-slot-6: oklch(0.86068 0.19877 95.6748); /* yellow-400 */
   --chart-other: oklch(0.44442 0.01034 77.6726); /* stone-600 */
+
+  /* project option colours (scripts/option-colors.ts) */
+  --option-h-blue: 250;
+  --option-l-blue: 0;
+  --option-c-blue: 1;
+  --option-h-orange: 60;
+  --option-l-orange: 0.08;
+  --option-c-orange: 1;
+  --option-h-pink: 350;
+  --option-l-pink: 0;
+  --option-c-pink: 1;
 }

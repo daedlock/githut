@@ -1,11 +1,12 @@
-import {Memberships} from "@/app/features/projects/Memberships";
 import { AnimatePresence, motion } from "framer-motion";
 import { Milestone, Tag, User, UserCheck } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Avatar } from "@/app/components/ui/avatar";
 import { Card } from "@/app/components/ui/card";
+import { SectionEmpty, SectionHeader } from "@/app/components/ui/SectionHeader";
 import { ProfileLink } from "@/app/components/user/ProfileLink";
 import { LabelPill } from "@/app/features/issues/components/LabelPill";
+import { ProjectsCard } from "@/app/features/projects/components/ProjectsCard";
 import { type PickerItem, SidebarPicker } from "@/app/features/pulls/components/SidebarPicker";
 import {
   knownReviewerItemsForQuery,
@@ -137,8 +138,8 @@ export function PrSidebar({
 
   return (
     <div className="flex flex-col gap-4">
-      <Memberships owner={owner} repo={repo} number={pr.number} />
-      <Card variant="muted" className="p-3">
+      <ProjectsCard owner={owner} repo={repo} number={pr.number} />
+      <Card variant="surface" className="p-3">
         <SectionHeader
           icon={<UserCheck className="size-3" />}
           title="Reviewers"
@@ -160,7 +161,7 @@ export function PrSidebar({
         </div>
       </Card>
 
-      <Card variant="muted" className="p-3">
+      <Card variant="surface" className="p-3">
         <SectionHeader
           icon={<User className="size-3" />}
           title="Assignees"
@@ -199,12 +200,12 @@ export function PrSidebar({
               </AnimatePresence>
             </div>
           ) : (
-            <EmptyState>No one assigned</EmptyState>
+            <SectionEmpty>No one assigned</SectionEmpty>
           )}
         </div>
       </Card>
 
-      <Card variant="muted" className="p-3">
+      <Card variant="surface" className="p-3">
         <SectionHeader
           icon={<Tag className="size-3" />}
           title="Labels"
@@ -247,45 +248,23 @@ export function PrSidebar({
               </AnimatePresence>
             </div>
           ) : (
-            <EmptyState>None yet</EmptyState>
+            <SectionEmpty>None yet</SectionEmpty>
           )}
         </div>
       </Card>
 
-      <Card variant="muted" className="p-3">
+      <Card variant="surface" className="p-3">
         <SectionHeader icon={<Milestone className="size-3" />} title="Milestone" />
         <div className="mt-2">
           {pr.milestone ? (
             <span className="text-xs text-foreground">{pr.milestone.title}</span>
           ) : (
-            <EmptyState>No milestone</EmptyState>
+            <SectionEmpty>No milestone</SectionEmpty>
           )}
         </div>
       </Card>
     </div>
   );
-}
-
-function SectionHeader({
-  icon,
-  title,
-  picker,
-}: {
-  icon: React.ReactNode;
-  title: string;
-  picker?: React.ReactNode;
-}) {
-  return (
-    <div className="flex items-center gap-1.5">
-      <span className="text-muted-foreground">{icon}</span>
-      <span className="flex-1 text-xs font-medium text-muted-foreground">{title}</span>
-      {picker}
-    </div>
-  );
-}
-
-function EmptyState({ children }: { children: React.ReactNode }) {
-  return <span className="text-xs text-muted-foreground">{children}</span>;
 }
 
 function ReviewerList({ pr, reviews }: { pr: PullRequest; reviews: Review[] }) {
@@ -319,7 +298,7 @@ function ReviewerList({ pr, reviews }: { pr: PullRequest; reviews: Review[] }) {
   }, [pr.requested_reviewers, reviews]);
 
   if (people.length === 0) {
-    return <EmptyState>No reviewers</EmptyState>;
+    return <SectionEmpty>No reviewers</SectionEmpty>;
   }
 
   return (

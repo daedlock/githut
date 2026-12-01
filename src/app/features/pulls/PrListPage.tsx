@@ -41,7 +41,7 @@ import { buildRepoFilterFields } from "@/app/features/repo/filterFields";
 import { groupListItems } from "@/app/features/repo/listGrouping";
 import { useListNavigation } from "@/app/hooks/useListNavigation";
 import { useRepo } from "@/app/hooks/useRepo";
-import { holdGroupItems, useStableList } from "@/app/hooks/useStableList";
+import { groupedHold, useStableList } from "@/app/hooks/useStableList";
 import { cn } from "@/app/lib/cn";
 import { useListGrouping } from "@/app/stores/listGrouping";
 import { matchesPullText } from "./search";
@@ -173,10 +173,15 @@ export function PrListPage({ owner, repo, search }: PrListPageProps) {
     () => groupListItems(filtered, grouping.groupBy),
     [filtered, grouping.groupBy],
   );
+  // Grouped hold: a row moved between groups while pointing never renders twice.
+  const holdStrategy = useMemo(
+    () => groupedHold<(typeof filtered)[number], (typeof incomingGroups)[number]>((pr) => pr.id),
+    [],
+  );
   const { items: groups, listProps } = useStableList(incomingGroups, {
     key: (group) => group.key,
     resetKey: JSON.stringify([owner, repo, searchText, search, grouping.groupBy]),
-    merge: holdGroupItems((pr: { id: number }) => pr.id),
+    strategy: holdStrategy,
   });
   const bulkItems = useMemo(() => filtered.map(toBulkItem), [filtered]);
   const visibleNumbers = useMemo(
