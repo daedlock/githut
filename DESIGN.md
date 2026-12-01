@@ -49,7 +49,7 @@ color is shadcn's `primary`.
 
 | Token | Class | Use |
 |---|---|---|
-| `--color-brand` | `bg-primary`, `text-primary` | Primary button, checked controls, links, sub-tab indicator, focus. |
+| `--color-brand` | `bg-primary`, `text-primary` | Primary button, checked controls, links, insertion lines, the roadmap's today marker, focus. |
 | `--color-success` | `text-(--color-success)` | Open, additions, passing checks. |
 | `--color-danger` | `text-destructive`, `bg-destructive` | Closed (PRs), deletions, failures, errors. |
 | `--color-warning` | `text-(--color-warning)` | Pending, draft. |
@@ -59,6 +59,17 @@ Status colors share one lightness and chroma, so they sit at matched
 perceptual weight in every palette. Diff tints derive from them via
 `color-mix`. **Never use `primary` as a surface fill** for rows, sections
 or selection.
+
+### Option colours (GitHub Projects)
+
+GitHub project single-select options carry one of eight colours. They map to
+`--color-option-*` tokens that alias or derive from the theme's own status
+colours, so no option outshouts a status in any palette. Derived hues (blue,
+orange, pink) take hue, lightness and chroma offsets from per-palette
+`--option-{h,l,c}-*` variables, written by `scripts/option-colors.ts`.
+`optionColors.test.ts` keeps every derived option at least 0.08 OKLab ΔE from
+the brand and from every other option, in every palette. Only glyphs and dots
+carry option colour; text never does.
 
 ### Borders
 
@@ -445,6 +456,36 @@ button is `min-h-10 rounded-md bg-muted/60 px-3 text-ui font-medium`:
 chevron, icon, label, then the count in `text-caption tabular-nums
 text-muted-foreground`.
 
+### Dense item rows (Projects)
+Collections of planning items use a single-line `h-10` row with fixed slots,
+so every column scans straight down: checkbox gutter, priority (`w-4`),
+status glyph (`w-4`), ID (`w-(--id-w)`, measured, with a reserved `w-3` state
+slot), title (`text-body font-[475]`, the stretched link), packed property
+chips (only set values), assignees (`w-14`). Same hover, selection and focus
+treatment as other rows. Issue and PR lists keep the two-line row.
+The inline composer is built from the same slots (lead glyph on the status
+column, destination on the ID column, title on the title column), so a new
+item doesn't move when it becomes a row. Below 480px the row drops to `pl-3`,
+shows a short `#n`, and the checkbox gutter appears only while selecting
+(started from the row's menu).
+
+Meta separators (`·`) are their own flex child (`MetaDot`), so the
+container's gap sets equal space on both sides; never a `"· x"` string.
+
+### Board
+Lane `bg-muted/60 rounded-lg p-1.5`, lane header `h-10` (aligned with group
+headers). Card `bg-background rounded-lg p-3 ring-1 ring-(--color-island-edge)`,
+hover `ring-(--color-island-edge-focus)`, selected `bg-accent`. This is the one
+in-flow surface with a hairline: a card on a raised lane needs an edge, and it
+reuses the island-edge recipe rather than `border-border`. No shadow at rest;
+the drag overlay uses the overlay recipe.
+
+### Docked pane
+An in-island right pane (the project item panel) docks beside the canvas when
+the island is at least 1100px wide (undocks below 1060px) and overlays it when
+narrower; on phones it fills the island. Same surface as the sheet, a left
+hairline in `--color-island-edge`, no shadow. It never covers another island.
+
 ### Selection (multi-select)
 Reference: `features/repo/components/BulkSelection.tsx` and `BulkActionBar.tsx`.
 - **Checkbox:** `ui/checkbox` (supports `"indeterminate"`), at `left-3 top-3`
@@ -469,7 +510,8 @@ Reference: `features/repo/components/BulkSelection.tsx` and `BulkActionBar.tsx`.
   controls hide.
 
 ### Pickers
-Label, assignee, reviewer and status pickers use `SidebarPicker`. It's the
+Label, assignee, reviewer and status pickers use `SidebarPicker` (with `quickKeys`
+for 1–9 selection and `group` for headed sections). It's the
 same component in detail sidebars and the bulk bar: ✓ when every target has
 the value, – when only some do (`mixedIds`), and `closeOnSelect` for
 single-choice pickers. List filters use `ui/filter-bar`.
@@ -533,6 +575,13 @@ File rows always show `+N −N`. Folder rows carry their descendants' rollup:
 always shown when collapsed, shown on hover or focus when expanded, and
 always shown on touch.
 
+### Sidebar sections
+Sidebar cards are `Card variant="surface"`: a surface step (`bg-muted/60`) with no
+border or shadow. Their heading is the shared `SectionHeader` (`text-caption
+font-medium text-muted-foreground`, sentence case, `size-3` icon). Known
+deviation, filed separately: comment cards (`variant="muted"`) still carry
+`border shadow-sm`, and `IssueDetail.tsx` uses `text-xl font-semibold`.
+
 ### Loading and empty states
 - Skeletons (`SkeletonGroup` + `Skeleton`, `skeleton-fade`) mirror the final
   geometry exactly: same padding, gutters and icon positions.
@@ -553,6 +602,11 @@ always shown on touch.
   Under `useReducedMotion`, drop translation and scale; for CSS transitions
   use `motion-reduce:`.
 - No scroll-linked motion.
+- `EASE`, `EASE_CSS` and `DURATION` (`quick` 120, `base` 160, `move` 200) live
+  in `lib/motion.ts`; `ease-snappy` is the Tailwind utility for the same curve.
+  Reorders FLIP by hand with `element.animate()` (transform only) on mounted
+  rows, starting from the current on-screen position so motion is
+  interruptible. Nothing animates width or height.
 
 ## Anti-patterns
 

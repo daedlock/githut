@@ -70,6 +70,17 @@
   --chart-slot-5: #087f72;
   --chart-slot-6: #7c2ec4;
   --chart-other: #7c7f93;
+
+  /* project option colours (scripts/option-colors.ts) */
+  --option-h-blue: 245;
+  --option-l-blue: 0;
+  --option-c-blue: 1;
+  --option-h-orange: 35;
+  --option-l-orange: -0.04;
+  --option-c-orange: 1;
+  --option-h-pink: 350;
+  --option-l-pink: 0;
+  --option-c-pink: 1;
 }
 
 [data-theme="catppuccin-dark"] {
@@ -141,4 +152,15 @@
   --chart-slot-5: #94e2d5;
   --chart-slot-6: #cba6f7;
   --chart-other: #7f849c;
+
+  /* project option colours (scripts/option-colors.ts) */
+  --option-h-blue: 250;
+  --option-l-blue: 0;
+  --option-c-blue: 1;
+  --option-h-orange: 60;
+  --option-l-orange: -0.08;
+  --option-c-orange: 1;
+  --option-h-pink: 330;
+  --option-l-pink: -0.04;
+  --option-c-pink: 1;
 }

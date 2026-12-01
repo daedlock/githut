@@ -18,7 +18,7 @@ import { ListDisplayMenu } from "@/app/features/repo/components/ListDisplayMenu"
 import { buildRepoFilterFields } from "@/app/features/repo/filterFields";
 import { groupListItems } from "@/app/features/repo/listGrouping";
 import { useListNavigation } from "@/app/hooks/useListNavigation";
-import { holdGroupItems, useStableList } from "@/app/hooks/useStableList";
+import { groupedHold, useStableList } from "@/app/hooks/useStableList";
 import { cn } from "@/app/lib/cn";
 import { useListGrouping } from "@/app/stores/listGrouping";
 
@@ -75,6 +75,12 @@ export function IssueList({
     () => groupListItems(issues, grouping.groupBy),
     [issues, grouping.groupBy],
   );
+  // Grouped hold: a row moved between groups while pointing never renders twice.
+  const holdStrategy = useMemo(
+    () =>
+      groupedHold<(typeof issues)[number], (typeof incomingGroups)[number]>((issue) => issue.id),
+    [],
+  );
   const { items: groups, listProps } = useStableList(incomingGroups, {
     key: (group) => group.key,
     resetKey: JSON.stringify([
@@ -85,7 +91,7 @@ export function IssueList({
       activeFilters,
       grouping.groupBy,
     ]),
-    merge: holdGroupItems((issue: { id: number }) => issue.id),
+    strategy: holdStrategy,
   });
   const bulkItems = useMemo(() => issues.map(toBulkItem), [issues]);
   const visibleNumbers = useMemo(

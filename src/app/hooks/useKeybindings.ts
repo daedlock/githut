@@ -42,11 +42,13 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return false;
 }
 
-function normalizeKey(raw: string): string {
+export function normalizeKey(raw: string): string {
+  // Check the raw key first: trimming " " (the Space key's e.key) would leave "".
+  if (raw === " ") return "space";
   const k = raw.trim().toLowerCase();
   if (k === "esc") return "escape";
   if (k === "return") return "enter";
-  if (k === "space" || k === " ") return "space";
+  if (k === "space") return "space";
   return k;
 }
 

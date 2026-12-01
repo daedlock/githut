@@ -12,7 +12,7 @@ import {
   UserRound,
   X,
 } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/app/components/ui/button";
 import { Checkbox } from "@/app/components/ui/checkbox";
 import { Kbd } from "@/app/components/ui/kbd";
@@ -36,6 +36,7 @@ import { useBulkContext, useSelection } from "@/app/features/repo/components/Bul
 import { useKeybindings } from "@/app/hooks/useKeybindings";
 import { cn } from "@/app/lib/cn";
 import { useCanMutate } from "@/app/lib/connectivity";
+import { EASE } from "@/app/lib/motion";
 
 // ─── Floating bulk action bar ──────────────────────────────────────────────
 //
@@ -67,9 +68,6 @@ const PULL_STATUSES: { value: BulkStatus; label: string; icon: ReactNode }[] = [
   { value: "closed", label: "Closed", icon: <PrStateIcon state="closed" /> },
 ];
 
-// DESIGN.md micro-interaction curve.
-const EASE = [0.16, 1, 0.3, 1] as const;
-
 /** What a result notice shows; `action` is Undo or a targeted Retry. */
 export type BarNotice = {
   id: number | string;
@@ -89,14 +87,18 @@ export function FloatingActionBar({
   notice,
   onDismiss,
   children,
+  anchorRef,
 }: {
   label: string;
   pending: boolean;
   notice: BarNotice | null;
   onDismiss: () => void;
   children: ReactNode;
+  /** Centre on this element (e.g. a canvas beside a docked panel) instead of the viewport. */
+  anchorRef?: RefObject<HTMLElement | null>;
 }) {
   const { selected } = useSelection();
+  const anchor = useAnchorSpan(anchorRef);
   const reduced = useReducedMotion();
   const hidden = { opacity: 0, y: reduced ? 0 : 8, scale: reduced ? 1 : 0.98 };
   const presence = {
@@ -113,7 +115,11 @@ export function FloatingActionBar({
     <TooltipProvider delayDuration={500}>
       <div
         data-bulk-bar={selected.size > 0 || notice ? "" : undefined}
-        className="pointer-events-none fixed inset-x-0 bottom-[max(1.5rem,env(safe-area-inset-bottom))] z-40 flex flex-col items-center gap-2 px-4"
+        className={cn(
+          "pointer-events-none fixed bottom-[max(1.5rem,env(safe-area-inset-bottom))] z-40 flex flex-col items-center gap-2 px-4",
+          !anchor && "inset-x-0",
+        )}
+        style={anchor ? { left: anchor.left, width: anchor.width } : undefined}
       >
         <AnimatePresence mode="popLayout">
           {notice && (
@@ -174,7 +180,7 @@ function Toolbar({
 
   return (
     <div role="toolbar" aria-label={label} className={cn(surface, "flex h-11 items-center p-1.5")}>
-      <div className="flex h-8 items-center gap-2.5 pr-2 pl-2.5">
+      <div className="flex h-8 shrink-0 items-center gap-2.5 pr-2 pl-2.5 max-sm:gap-2 max-sm:pr-1 max-sm:pl-1.5">
         {pending ? (
           // Same footprint as the checkbox, so the bar never shifts while saving.
           <span
@@ -192,11 +198,15 @@ function Toolbar({
           />
         )}
         <span className="whitespace-nowrap text-ui font-medium tabular-nums text-foreground">
-          {count} selected
+          {count}
+          <span className="max-sm:sr-only"> selected</span>
         </span>
       </div>
       <Separator orientation="vertical" className="mx-1 h-4 w-px" />
-      {children}
+      {/* Narrow screens: actions scroll; the count and × stay put. */}
+      <div className="flex min-w-0 items-center overflow-x-auto [scrollbar-width:none]">
+        {children}
+      </div>
       <Separator orientation="vertical" className="mx-1 h-4 w-px" />
       <Hint label="Clear selection" shortcut="Esc">
         <Button variant="ghost" size="icon-sm" aria-label="Clear selection" onClick={clear}>
@@ -541,4 +551,28 @@ function Notice({ notice, onDismiss }: { notice: BarNotice; onDismiss: () => voi
       </div>
     </div>
   );
+}
+
+/** The horizontal span of an element, tracked through resizes. */
+function useAnchorSpan(ref: RefObject<HTMLElement | null> | undefined) {
+  const [span, setSpan] = useState<{ left: number; width: number } | null>(null);
+  useEffect(() => {
+    const el = ref?.current;
+    if (!el) return;
+    const update = () => {
+      const r = el.getBoundingClientRect();
+      setSpan((s) =>
+        s && s.left === r.left && s.width === r.width ? s : { left: r.left, width: r.width },
+      );
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    window.addEventListener("resize", update);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", update);
+    };
+  }, [ref]);
+  return ref ? span : null;
 }

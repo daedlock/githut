@@ -1,8 +1,9 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { CheckCircle2, CircleDot, CircleSlash, MessageSquare } from "lucide-react";
+import { MessageSquare } from "lucide-react";
 import { Avatar } from "@/app/components/ui/avatar";
 import { ProfileLink } from "@/app/components/user/ProfileLink";
+import { IssueStateIcon } from "@/app/features/issues/components/IssueStateIcon";
 import { LabelPill } from "@/app/features/issues/components/LabelPill";
 import { issueKeys } from "@/app/features/issues/hooks";
 import type { RepoIssue } from "@/app/features/issues/schemas";
@@ -68,13 +69,7 @@ export function IssueRow({
         )}
       >
         <div className="mt-0.5 flex-shrink-0">
-          {isOpen ? (
-            <CircleDot className="size-4 text-[var(--color-success)]" />
-          ) : issue.state_reason === "not_planned" ? (
-            <CircleSlash className="size-4 text-[var(--color-fg-faint)]" />
-          ) : (
-            <CheckCircle2 className="size-4 text-[var(--color-fg-faint)]" />
-          )}
+          <IssueStateIcon state={issue.state} reason={issue.state_reason} />
         </div>
         <div className="min-w-0 flex-1">
           <Link

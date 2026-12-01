@@ -1,8 +1,7 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import { CheckCircle2, FileDiff, GitCommit, MessageSquare } from "lucide-react";
 import { ChangeStatsBadge } from "@/app/components/code";
-import { Button } from "@/app/components/ui/button";
-import { cn } from "@/app/lib/cn";
+import { SubTabs } from "@/app/components/ui/SubTabs";
 
 export type PrSubTabsProps = {
   owner: string;
@@ -72,34 +71,31 @@ export function PrSubTabs({ owner, repo, number, counts, changeStats }: PrSubTab
   ];
 
   return (
-    <nav aria-label="Pull request sections" className="flex min-w-0 items-center overflow-x-auto py-3">
-      <div className="flex shrink-0 items-center gap-1">
-        {tabs.map((t) => {
-          const isActive = activeTab === t.key;
-          const Icon = t.icon;
-          return (
-            <Button key={t.key} variant="ghost" asChild>
-              <Link
-                to={t.to}
-                className={cn(isActive && "bg-muted !text-foreground font-medium")}
-                aria-current={isActive ? "page" : undefined}
-              >
-                <Icon data-icon="inline-start" className="@max-xl/pane:hidden" />
-                <span>{t.label}</span>
-                {typeof t.count === "number" && (
-                  <span className="tabular-nums text-muted-foreground">{t.count}</span>
-                )}
-              </Link>
-            </Button>
-          );
-        })}
-      </div>
-
-      <div className="ml-auto hidden items-center gap-2 @2xl/pane:flex">
-        {changeStats && (
-          <ChangeStatsBadge additions={changeStats.additions} deletions={changeStats.deletions} />
-        )}
-      </div>
-    </nav>
+    <SubTabs
+      label="Pull request sections"
+      tabs={tabs.map((t) => ({
+        key: t.key,
+        label: t.label,
+        icon: t.icon,
+        count: t.count,
+        active: activeTab === t.key,
+        link: (children, className) => (
+          <Link
+            to={t.to}
+            className={className}
+            aria-current={activeTab === t.key ? "page" : undefined}
+          >
+            {children}
+          </Link>
+        ),
+      }))}
+      end={
+        changeStats ? (
+          <span className="hidden @2xl/pane:flex">
+            <ChangeStatsBadge additions={changeStats.additions} deletions={changeStats.deletions} />
+          </span>
+        ) : undefined
+      }
+    />
   );
 }

@@ -9,7 +9,6 @@
   --color-border-strong: #2d3933;
   --color-code-bg: color-mix(in oklab, var(--color-bg) 85%, var(--color-bg-sunken));
 
-
   /* Text — bright phosphor green */
   --color-fg: #ddeee3;
   --color-fg-muted: #87a194;
@@ -74,4 +73,15 @@
   --chart-slot-5: #c07c7c;
   --chart-slot-6: #d0a88b;
   --chart-other: #485b52;
+
+  /* project option colours (scripts/option-colors.ts) */
+  --option-h-blue: 250;
+  --option-l-blue: 0;
+  --option-c-blue: 1;
+  --option-h-orange: 60;
+  --option-l-orange: 0;
+  --option-c-orange: 1;
+  --option-h-pink: 325;
+  --option-l-pink: -0.02;
+  --option-c-pink: 1;
 }

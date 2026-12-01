@@ -72,4 +72,15 @@
   --chart-slot-5: #c07060;
   --chart-slot-6: #609888;
   --chart-other: #505860;
+
+  /* project option colours (scripts/option-colors.ts) */
+  --option-h-blue: 250;
+  --option-l-blue: 0.04;
+  --option-c-blue: 1;
+  --option-h-orange: 60;
+  --option-l-orange: 0.06;
+  --option-c-orange: 1;
+  --option-h-pink: 345;
+  --option-l-pink: 0;
+  --option-c-pink: 1;
 }

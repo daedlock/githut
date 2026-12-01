@@ -16,11 +16,7 @@ import {
   CommandItem,
   CommandList,
 } from "@/app/components/ui/command";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/app/components/ui/popover";
+import { Popover, PopoverContent, PopoverTrigger } from "@/app/components/ui/popover";
 import { cn } from "@/app/lib/cn";
 
 // ─── Generic, reusable filter bar ──────────────────────────────────────────
@@ -163,6 +159,7 @@ function AddFilterMenu({ fields, onAdd, variant, hasActive, className }: AddFilt
             variant="ghost"
             size="icon-sm"
             aria-label="Filter"
+            data-filter-trigger
             className={cn("relative", className)}
           >
             <ListFilter />
@@ -212,11 +209,7 @@ function AddFilterMenu({ fields, onAdd, variant, hasActive, className }: AddFilt
                 {fields.map((f) => {
                   const Icon = f.icon;
                   return (
-                    <CommandItem
-                      key={f.id}
-                      value={f.label}
-                      onSelect={() => setStep({ field: f })}
-                    >
+                    <CommandItem key={f.id} value={f.label} onSelect={() => setStep({ field: f })}>
                       <Icon className="size-3.5 text-muted-foreground" aria-hidden />
                       <span className="font-sans">{f.label}</span>
                     </CommandItem>
@@ -273,10 +266,7 @@ function FilterPill({ field, filter, onUpdate, onRemove }: FilterPillProps) {
 
       {/* Op */}
       {negatable ? (
-        <OpPopover
-          op={filter.op}
-          onSelect={(op) => onUpdate({ ...filter, op })}
-        >
+        <OpPopover op={filter.op} onSelect={(op) => onUpdate({ ...filter, op })}>
           <button type="button" className={segment}>
             {filter.op === "is" ? "is" : "is not"}
           </button>
@@ -374,7 +364,12 @@ function OpPopover({
                   }}
                   className="font-sans text-ui"
                 >
-                  <span className={cn("inline-block w-3", op === value ? "text-foreground" : "opacity-0")}>
+                  <span
+                    className={cn(
+                      "inline-block w-3",
+                      op === value ? "text-foreground" : "opacity-0",
+                    )}
+                  >
                     ✓
                   </span>
                   {value === "is" ? "is" : "is not"}

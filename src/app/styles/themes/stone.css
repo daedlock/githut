@@ -14,6 +14,17 @@
   --color-primary: var(--color-brand);
   --color-primary-foreground: var(--color-brand-fg);
   color-scheme: light;
+
+  /* project option colours (scripts/option-colors.ts) */
+  --option-h-blue: 250;
+  --option-l-blue: 0;
+  --option-c-blue: 1;
+  --option-h-orange: 60;
+  --option-l-orange: -0.06;
+  --option-c-orange: 1;
+  --option-h-pink: 350;
+  --option-l-pink: 0;
+  --option-c-pink: 1;
 }
 
 /* Scoped preview for the user-menu chip. The selected Stone Dark theme still
@@ -31,4 +42,15 @@
   --color-brand: #fb923c;
   --color-brand-hover: #fdba74;
   --color-brand-fg: #0c0a09;
+
+  /* project option colours (scripts/option-colors.ts) */
+  --option-h-blue: 250;
+  --option-l-blue: 0;
+  --option-c-blue: 1;
+  --option-h-orange: 60;
+  --option-l-orange: 0.08;
+  --option-c-orange: 1;
+  --option-h-pink: 350;
+  --option-l-pink: 0;
+  --option-c-pink: 1;
 }

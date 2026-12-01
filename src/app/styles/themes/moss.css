@@ -15,26 +15,26 @@
   --color-fg-faint: oklch(0.51693 0.03739 148.2929);
 
   /* Hero accent — sage green */
-  --color-brand: oklch(0.72897 0.12750 134.9376);
-  --color-brand-hover: oklch(0.77930 0.12585 134.9029);
+  --color-brand: oklch(0.72897 0.1275 134.9376);
+  --color-brand-hover: oklch(0.7793 0.12585 134.9029);
   --color-brand-fg: oklch(0.25317 0.01084 161.3498);
   --color-primary: var(--color-brand);
   --color-primary-foreground: var(--color-brand-fg);
 
   /* Status */
-  --color-success: oklch(0.72897 0.12750 134.9376);
-  --color-danger: oklch(0.63837 0.10655 20.4560);
+  --color-success: oklch(0.72897 0.1275 134.9376);
+  --color-danger: oklch(0.63837 0.10655 20.456);
   --color-warning: oklch(0.72232 0.10763 104.9897);
   --color-focus: var(--color-brand);
 
   /* Issue pills */
   --color-issue-open-bg: oklch(0.29175 0.03455 142.2385);
-  --color-issue-open-fg: oklch(0.77930 0.12585 134.9029);
+  --color-issue-open-fg: oklch(0.7793 0.12585 134.9029);
   --color-issue-closed-bg: oklch(0.25466 0.03044 324.2161);
   --color-issue-closed-fg: oklch(0.72654 0.06881 330.8075);
 
   /* Syntax */
-  --syntax-keyword: oklch(0.72897 0.12750 134.9376);
+  --syntax-keyword: oklch(0.72897 0.1275 134.9376);
   --syntax-string: oklch(0.72232 0.10763 104.9897);
   --syntax-number: oklch(0.68753 0.09138 70.6424);
   --syntax-function: oklch(0.72821 0.08405 168.2477);
@@ -44,7 +44,7 @@
   --syntax-variable: oklch(0.83287 0.03756 94.7033);
   --syntax-operator: oklch(0.63124 0.03719 151.0329);
   --syntax-punctuation: oklch(0.63124 0.03719 151.0329);
-  --syntax-tag: oklch(0.63837 0.10655 20.4560);
+  --syntax-tag: oklch(0.63837 0.10655 20.456);
   --syntax-attribute: oklch(0.69687 0.09743 163.1489);
   --syntax-meta: oklch(0.69347 0.06595 181.4266);
   --syntax-comment: oklch(0.51693 0.03739 148.2929);
@@ -54,23 +54,34 @@
   --icon-ts: oklch(0.69347 0.06595 181.4266);
   --icon-js: oklch(0.72232 0.10763 104.9897);
   --icon-python: oklch(0.69347 0.06595 181.4266);
-  --icon-rust: oklch(0.63837 0.10655 20.4560);
-  --icon-go: oklch(0.72897 0.12750 134.9376);
-  --icon-ruby: oklch(0.63837 0.10655 20.4560);
+  --icon-rust: oklch(0.63837 0.10655 20.456);
+  --icon-go: oklch(0.72897 0.1275 134.9376);
+  --icon-ruby: oklch(0.63837 0.10655 20.456);
   --icon-markup: oklch(0.68753 0.09138 70.6424);
-  --icon-style: oklch(0.67494 0.07000 330.9323);
+  --icon-style: oklch(0.67494 0.07 330.9323);
   --icon-data: oklch(0.72232 0.10763 104.9897);
-  --icon-image: oklch(0.67494 0.07000 330.9323);
-  --icon-docker: oklch(0.58308 0.06663 171.4450);
-  --icon-shell: oklch(0.72897 0.12750 134.9376);
+  --icon-image: oklch(0.67494 0.07 330.9323);
+  --icon-docker: oklch(0.58308 0.06663 171.445);
+  --icon-shell: oklch(0.72897 0.1275 134.9376);
   --icon-default: oklch(0.51693 0.03739 148.2929);
 
   /* Chart slots */
-  --chart-slot-1: oklch(0.72897 0.12750 134.9376);
+  --chart-slot-1: oklch(0.72897 0.1275 134.9376);
   --chart-slot-2: oklch(0.72821 0.08405 168.2477);
   --chart-slot-3: oklch(0.72232 0.10763 104.9897);
   --chart-slot-4: oklch(0.69687 0.09743 163.1489);
-  --chart-slot-5: oklch(0.63837 0.10655 20.4560);
+  --chart-slot-5: oklch(0.63837 0.10655 20.456);
   --chart-slot-6: oklch(0.68753 0.09138 70.6424);
   --chart-other: oklch(0.51693 0.03739 148.2929);
+
+  /* project option colours (scripts/option-colors.ts) */
+  --option-h-blue: 250;
+  --option-l-blue: 0;
+  --option-c-blue: 1;
+  --option-h-orange: 60;
+  --option-l-orange: 0;
+  --option-c-orange: 1;
+  --option-h-pink: 335;
+  --option-l-pink: 0;
+  --option-c-pink: 1;
 }

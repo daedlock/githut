@@ -543,6 +543,7 @@ export function useTabDisplay(href: string, tabId: string): TabDisplay {
   const pathname = hrefPathname(href);
   const meta = getTabMeta(pathname);
   const entity = useCachedEntity(pathname);
+  const projectTitle = useCachedProjectTitle(pathname);
   const runNumber = useSyncExternalStore(subscribeDisplaySources, () =>
     runNumberSnapshot(pathname),
   );
@@ -573,6 +574,8 @@ export function useTabDisplay(href: string, tabId: string): TabDisplay {
             : undefined,
     };
   }
+
+  if (projectTitle) return { ...base, label: projectTitle, title: projectTitle };
 
   if (runNumber) return { ...base, label: `Run #${runNumber}`, title: `Run #${runNumber}` };
 
@@ -634,6 +637,33 @@ type EntityRow = {
  * watcher, never an eager detail prefetch from a tab label.
  */
 const ENTITY_PATH = /^\/([^/]+)\/([^/]+)\/(pull|pr|review|issues)\/(\d+)/;
+
+/** A project's title from the query cache, remembered across reloads like PR/issue titles. */
+const PROJECT_PATH = /^\/projects\/(users|orgs)\/([^/]+)\/(\d+)$/;
+function useCachedProjectTitle(pathname: string): string | null {
+  const m = PROJECT_PATH.exec(pathname);
+  const key = m ? `projects/${m[1]}/${m[2]}/${m[3]}` : "";
+  const remembered = useTabTitlesStore((s) => (key ? s.entries[key] : undefined));
+  const snapshot = useSyncExternalStore(subscribeDisplaySources, () =>
+    projectTitleSnapshot(pathname),
+  );
+  useEffect(() => {
+    if (key && snapshot) useTabTitlesStore.getState().remember(key, snapshot);
+  }, [key, snapshot]);
+  return snapshot || remembered || null;
+}
+const projectTitleSnapshot = versioned((pathname): string => {
+  const m = PROJECT_PATH.exec(pathname);
+  if (!m) return "";
+  const meta = workspaceQueryClient.getQueryData<{ title?: string }>([
+    "projects",
+    "meta",
+    m[1],
+    m[2],
+    Number(m[3]),
+  ]);
+  return meta?.title ?? "";
+});
 
 function useCachedEntity(pathname: string): { title: string; tone: Tone } | null {
   const m = ENTITY_PATH.exec(pathname);

@@ -38,7 +38,7 @@ const RULES: PatternRule[] = [
   { match: /^\/projects$/, meta: () => ({ label: "Projects", icon: FolderKanban }) },
   {
     match: /^\/projects\/(?:orgs|users)\/(?<owner>[^/]+)\/(?<number>\d+)$/,
-    meta: (g) => ({ label: `@${g.owner} · Project #${g.number}`, icon: FolderKanban }),
+    meta: (g) => ({ label: `Project #${g.number}`, icon: FolderKanban }),
   },
   {
     match: /^\/(?<owner>[^/]+)\/(?<repo>[^/]+)\/projects$/,

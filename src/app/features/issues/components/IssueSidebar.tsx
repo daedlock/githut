@@ -1,15 +1,16 @@
-import {Memberships} from "@/app/features/projects/Memberships";
-import { useMemo } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Tag, User } from "lucide-react";
+import { useMemo } from "react";
 import { Avatar } from "@/app/components/ui/avatar";
 import { Card } from "@/app/components/ui/card";
+import { SectionEmpty, SectionHeader } from "@/app/components/ui/SectionHeader";
 import { ProfileLink } from "@/app/components/user/ProfileLink";
 import { LabelPill } from "@/app/features/issues/components/LabelPill";
-import { SidebarPicker, type PickerItem } from "@/app/features/pulls/components/SidebarPicker";
-import { useRepoCollaborators, useRepoLabels } from "@/app/features/pulls/pickers";
 import { useSetIssueAssignees, useSetIssueLabels } from "@/app/features/issues/hooks";
 import type { RepoIssue } from "@/app/features/issues/schemas";
+import { ProjectsCard } from "@/app/features/projects/components/ProjectsCard";
+import { type PickerItem, SidebarPicker } from "@/app/features/pulls/components/SidebarPicker";
+import { useRepoCollaborators, useRepoLabels } from "@/app/features/pulls/pickers";
 
 const ITEM_SPRING = { type: "spring" as const, stiffness: 540, damping: 30, mass: 0.5 };
 const ITEM_INIT = { opacity: 0, scale: 0.85, y: -2 };
@@ -59,10 +60,7 @@ export function IssueSidebar({
       })),
     [labelsQuery.data],
   );
-  const selectedLabels = useMemo(
-    () => new Set(issue.labels.map((l) => l.name)),
-    [issue.labels],
-  );
+  const selectedLabels = useMemo(() => new Set(issue.labels.map((l) => l.name)), [issue.labels]);
   const onToggleLabel = (name: string, next: boolean) => {
     const current = issue.labels.map((l) => l.name);
     const nextNames = next ? [...current, name] : current.filter((n) => n !== name);
@@ -71,8 +69,8 @@ export function IssueSidebar({
 
   return (
     <div className="flex flex-col gap-4">
-      <Memberships owner={owner} repo={repo} number={issue.number} />
-      <Card variant="muted" className="p-3">
+      <ProjectsCard owner={owner} repo={repo} number={issue.number} />
+      <Card variant="surface" className="p-3">
         <SectionHeader
           icon={<Tag className="size-3" />}
           title="Labels"
@@ -107,12 +105,12 @@ export function IssueSidebar({
               </AnimatePresence>
             </div>
           ) : (
-            <EmptyState>None yet</EmptyState>
+            <SectionEmpty>None yet</SectionEmpty>
           )}
         </div>
       </Card>
 
-      <Card variant="muted" className="p-3">
+      <Card variant="surface" className="p-3">
         <SectionHeader
           icon={<User className="size-3" />}
           title="Assignees"
@@ -151,32 +149,10 @@ export function IssueSidebar({
               </AnimatePresence>
             </div>
           ) : (
-            <EmptyState>No one assigned</EmptyState>
+            <SectionEmpty>No one assigned</SectionEmpty>
           )}
         </div>
       </Card>
     </div>
   );
-}
-
-function SectionHeader({
-  icon,
-  title,
-  picker,
-}: {
-  icon: React.ReactNode;
-  title: string;
-  picker?: React.ReactNode;
-}) {
-  return (
-    <div className="flex items-center gap-1.5">
-      <span className="text-muted-foreground">{icon}</span>
-      <span className="flex-1 text-xs font-medium text-muted-foreground">{title}</span>
-      {picker}
-    </div>
-  );
-}
-
-function EmptyState({ children }: { children: React.ReactNode }) {
-  return <span className="text-xs text-muted-foreground">{children}</span>;
 }
