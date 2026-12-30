@@ -1,57 +1,51 @@
-import type { Root, Text, Link, PhrasingContent } from "mdast";
-import { visit } from "unist-util-visit";
+import type { Link, PhrasingContent, Root, Text } from "mdast";
+import { SKIP, visit } from "unist-util-visit";
 
 export type RepoContext = { owner: string; repo: string };
+
+/**
+ * GitHub's shorthand, in order: `@user` and `@org/team`, `owner/repo#1`,
+ * `#1` and `GH-1`, and full commit SHAs. An email or a path is none of them,
+ * so nothing may touch the front of a match.
+ */
+const SHORTHAND =
+  /(?<![\w/.@-])@([a-z\d](?:[a-z\d-]*[a-z\d])?)(?:\/([\w-]+))?(?![\w@])|(?<![\w/.-])([a-z\d][a-z\d-]*)\/([\w.-]+)#(\d+)(?!\w)|(?<![\w/&-])(#|GH-)(\d+)(?!\w)|(?<![\w/])([\da-f]{40})(?!\w)/gi;
+
+function linkFor(m: RegExpExecArray, ctx?: RepoContext): Link | null {
+  const [text, login, team, owner, repo, crossNumber, , number, sha] = m;
+  const link = (path: string, label = text): Link => ({
+    type: "link",
+    url: `https://github.com/${path}`,
+    children: [{ type: "text", value: label }],
+  });
+  if (login) return link(team ? `orgs/${login}/teams/${team}` : login);
+  if (crossNumber) return link(`${owner}/${repo}/issues/${crossNumber}`);
+  if (number && ctx) return link(`${ctx.owner}/${ctx.repo}/issues/${number}`);
+  if (sha && ctx) return link(`${ctx.owner}/${ctx.repo}/commit/${sha}`, sha.slice(0, 7));
+  return null;
+}
 
 export function remarkMentions(ctx?: RepoContext) {
   return () => (tree: Root) => {
     visit(tree, "text", (node: Text, index, parent) => {
       if (!parent || index === undefined) return;
-      if (parent.type === "link") return;
+      if (parent.type === "link" || parent.type === "linkReference") return;
 
       const parts: PhrasingContent[] = [];
-      const text = node.value;
       let last = 0;
-
-      const combined = new RegExp(
-        `(?<!\w)@([a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)(?!\w)${ctx ? "|(?<!\\w)#(\\d+)(?!\\w)" : ""}`,
-        "g",
-      );
-
-      let match: RegExpExecArray | null;
-      while ((match = combined.exec(text)) !== null) {
-        if (match.index > last) {
-          parts.push({ type: "text", value: text.slice(last, match.index) });
-        }
-
-        if (match[1]) {
-          const login = match[1];
-          const link: Link = {
-            type: "link",
-            url: `https://github.com/${login}`,
-            children: [{ type: "text", value: `@${login}` }],
-          };
-          parts.push(link);
-        } else if (match[2] && ctx) {
-          const num = match[2];
-          const link: Link = {
-            type: "link",
-            url: `https://github.com/${ctx.owner}/${ctx.repo}/issues/${num}`,
-            children: [{ type: "text", value: `#${num}` }],
-          };
-          parts.push(link);
-        }
-
+      for (const match of node.value.matchAll(SHORTHAND)) {
+        const link = linkFor(match, ctx);
+        if (!link) continue;
+        if (match.index > last)
+          parts.push({ type: "text", value: node.value.slice(last, match.index) });
+        parts.push(link);
         last = match.index + match[0].length;
       }
-
       if (parts.length === 0) return;
-
-      if (last < text.length) {
-        parts.push({ type: "text", value: text.slice(last) });
-      }
+      if (last < node.value.length) parts.push({ type: "text", value: node.value.slice(last) });
 
       parent.children.splice(index, 1, ...parts);
+      return [SKIP, index + parts.length];
     });
   };
 }

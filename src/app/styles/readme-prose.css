@@ -8,10 +8,12 @@
   line-height: 1.65;
   font-size: 0.875rem;
 }
-.readme-prose > *:first-child {
+.readme-prose > *:first-child,
+.readme-prose > [data-markdown] > *:first-child {
   margin-top: 0;
 }
-.readme-prose > *:last-child {
+.readme-prose > *:last-child,
+.readme-prose > [data-markdown] > *:last-child {
   margin-bottom: 0;
 }
 
@@ -187,4 +189,11 @@
 .readme-prose input[type="checkbox"] {
   margin-right: 0.5em;
   accent-color: var(--color-brand);
+}
+
+/* The checkbox is the marker. */
+.readme-prose li:has(> input[type="checkbox"]),
+.readme-prose li:has(> p:first-child > input[type="checkbox"]),
+.readme-prose li.task-list-item {
+  list-style: none;
 }

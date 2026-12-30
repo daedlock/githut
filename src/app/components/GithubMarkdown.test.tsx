@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import type { Root } from "mdast";
 import { renderToStaticMarkup } from "react-dom/server";
+import { visit } from "unist-util-visit";
+import { remarkMentions } from "@/app/lib/remarkMentions";
 import { GithubMarkdown, sameMarkdownInputs } from "./GithubMarkdown";
 
 function render(markdown: string) {
@@ -119,5 +122,64 @@ describe("re-rendering", () => {
         { children: "x", repoContext: { owner: "a", repo: "b" } },
       ),
     ).toBe(false);
+  });
+});
+
+describe("GitHub shorthand", () => {
+  test("an email is not a mention", () => {
+    const html = render("Write to someone@example.com, or noreply@github.com.");
+    expect(html).not.toContain('href="https://github.com/example');
+    expect(html).not.toContain('href="https://github.com/github');
+  });
+
+  test("links people, teams, other repos and commits", () => {
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    const tree: Root = {
+      type: "root",
+      children: [
+        {
+          type: "paragraph",
+          children: [{ type: "text", value: `@octocat @org/core a/b#12 #7 GH-8 ${sha} x@y.z` }],
+        },
+      ],
+    };
+    remarkMentions({ owner: "o", repo: "r" })()(tree);
+    const urls: string[] = [];
+    visit(tree, "link", (l) => {
+      urls.push(l.url.replace("https://github.com/", ""));
+    });
+    expect(urls).toEqual([
+      "octocat",
+      "orgs/org/teams/core",
+      "a/b/issues/12",
+      "o/r/issues/7",
+      "o/r/issues/8",
+      `o/r/commit/${sha}`,
+    ]);
+  });
+});
+
+describe("alerts and tasks", () => {
+  test("an alert loses its marker and gets a title", () => {
+    const html = render("> [!WARNING]\n> Mind the gap");
+    expect(html).toContain('role="note"');
+    expect(html).toContain("Warning");
+    expect(html).not.toContain("[!WARNING]");
+    expect(render("> [!NOTE] inline")).toContain("<blockquote>");
+  });
+
+  test("tasks are read-only until something can save them", () => {
+    expect(render("- [ ] one")).toContain("disabled");
+    const html = renderToStaticMarkup(
+      <GithubMarkdown onTaskChange={() => {}}>{"- [ ] one\n- [x] two"}</GithubMarkdown>,
+    );
+    expect(html).not.toContain("disabled");
+    expect(html.match(/checked=""/g)).toHaveLength(1);
+  });
+
+  test("headings get the ids a table of contents links to", () => {
+    const html = render("## Set up\n\n## Set up");
+    expect(html).toContain('id="user-content-set-up"');
+    expect(html).toContain('id="user-content-set-up-1"');
   });
 });
