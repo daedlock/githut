@@ -311,7 +311,7 @@ function ThreadBlock({
         className={cn(
           "group flex w-full items-center gap-2 rounded-md border border-border/60 bg-background px-3 py-2",
           "text-left outline-none transition-colors",
-          "hover:bg-[var(--color-bg-sunken)] focus-visible:ring-1 focus-visible:ring-foreground/15",
+          "hover:bg-[var(--color-bg-sunken)] focus-visible:ring-1 focus-visible:ring-ring",
         )}
       >
         <span className="inline-flex size-4 items-center justify-center">
@@ -622,7 +622,7 @@ export function ReviewCard({
             className={cn(
               "flex w-full items-center gap-2 px-4 py-2 text-caption text-muted-foreground outline-none transition-colors",
               "hover:bg-[var(--color-bg-sunken)]",
-              "focus-visible:ring-1 focus-visible:ring-foreground/15",
+              "focus-visible:ring-1 focus-visible:ring-ring",
             )}
           >
             <motion.span

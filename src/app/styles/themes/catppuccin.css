@@ -12,8 +12,8 @@
   --color-code-bg: color-mix(in oklab, var(--color-bg) 88%, white);
 
   --color-fg: #4c4f69;
-  --color-fg-muted: #5c5f77;
-  --color-fg-faint: #7c7f93;
+  --color-fg-muted: #5b5e76;
+  --color-fg-faint: #696c7f;
 
   --color-brand: #1c60e8;
   --color-brand-hover: #1853cc;
@@ -41,12 +41,12 @@
   --syntax-property: #1c60e8;
   --syntax-constant: #b94708;
   --syntax-variable: #4c4f69;
-  --syntax-operator: #5c5f77;
-  --syntax-punctuation: #5c5f77;
+  --syntax-operator: #5b5e76;
+  --syntax-punctuation: #5b5e76;
   --syntax-tag: #c01c3f;
   --syntax-attribute: #7a5600;
   --syntax-meta: #64229f;
-  --syntax-comment: #5c5f77;
+  --syntax-comment: #5b5e76;
   --syntax-regex: #9b356d;
 
   --icon-ts: #1c60e8;
@@ -61,7 +61,7 @@
   --icon-image: #9b356d;
   --icon-docker: #176f9f;
   --icon-shell: #267a22;
-  --icon-default: #7c7f93;
+  --icon-default: #696c7f;
 
   --chart-slot-1: #1c60e8;
   --chart-slot-2: #267a22;
@@ -69,18 +69,12 @@
   --chart-slot-4: #7a5600;
   --chart-slot-5: #087f72;
   --chart-slot-6: #7c2ec4;
-  --chart-other: #7c7f93;
+  --chart-other: #696c7f;
 
   /* project option colours (scripts/option-colors.ts) */
-  --option-h-blue: 245;
-  --option-l-blue: 0;
-  --option-c-blue: 1;
-  --option-h-orange: 35;
-  --option-l-orange: -0.04;
-  --option-c-orange: 1;
-  --option-h-pink: 350;
-  --option-l-pink: 0;
-  --option-c-pink: 1;
+  --option-h-blue: 245; --option-l-blue: 0; --option-c-blue: 1;
+  --option-h-orange: 35; --option-l-orange: -0.04; --option-c-orange: 1;
+  --option-h-pink: 350; --option-l-pink: 0; --option-c-pink: 1;
 }
 
 [data-theme="catppuccin-dark"] {
@@ -95,7 +89,7 @@
 
   --color-fg: #cdd6f4;
   --color-fg-muted: #a6adc8;
-  --color-fg-faint: #7f849c;
+  --color-fg-faint: #81869e;
 
   --color-brand: #89b4fa;
   --color-brand-hover: #a7c7ff;
@@ -143,7 +137,7 @@
   --icon-image: #f5c2e7;
   --icon-docker: #74c7ec;
   --icon-shell: #a6e3a1;
-  --icon-default: #7f849c;
+  --icon-default: #81869e;
 
   --chart-slot-1: #89b4fa;
   --chart-slot-2: #a6e3a1;
@@ -151,16 +145,10 @@
   --chart-slot-4: #f9e2af;
   --chart-slot-5: #94e2d5;
   --chart-slot-6: #cba6f7;
-  --chart-other: #7f849c;
+  --chart-other: #81869e;
 
   /* project option colours (scripts/option-colors.ts) */
-  --option-h-blue: 250;
-  --option-l-blue: 0;
-  --option-c-blue: 1;
-  --option-h-orange: 60;
-  --option-l-orange: -0.08;
-  --option-c-orange: 1;
-  --option-h-pink: 330;
-  --option-l-pink: -0.04;
-  --option-c-pink: 1;
+  --option-h-blue: 250; --option-l-blue: 0; --option-c-blue: 1;
+  --option-h-orange: 60; --option-l-orange: -0.08; --option-c-orange: 1;
+  --option-h-pink: 330; --option-l-pink: -0.04; --option-c-pink: 1;
 }

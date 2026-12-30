@@ -104,7 +104,7 @@ export function PrRow({
             className={cn(
               "flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-sm outline-none",
               "after:absolute after:inset-0 after:z-10 after:rounded-lg after:content-['']",
-              "focus-visible:after:ring-1 focus-visible:after:ring-foreground/20",
+              "focus-visible:after:ring-1 focus-visible:after:ring-ring",
             )}
           >
             <span className="text-body font-[475] text-foreground">{pr.title}</span>

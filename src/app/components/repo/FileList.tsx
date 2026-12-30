@@ -50,7 +50,7 @@ export function Breadcrumb({
       <button
         type="button"
         onClick={() => onNavigate("")}
-        className="truncate rounded-sm text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-1 focus-visible:ring-foreground/15"
+        className="truncate rounded-sm text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-1 focus-visible:ring-ring"
       >
         {repo}
       </button>
@@ -66,7 +66,7 @@ export function Breadcrumb({
               <button
                 type="button"
                 onClick={() => onNavigate(segPath)}
-                className="truncate rounded-sm text-muted-foreground underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-1 focus-visible:ring-foreground/15"
+                className="truncate rounded-sm text-muted-foreground underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-1 focus-visible:ring-ring"
               >
                 {part}
               </button>
@@ -134,7 +134,7 @@ export function FileList({
               to="/$owner/$repo/commit/$sha"
               params={{ owner, repo, sha: commit.sha }}
               title={commit.message}
-              className="flex-1 min-w-0 truncate rounded-sm text-ui text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-1 focus-visible:ring-foreground/15"
+              className="flex-1 min-w-0 truncate rounded-sm text-ui text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-1 focus-visible:ring-ring"
             >
               {commit.message}
             </Link>
@@ -266,7 +266,7 @@ function FileRow({
             className={cn(
               "block truncate rounded-sm text-body underline-offset-2 outline-none",
               "text-muted-foreground hover:text-foreground hover:underline",
-              "focus-visible:ring-1 focus-visible:ring-foreground/15",
+              "focus-visible:ring-1 focus-visible:ring-ring",
               "transition-colors duration-75",
             )}
           >

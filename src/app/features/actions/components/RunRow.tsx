@@ -51,7 +51,7 @@ export function RunRow({ owner, repo, run }: RunRowProps) {
             className={cn(
               "flex min-w-0 items-baseline gap-2 rounded-sm outline-none",
               "after:absolute after:inset-0 after:z-10 after:rounded-lg after:content-['']",
-              "focus-visible:after:ring-1 focus-visible:after:ring-foreground/20",
+              "focus-visible:after:ring-1 focus-visible:after:ring-ring",
             )}
           >
             <span className="min-w-0 truncate text-body font-[475] text-foreground">

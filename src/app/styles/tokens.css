@@ -27,9 +27,7 @@
   /* text */
   --color-fg: oklch(0.21612 0.00636 59.954); /* stone-900 — 15.6:1 on bg */
   --color-fg-muted: oklch(0.44442 0.01034 77.6726); /* stone-600 — 7.5:1 on bg (AA for body text) */
-  --color-fg-faint: oklch(
-    0.71609 0.0094 60.1548
-  ); /* stone-400 — 3.3:1 on bg (AA for graphics/large text only) */
+  --color-fg-faint: oklch(0.55341 0.0121 62.0521); /* stone-500 — 4.7:1 on bg */
 
   /* borders */
   --color-border: oklch(0.92318 0.00262 52.1716); /* stone-200 — subtle separator */
@@ -400,16 +398,11 @@
 /* Derived project option geometry (docs/design/projects.md §4). Plain
    numbers, not @theme tokens, so Tailwind generates no utilities for them. */
 :root {
+
   /* project option colours (scripts/option-colors.ts) */
-  --option-h-blue: 250;
-  --option-l-blue: 0;
-  --option-c-blue: 1;
-  --option-h-orange: 65;
-  --option-l-orange: -0.06;
-  --option-c-orange: 1;
-  --option-h-pink: 350;
-  --option-l-pink: 0;
-  --option-c-pink: 1;
+  --option-h-blue: 250; --option-l-blue: 0; --option-c-blue: 1;
+  --option-h-orange: 65; --option-l-orange: -0.06; --option-c-orange: 1;
+  --option-h-pink: 350; --option-l-pink: 0; --option-c-pink: 1;
 }
 
 .dark {
@@ -427,7 +420,7 @@
   /* text */
   --color-fg: oklch(0.98483 0.00148 107.8294); /* stone-50  — 17.4:1 on bg */
   --color-fg-muted: oklch(0.71609 0.0094 60.1548); /* stone-400 — 7.6:1 on bg */
-  --color-fg-faint: oklch(0.44442 0.01034 77.6726); /* stone-600 — 3.3:1 on bg (graphics only) */
+  --color-fg-faint: oklch(0.6 0.0121 62.0521); /* between stone-400 and 500 — 4.9:1 on bg */
 
   /* borders */
   --color-border: oklch(0.26849 0.00631 36.3601); /* stone-800 */
@@ -446,8 +439,8 @@
 
   /* syntax tokens — dark mode (300-level hues for high contrast on near-black) */
   --syntax-comment: oklch(
-    0.55341 0.0121 62.0521
-  ); /* stone-500 — 3.3:1 graphic, intentionally muted */
+    0.6 0.0121 62.0521
+  ); /* between stone-400 and 500 — 4.9:1, intentionally muted */
   --syntax-keyword: oklch(0.7577 0.16563 60.1479); /* orange-400 — 7.9:1; matches dark accent */
   --syntax-string: oklch(0.87122 0.14706 151.5199); /* green-300 — 11.2:1 */
   --syntax-number: oklch(0.87907 0.17487 95.2111); /* amber-300 — 12.8:1 */
@@ -488,13 +481,7 @@
   --chart-other: oklch(0.44442 0.01034 77.6726); /* stone-600 */
 
   /* project option colours (scripts/option-colors.ts) */
-  --option-h-blue: 250;
-  --option-l-blue: 0;
-  --option-c-blue: 1;
-  --option-h-orange: 60;
-  --option-l-orange: 0.08;
-  --option-c-orange: 1;
-  --option-h-pink: 350;
-  --option-l-pink: 0;
-  --option-c-pink: 1;
+  --option-h-blue: 250; --option-l-blue: 0; --option-c-blue: 1;
+  --option-h-orange: 60; --option-l-orange: 0.08; --option-c-orange: 1;
+  --option-h-pink: 350; --option-l-pink: 0; --option-c-pink: 1;
 }

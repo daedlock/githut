@@ -30,7 +30,7 @@ export function ThemePicker() {
             className={cn(
               "flex items-center gap-3 rounded-md border px-3 py-2 text-left",
               "outline-none transition-colors",
-              "focus-visible:ring-1 focus-visible:ring-foreground/15",
+              "focus-visible:ring-1 focus-visible:ring-ring",
               activeId === option.id
                 ? "border-input bg-background text-foreground"
                 : "border-transparent text-muted-foreground hover:bg-background hover:text-foreground",
@@ -92,7 +92,7 @@ function PreferenceToggle({
             className={cn(
               "rounded-sm px-2.5 py-1 font-sans text-caption",
               "outline-none transition-colors",
-              "focus-visible:ring-1 focus-visible:ring-foreground/15",
+              "focus-visible:ring-1 focus-visible:ring-ring",
               current === o.value
                 ? "bg-[var(--color-bg-sunken)] text-foreground"
                 : "text-muted-foreground hover:text-foreground",

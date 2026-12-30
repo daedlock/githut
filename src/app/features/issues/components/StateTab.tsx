@@ -42,7 +42,7 @@ export function StateTab(props: StateTabProps) {
       className={cn(
         "inline-flex items-center gap-1.5 px-2.5 py-1.5 text-caption rounded-md",
         "outline-none transition-colors",
-        "focus-visible:ring-1 focus-visible:ring-foreground/15",
+        "focus-visible:ring-1 focus-visible:ring-ring",
         isActive ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground",
       )}
     >

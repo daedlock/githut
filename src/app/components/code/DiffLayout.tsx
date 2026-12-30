@@ -249,7 +249,7 @@ export function DiffLayout({
                 <button
                   type="button"
                   onClick={toggleTree}
-                  className="inline-flex size-7 flex-shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-foreground/15"
+                  className="inline-flex size-7 flex-shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
                   title={sidebarOpen ? "Hide file tree" : "Show file tree"}
                   aria-label={sidebarOpen ? "Hide file tree" : "Show file tree"}
                 >
@@ -479,7 +479,7 @@ function ModeBtn({
       className={cn(
         "inline-flex h-6 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium",
         "outline-none transition-colors disabled:pointer-events-none disabled:opacity-50",
-        "focus-visible:ring-1 focus-visible:ring-foreground/15",
+        "focus-visible:ring-1 focus-visible:ring-ring",
         active
           ? "bg-background text-foreground shadow-xs"
           : "text-muted-foreground hover:text-foreground",

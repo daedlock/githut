@@ -101,7 +101,7 @@ export function PrChecksPage({ owner, repo, number }: PrChecksPageProps) {
                       "shrink-0 inline-flex items-center gap-1 rounded-sm px-2 py-1",
                       "text-caption text-muted-foreground outline-none transition-colors",
                       "hover:bg-muted hover:text-foreground",
-                      "focus-visible:ring-1 focus-visible:ring-foreground/15",
+                      "focus-visible:ring-1 focus-visible:ring-ring",
                     )}
                   >
                     Details
@@ -160,7 +160,7 @@ function CheckRunRow({ run }: { run: CheckRun }) {
             "shrink-0 inline-flex items-center gap-1 rounded-sm px-2 py-1",
             "text-caption text-muted-foreground outline-none transition-colors",
             "hover:bg-muted hover:text-foreground",
-            "focus-visible:ring-1 focus-visible:ring-foreground/15",
+            "focus-visible:ring-1 focus-visible:ring-ring",
           )}
         >
           Details

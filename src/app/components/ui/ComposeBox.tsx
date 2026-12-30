@@ -554,7 +554,7 @@ export function ComposeBox({
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-caption font-medium",
                   "outline-none transition-colors duration-150",
-                  "focus-visible:ring-2 focus-visible:ring-ring/40",
+                  "focus-visible:ring-2 focus-visible:ring-ring",
                   "text-muted-foreground hover:bg-[var(--color-bg-sunken)] hover:text-foreground",
                   "disabled:pointer-events-none disabled:opacity-50",
                 )}
@@ -570,7 +570,7 @@ export function ComposeBox({
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-caption font-medium",
                 "outline-none transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]",
-                "focus-visible:ring-2 focus-visible:ring-ring/40",
+                "focus-visible:ring-2 focus-visible:ring-ring",
                 "disabled:pointer-events-none",
                 canSubmit
                   ? "bg-primary text-primary-foreground hover:bg-primary/85 active:translate-y-px"

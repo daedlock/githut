@@ -196,7 +196,7 @@ function ProjectCrumbs({ tab, open }: { tab: Tab; open: Open }) {
             e.preventDefault();
             open("/projects", e.shiftKey ? "tab" : e.altKey ? "side" : "here");
           }}
-          className="flex h-6 items-center gap-1.5 rounded-md px-1.5 outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-foreground/15"
+          className="flex h-6 items-center gap-1.5 rounded-md px-1.5 outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
         >
           <ProjectIcon aria-hidden className="size-3.5 shrink-0" />
           Projects

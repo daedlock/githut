@@ -305,7 +305,7 @@ function CommentMenu({
             "inline-flex size-6 items-center justify-center rounded-md outline-none",
             "text-muted-foreground/50 transition-all duration-150",
             "hover:bg-[var(--color-bg-sunken)] hover:text-foreground",
-            "focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:text-foreground",
+            "focus-visible:ring-2 focus-visible:ring-ring focus-visible:text-foreground",
             "data-[state=open]:bg-[var(--color-bg-sunken)] data-[state=open]:text-foreground",
             "disabled:pointer-events-none disabled:opacity-40",
           )}

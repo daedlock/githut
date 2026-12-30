@@ -12,8 +12,8 @@
   --color-code-bg: color-mix(in oklab, var(--color-bg) 88%, white);
 
   --color-fg: #002b36;
-  --color-fg-muted: #586e75;
-  --color-fg-faint: #657b83;
+  --color-fg-muted: #50666d;
+  --color-fg-faint: #5e747c;
 
   --color-brand: #176f9f;
   --color-brand-hover: #105f8a;
@@ -41,12 +41,12 @@
   --syntax-property: #176f9f;
   --syntax-constant: #a33c11;
   --syntax-variable: #002b36;
-  --syntax-operator: #586e75;
-  --syntax-punctuation: #586e75;
+  --syntax-operator: #50666d;
+  --syntax-punctuation: #50666d;
   --syntax-tag: #c52f2f;
   --syntax-attribute: #647700;
   --syntax-meta: #5d62ad;
-  --syntax-comment: #586e75;
+  --syntax-comment: #50666d;
   --syntax-regex: #8f275f;
 
   --icon-ts: #176f9f;
@@ -61,7 +61,7 @@
   --icon-image: #8f275f;
   --icon-docker: #176f9f;
   --icon-shell: #647700;
-  --icon-default: #657b83;
+  --icon-default: #5e747c;
 
   --chart-slot-1: #176f9f;
   --chart-slot-2: #647700;
@@ -69,18 +69,12 @@
   --chart-slot-4: #7b6500;
   --chart-slot-5: #1a756f;
   --chart-slot-6: #5d62ad;
-  --chart-other: #657b83;
+  --chart-other: #5e747c;
 
   /* project option colours (scripts/option-colors.ts) */
-  --option-h-blue: 250;
-  --option-l-blue: 0.08;
-  --option-c-blue: 1;
-  --option-h-orange: 45;
-  --option-l-orange: 0;
-  --option-c-orange: 1;
-  --option-h-pink: 350;
-  --option-l-pink: 0;
-  --option-c-pink: 1;
+  --option-h-blue: 250; --option-l-blue: 0.08; --option-c-blue: 1;
+  --option-h-orange: 45; --option-l-orange: 0; --option-c-orange: 1;
+  --option-h-pink: 350; --option-l-pink: 0; --option-c-pink: 1;
 }
 
 [data-theme="solarized-dark"] {
@@ -95,7 +89,7 @@
 
   --color-fg: #eee8d5;
   --color-fg-muted: #93a1a1;
-  --color-fg-faint: #657b83;
+  --color-fg-faint: #7c929b;
 
   --color-brand: #3aa6d8;
   --color-brand-hover: #56b9e5;
@@ -105,7 +99,7 @@
   --color-focus: var(--color-brand);
 
   --color-success: #9bb51a;
-  --color-danger: #f05a56;
+  --color-danger: #f15b57;
   --color-warning: #d4aa1e;
   --color-pr-merged: #9b9fe3;
   --color-pr-merged-bg: #24394b;
@@ -125,7 +119,7 @@
   --syntax-variable: #eee8d5;
   --syntax-operator: #93a1a1;
   --syntax-punctuation: #93a1a1;
-  --syntax-tag: #f05a56;
+  --syntax-tag: #f15b57;
   --syntax-attribute: #9bb51a;
   --syntax-meta: #9b9fe3;
   --syntax-comment: #93a1a1;
@@ -136,31 +130,25 @@
   --icon-python: #3aa6d8;
   --icon-rust: #e57539;
   --icon-go: #43b5ac;
-  --icon-ruby: #f05a56;
+  --icon-ruby: #f15b57;
   --icon-markup: #e57539;
   --icon-style: #9b9fe3;
   --icon-data: #d4aa1e;
   --icon-image: #e071ad;
   --icon-docker: #3aa6d8;
   --icon-shell: #9bb51a;
-  --icon-default: #657b83;
+  --icon-default: #7c929b;
 
   --chart-slot-1: #3aa6d8;
   --chart-slot-2: #9bb51a;
-  --chart-slot-3: #f05a56;
+  --chart-slot-3: #f15b57;
   --chart-slot-4: #d4aa1e;
   --chart-slot-5: #43b5ac;
   --chart-slot-6: #9b9fe3;
-  --chart-other: #657b83;
+  --chart-other: #7c929b;
 
   /* project option colours (scripts/option-colors.ts) */
-  --option-h-blue: 260;
-  --option-l-blue: 0;
-  --option-c-blue: 1;
-  --option-h-orange: 55;
-  --option-l-orange: 0;
-  --option-c-orange: 1;
-  --option-h-pink: 350;
-  --option-l-pink: 0;
-  --option-c-pink: 1;
+  --option-h-blue: 260; --option-l-blue: 0; --option-c-blue: 1;
+  --option-h-orange: 55; --option-l-orange: 0; --option-c-orange: 1;
+  --option-h-pink: 350; --option-l-pink: 0; --option-c-pink: 1;
 }

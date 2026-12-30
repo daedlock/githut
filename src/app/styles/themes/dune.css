@@ -10,8 +10,8 @@
   --color-code-bg: color-mix(in oklab, var(--color-bg) 85%, var(--color-bg-sunken));
   /* Text — warm pale oak */
   --color-fg: #d0c8b8;
-  --color-fg-muted: #8a9298;
-  --color-fg-faint: #505860;
+  --color-fg-muted: #8c949a;
+  --color-fg-faint: #7b848d;
 
   /* Hero accent — olive amber (H28 S35%) */
   --color-brand: #b89068;
@@ -41,12 +41,12 @@
   --syntax-property: #b89068;
   --syntax-constant: #609888;
   --syntax-variable: #d0c8b8;
-  --syntax-operator: #8a9298;
-  --syntax-punctuation: #8a9298;
+  --syntax-operator: #8c949a;
+  --syntax-punctuation: #8c949a;
   --syntax-tag: #c07060;
   --syntax-attribute: #70a090;
   --syntax-meta: #6090a8;
-  --syntax-comment: #505860;
+  --syntax-comment: #7b848d;
   --syntax-regex: #80a070;
 
   /* File icons */
@@ -62,7 +62,7 @@
   --icon-image: #908098;
   --icon-docker: #486878;
   --icon-shell: #80a070;
-  --icon-default: #505860;
+  --icon-default: #7b848d;
 
   /* Chart slots */
   --chart-slot-1: #b89068;
@@ -71,16 +71,10 @@
   --chart-slot-4: #b0a860;
   --chart-slot-5: #c07060;
   --chart-slot-6: #609888;
-  --chart-other: #505860;
+  --chart-other: #7b848d;
 
   /* project option colours (scripts/option-colors.ts) */
-  --option-h-blue: 250;
-  --option-l-blue: 0.04;
-  --option-c-blue: 1;
-  --option-h-orange: 60;
-  --option-l-orange: 0.06;
-  --option-c-orange: 1;
-  --option-h-pink: 345;
-  --option-l-pink: 0;
-  --option-c-pink: 1;
+  --option-h-blue: 255; --option-l-blue: 0.04; --option-c-blue: 1;
+  --option-h-orange: 60; --option-l-orange: 0.06; --option-c-orange: 1;
+  --option-h-pink: 345; --option-l-pink: 0; --option-c-pink: 1;
 }

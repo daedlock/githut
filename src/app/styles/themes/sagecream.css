@@ -11,8 +11,8 @@
 
   /* Text — cream warmth */
   --color-fg: #d0cdb8;
-  --color-fg-muted: #8e8a80;
-  --color-fg-faint: #565450;
+  --color-fg-muted: #969288;
+  --color-fg-faint: #85827e;
 
   /* Hero accent — dry sage */
   --color-brand: #90a878;
@@ -42,12 +42,12 @@
   --syntax-property: #b09068;
   --syntax-constant: #70a090;
   --syntax-variable: #d0cdb8;
-  --syntax-operator: #8e8a80;
-  --syntax-punctuation: #8e8a80;
+  --syntax-operator: #969288;
+  --syntax-punctuation: #969288;
   --syntax-tag: #b07870;
   --syntax-attribute: #78a890;
   --syntax-meta: #7090a0;
-  --syntax-comment: #6e6b64;
+  --syntax-comment: #85827b;
   --syntax-regex: #b0a860;
 
   /* File icons */
@@ -63,7 +63,7 @@
   --icon-image: #a08080;
   --icon-docker: #506878;
   --icon-shell: #90a878;
-  --icon-default: #565450;
+  --icon-default: #85827e;
 
   /* Chart slots */
   --chart-slot-1: #90a878;
@@ -72,16 +72,10 @@
   --chart-slot-4: #b09068;
   --chart-slot-5: #b07870;
   --chart-slot-6: #70a090;
-  --chart-other: #565450;
+  --chart-other: #85827e;
 
   /* project option colours (scripts/option-colors.ts) */
-  --option-h-blue: 250;
-  --option-l-blue: 0;
-  --option-c-blue: 1;
-  --option-h-orange: 50;
-  --option-l-orange: 0;
-  --option-c-orange: 1;
-  --option-h-pink: 345;
-  --option-l-pink: -0.06;
-  --option-c-pink: 1;
+  --option-h-blue: 250; --option-l-blue: 0; --option-c-blue: 1;
+  --option-h-orange: 50; --option-l-orange: 0; --option-c-orange: 1;
+  --option-h-pink: 345; --option-l-pink: -0.06; --option-c-pink: 1;
 }

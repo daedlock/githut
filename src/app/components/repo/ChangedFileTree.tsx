@@ -299,7 +299,7 @@ function DirRow({
       onClick={onToggle}
       aria-expanded={isOpen}
       title={`${node.path} · ${fileLabel} · +${node.additions} −${node.deletions}`}
-      className="group flex w-full items-center gap-1.5 rounded-lg py-1 text-left outline-none transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:ring-1 focus-visible:ring-foreground/15"
+      className="group flex w-full items-center gap-1.5 rounded-lg py-1 text-left outline-none transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:ring-1 focus-visible:ring-ring"
       style={{ paddingLeft: `${depth * 16 + 8}px` }}
     >
       {isOpen ? (
@@ -344,7 +344,7 @@ function FileRow({
       onClick={() => onClick?.(file.filename)}
       className={cn(
         "flex w-full items-center gap-1.5 rounded-lg py-1 text-left outline-none transition-colors",
-        "focus-visible:ring-1 focus-visible:ring-foreground/15",
+        "focus-visible:ring-1 focus-visible:ring-ring",
         isActive
           ? "bg-muted text-foreground font-medium"
           : "text-foreground/80 hover:bg-muted hover:text-foreground",

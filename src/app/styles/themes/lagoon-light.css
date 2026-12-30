@@ -6,13 +6,13 @@
   --color-bg-subtle: #cbdfda; /* H170 S20% L84% */
   --color-bg-sunken: #bcd4cf; /* H170 S18% L78% — hover / inset */
   --color-border: #a8c4be; /* H170 S16% L72% */
-  --color-border-strong: #7d9a95; /* H170 S14% L55% */
+  --color-border-strong: #516c68; /* H170 S14% L55% */
   --color-code-bg: color-mix(in oklab, var(--color-bg) 88%, white);
 
   /* Text — warm sepia ink on seafoam: warm-on-cool preserved */
   --color-fg: #2d2818; /* H40 S28% L14% — ~11:1 on bg */
-  --color-fg-muted: #587571; /* H170 S14% L40% — ~5.5:1 on bg */
-  --color-fg-faint: #7d9a95; /* H170 S14% L55% — ~3.2:1 (graphics) */
+  --color-fg-muted: #415e5a; /* H170 S14% L40% — ~5.5:1 on bg */
+  --color-fg-faint: #516c68; /* H170 S14% L55% — ~3.2:1 (graphics) */
 
   /* Hero accent — deep coral for AA on seafoam (5.7:1) */
   --color-brand: #993828;
@@ -24,7 +24,7 @@
   /* Status — darkened lagoon accents for AA on seafoam */
   --color-success: #4e7038; /* dark olive (Emacs green) */
   --color-danger: #a8384e; /* dark watermelon (Emacs magenta) */
-  --color-warning: #a46020; /* dark orange (Emacs orange) */
+  --color-warning: #995612; /* dark orange (Emacs orange) */
   --color-focus: var(--color-brand);
 
   /* Issue state pills — tinted seafoam surfaces */
@@ -36,18 +36,18 @@
   /* Syntax — coral / seagrass / watermelon trio, same semantic roles as dark lagoon */
   --syntax-keyword: #b85540; /* coral — hero (keywords, return, if) */
   --syntax-string: #8a7020; /* dark gold */
-  --syntax-number: #a46020; /* orange */
+  --syntax-number: #995612; /* orange */
   --syntax-function: #307860; /* seagrass — hero #2 */
   --syntax-type: #a8384e; /* watermelon — hero #3 */
   --syntax-property: #307864; /* cyan — near seagrass */
   --syntax-constant: #706280; /* violet */
   --syntax-variable: #2d2818; /* fg */
-  --syntax-operator: #587571; /* recedes (base6) */
-  --syntax-punctuation: #587571;
+  --syntax-operator: #415e5a; /* recedes (base6) */
+  --syntax-punctuation: #415e5a;
   --syntax-tag: #b85540; /* coral */
   --syntax-attribute: #307860; /* seagrass */
   --syntax-meta: #346488; /* blue */
-  --syntax-comment: #7d9a95; /* muted (base5) */
+  --syntax-comment: #516c68; /* muted (base5) */
   --syntax-regex: #8a7020; /* shared with string */
 
   /* File icons — lagoon accents darkened for seafoam contrast */
@@ -57,13 +57,13 @@
   --icon-rust: #b85540; /* coral */
   --icon-go: #307860; /* seagrass */
   --icon-ruby: #a8384e; /* watermelon */
-  --icon-markup: #a46020; /* orange */
+  --icon-markup: #995612; /* orange */
   --icon-style: #706280; /* violet */
   --icon-data: #8a7020; /* gold */
   --icon-image: #706280; /* violet */
   --icon-docker: #244e68; /* dark blue */
   --icon-shell: #4e7038; /* olive */
-  --icon-default: #7d9a95; /* muted */
+  --icon-default: #516c68; /* muted */
 
   /* Chart slots — coral hero first, then lagoon hues */
   --chart-slot-1: #b85540; /* coral */
@@ -72,16 +72,10 @@
   --chart-slot-4: #8a7020; /* gold */
   --chart-slot-5: #346488; /* blue */
   --chart-slot-6: #706280; /* violet */
-  --chart-other: #7d9a95; /* muted */
+  --chart-other: #516c68; /* muted */
 
   /* project option colours (scripts/option-colors.ts) */
-  --option-h-blue: 250;
-  --option-l-blue: 0;
-  --option-c-blue: 1;
-  --option-h-orange: 60;
-  --option-l-orange: 0.08;
-  --option-c-orange: 1;
-  --option-h-pink: 340;
-  --option-l-pink: 0;
-  --option-c-pink: 1;
+  --option-h-blue: 250; --option-l-blue: 0; --option-c-blue: 1;
+  --option-h-orange: 60; --option-l-orange: 0.08; --option-c-orange: 1;
+  --option-h-pink: 340; --option-l-pink: 0; --option-c-pink: 1;
 }

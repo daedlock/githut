@@ -35,7 +35,7 @@ export function ProfileLink({
       onClick={stopPropagation ? (e) => e.stopPropagation() : undefined}
       className={cn(
         "rounded-sm outline-none transition-colors",
-        "hover:text-foreground focus-visible:ring-1 focus-visible:ring-foreground/15",
+        "hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
         className,
       )}
     >

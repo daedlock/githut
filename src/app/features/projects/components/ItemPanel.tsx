@@ -273,7 +273,7 @@ export function ItemPanel({
                 }}
                 search={{ item: m.itemId } as never}
                 className={cn(
-                  "min-w-0 flex-1 truncate rounded-sm outline-none hover:underline focus-visible:ring-1 focus-visible:ring-foreground/15",
+                  "min-w-0 flex-1 truncate rounded-sm outline-none hover:underline focus-visible:ring-1 focus-visible:ring-ring",
                   m.project.id === meta.id && "font-medium",
                 )}
               >
@@ -315,7 +315,7 @@ export function ItemPanel({
             href={c.url}
             target="_blank"
             rel="noreferrer"
-            className="group/id flex min-w-0 items-center gap-1 rounded-sm px-1 font-mono text-caption text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-foreground/15"
+            className="group/id flex min-w-0 items-center gap-1 rounded-sm px-1 font-mono text-caption text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
           >
             <span className="truncate">{id}</span>
             <ExternalLink

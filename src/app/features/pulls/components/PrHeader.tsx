@@ -31,7 +31,7 @@ export function PrHeader({ owner, repo, pr, actionsSlot }: PrHeaderProps) {
         className={cn(
           "mb-3 inline-flex items-center gap-1.5 rounded-sm px-1.5 py-1 -ml-1.5",
           "text-caption text-muted-foreground outline-none transition-colors",
-          "hover:text-foreground focus-visible:ring-1 focus-visible:ring-foreground/15",
+          "hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
         )}
       >
         <ArrowLeft className="size-3" strokeWidth={2.25} />

@@ -384,7 +384,7 @@ export function ProjectDisplayMenu({
                 aria-pressed={on}
                 onClick={() => onToggleField(f, !on)}
                 className={cn(
-                  "h-6 rounded-md px-2 text-caption outline-none transition-colors duration-120 focus-visible:ring-1 focus-visible:ring-foreground/15",
+                  "h-6 rounded-md px-2 text-caption outline-none transition-colors duration-120 focus-visible:ring-1 focus-visible:ring-ring",
                   on
                     ? "bg-accent text-foreground"
                     : "text-muted-foreground hover:bg-muted hover:text-foreground",

@@ -131,7 +131,7 @@ export function IssueList({
                 "rounded-sm p-1 text-[var(--color-fg-faint)]",
                 "outline-none transition-colors",
                 "hover:bg-muted hover:text-foreground",
-                "focus-visible:ring-1 focus-visible:ring-foreground/15",
+                "focus-visible:ring-1 focus-visible:ring-ring",
               )}
             >
               <X className="size-3.5" />

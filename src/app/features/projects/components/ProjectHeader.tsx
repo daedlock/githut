@@ -76,7 +76,7 @@ export function HealthPill({
       aria-label={`Project health: ${h.label}${update.targetDate ? `, target ${fmtDate(update.targetDate)}` : ""}. Open updates`}
       className={cn(
         cls,
-        "outline-none transition-colors duration-120 hover:bg-accent focus-visible:ring-1 focus-visible:ring-foreground/15",
+        "outline-none transition-colors duration-120 hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring",
       )}
     >
       {content}

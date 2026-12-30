@@ -11,8 +11,8 @@
 
   /* Text — near-black warm brown, long-read-comfortable */
   --color-fg: #282418; /* ~13.7:1 on bg */
-  --color-fg-muted: #5c5240; /* ~6.2:1 */
-  --color-fg-faint: #8a7c62; /* ~3.5:1 (graphics) */
+  --color-fg-muted: #5b513f; /* ~6.2:1 */
+  --color-fg-faint: #6b5e45; /* ~3.5:1 (graphics) */
 
   /* Hero accent — coral darkened to #993d24 for AA on parchment (5.0:1) */
   --color-brand: #993d24;
@@ -22,8 +22,8 @@
   --color-primary-foreground: var(--color-brand-fg);
 
   --color-success: #4a6830; /* olive dark */
-  --color-danger: #905050; /* rose dark */
-  --color-warning: #7a6820; /* gold dark */
+  --color-danger: #8d4d4e; /* rose dark */
+  --color-warning: #705f13; /* gold dark */
   --color-focus: var(--color-brand);
 
   /* Issue state pills — earthy tints on parchment */
@@ -36,51 +36,45 @@
   --syntax-keyword: #b84c30; /* coral dark */
   --syntax-string: #4a6830; /* olive dark */
   --syntax-number: #946030; /* orange dark */
-  --syntax-function: #7a6820; /* gold dark */
-  --syntax-type: #7a6820;
+  --syntax-function: #705f13; /* gold dark */
+  --syntax-type: #705f13;
   --syntax-property: #946030;
   --syntax-constant: #946030;
   --syntax-variable: #282418;
-  --syntax-operator: #5c5240;
-  --syntax-punctuation: #5c5240;
-  --syntax-tag: #905050; /* rose dark */
+  --syntax-operator: #5b513f;
+  --syntax-punctuation: #5b513f;
+  --syntax-tag: #8d4d4e; /* rose dark */
   --syntax-attribute: #386858; /* sage dark */
   --syntax-meta: #706070; /* mauve dark */
-  --syntax-comment: #8a7c62;
+  --syntax-comment: #6b5e45;
   --syntax-regex: #4a6830;
 
   /* Icons — darkened accent set */
   --icon-ts: #3a6080;
-  --icon-js: #7a6820;
+  --icon-js: #705f13;
   --icon-python: #3a6080;
   --icon-rust: #b84c30;
   --icon-go: #386858;
-  --icon-ruby: #905050;
+  --icon-ruby: #8d4d4e;
   --icon-markup: #946030;
   --icon-style: #706070;
-  --icon-data: #7a6820;
+  --icon-data: #705f13;
   --icon-image: #706070;
   --icon-docker: #3a6080;
   --icon-shell: #4a6830;
-  --icon-default: #8a7c62;
+  --icon-default: #6b5e45;
 
   /* Chart slots — darkened variants */
   --chart-slot-1: #b84c30;
   --chart-slot-2: #3a6080;
   --chart-slot-3: #706070;
   --chart-slot-4: #4a6830;
-  --chart-slot-5: #905050;
-  --chart-slot-6: #7a6820;
-  --chart-other: #8a7c62;
+  --chart-slot-5: #8d4d4e;
+  --chart-slot-6: #705f13;
+  --chart-other: #6b5e45;
 
   /* project option colours (scripts/option-colors.ts) */
-  --option-h-blue: 250;
-  --option-l-blue: 0;
-  --option-c-blue: 1;
-  --option-h-orange: 60;
-  --option-l-orange: 0.06;
-  --option-c-orange: 1;
-  --option-h-pink: 325;
-  --option-l-pink: 0;
-  --option-c-pink: 1;
+  --option-h-blue: 250; --option-l-blue: 0; --option-c-blue: 1;
+  --option-h-orange: 60; --option-l-orange: 0.08; --option-c-orange: 1;
+  --option-h-pink: 325; --option-l-pink: -0.02; --option-c-pink: 1;
 }

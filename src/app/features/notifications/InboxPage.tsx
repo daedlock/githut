@@ -716,7 +716,7 @@ function NotificationRow({
     "data-keyboard-list-item": true,
     "aria-label": item.subject.title,
     className:
-      "flex min-w-0 flex-1 items-start gap-3 rounded-lg py-2.5 pr-2 outline-none focus-visible:ring-1 focus-visible:ring-ring/40",
+      "flex min-w-0 flex-1 items-start gap-3 rounded-lg py-2.5 pr-2 outline-none focus-visible:ring-1 focus-visible:ring-ring",
   };
   return (
     <div

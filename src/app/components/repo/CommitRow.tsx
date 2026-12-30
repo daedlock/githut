@@ -31,7 +31,7 @@ export function CommitRow({ commit, owner, repo, graphSlot }: CommitRowProps) {
             to="/$owner/$repo/commit/$sha"
             params={{ owner, repo, sha: commit.sha }}
             data-keyboard-list-item
-            className="rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-foreground/15"
+            className="rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             {title}
           </Link>

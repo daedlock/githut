@@ -685,7 +685,7 @@ function Lane({
         type="button"
         onClick={() => props.onCollapse([group.key], false)}
         aria-label={`Expand ${group.label}`}
-        className="flex w-10 shrink-0 flex-col items-center gap-2 self-stretch rounded-lg bg-muted/60 py-3 outline-none transition-colors duration-120 hover:bg-muted focus-visible:ring-1 focus-visible:ring-foreground/15"
+        className="flex w-10 shrink-0 flex-col items-center gap-2 self-stretch rounded-lg bg-muted/60 py-3 outline-none transition-colors duration-120 hover:bg-muted focus-visible:ring-1 focus-visible:ring-ring"
       >
         <GroupLead group={group} />
         <span className="text-caption tabular-nums text-muted-foreground">
@@ -1011,7 +1011,7 @@ const CardBody = memo(function CardBody({
             "line-clamp-2 text-ui font-medium outline-none",
             closed || departing ? "text-muted-foreground" : "text-foreground",
             "after:absolute after:inset-0 after:rounded-lg after:content-['']",
-            "focus-visible:after:ring-1 focus-visible:after:ring-foreground/20",
+            "focus-visible:after:ring-1 focus-visible:after:ring-ring",
           )}
         >
           {c.title}

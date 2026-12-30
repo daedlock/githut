@@ -70,7 +70,7 @@ function PrCommitRow({
         <Link
           to="/$owner/$repo/commit/$sha"
           params={{ owner, repo, sha: commit.sha }}
-          className="block outline-none rounded-sm focus-visible:ring-1 focus-visible:ring-foreground/15"
+          className="block outline-none rounded-sm focus-visible:ring-1 focus-visible:ring-ring"
         >
           <p className="text-body font-[475] text-foreground leading-snug">
             {title}

@@ -548,7 +548,7 @@ export function PrCommitGroupRow({ item }: { item: CommitGroupItem }) {
           onClick={() => setExpanded((value) => !value)}
           className={cn(
             "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-caption outline-none transition-colors",
-            "text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-foreground/15",
+            "text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
           )}
           aria-expanded={expanded}
         >

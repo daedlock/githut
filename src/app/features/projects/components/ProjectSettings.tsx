@@ -150,7 +150,7 @@ export function ProjectSettingsDialog({
                 aria-current={section === s ? "page" : undefined}
                 onClick={() => setSection(s)}
                 className={cn(
-                  "flex h-7 items-center rounded-md px-2 text-left text-ui outline-none transition-colors duration-120 focus-visible:ring-1 focus-visible:ring-foreground/15",
+                  "flex h-7 items-center rounded-md px-2 text-left text-ui outline-none transition-colors duration-120 focus-visible:ring-1 focus-visible:ring-ring",
                   section === s ? "bg-accent text-foreground" : "text-foreground/90 hover:bg-muted",
                   s === "Danger zone" && "mt-2 text-destructive",
                 )}
@@ -685,7 +685,7 @@ function InlineName({
           (e.target as HTMLInputElement).blur();
         }
       }}
-      className="min-w-0 flex-1 truncate rounded-sm bg-transparent px-1 text-ui outline-none focus-visible:ring-1 focus-visible:ring-foreground/15"
+      className="min-w-0 flex-1 truncate rounded-sm bg-transparent px-1 text-ui outline-none focus-visible:ring-1 focus-visible:ring-ring"
     />
   );
 }
@@ -809,7 +809,7 @@ function ColorPicker({
         <button
           type="button"
           aria-label={`Color: ${value.toLowerCase()}`}
-          className="flex size-5 items-center justify-center rounded-md outline-none hover:bg-muted focus-visible:ring-1 focus-visible:ring-foreground/15"
+          className="flex size-5 items-center justify-center rounded-md outline-none hover:bg-muted focus-visible:ring-1 focus-visible:ring-ring"
         >
           <OptionDot color={value} className="size-2.5" />
         </button>

@@ -142,7 +142,7 @@ export function ProjectsCard({
                   number: String(m.project.number),
                 }}
                 search={{ item: m.itemId } as never}
-                className="min-w-0 flex-1 truncate rounded-sm outline-none hover:underline focus-visible:ring-1 focus-visible:ring-foreground/15"
+                className="min-w-0 flex-1 truncate rounded-sm outline-none hover:underline focus-visible:ring-1 focus-visible:ring-ring"
               >
                 {m.project.title}
               </Link>
@@ -193,7 +193,7 @@ export function ProjectsCard({
                   trigger={
                     <button
                       type="button"
-                      className="flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-caption text-muted-foreground outline-none transition-colors duration-120 hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-foreground/15 disabled:pointer-events-none"
+                      className="flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-caption text-muted-foreground outline-none transition-colors duration-120 hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none"
                     >
                       <ProjectStatusIcon field={m.statusField} optionId={m.status?.optionId} />
                       {m.status?.name ?? "No status"}

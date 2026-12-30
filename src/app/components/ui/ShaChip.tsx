@@ -88,7 +88,7 @@ export function ShaChip({
           "inline-flex items-center gap-1 rounded-sm border border-border px-1.5 py-0.5",
           "font-mono text-caption text-muted-foreground outline-none transition-colors",
           "hover:bg-background hover:text-foreground",
-          "focus-visible:ring-1 focus-visible:ring-foreground/15",
+          "focus-visible:ring-1 focus-visible:ring-ring",
           className,
         )}
         aria-label={`Copy full SHA ${sha}`}
@@ -112,7 +112,7 @@ export function ShaChip({
             "font-mono text-xs leading-none tabular-nums text-muted-foreground",
             "outline-none transition-colors",
             "hover:text-foreground",
-            "focus-visible:ring-1 focus-visible:ring-foreground/15",
+            "focus-visible:ring-1 focus-visible:ring-ring",
           )}
           title={sha}
         >
@@ -134,7 +134,7 @@ export function ShaChip({
         className={cn(
           "rounded-full p-1.5 text-(--color-fg-faint) outline-none transition-colors",
           "hover:bg-muted hover:text-muted-foreground",
-          "focus-visible:ring-1 focus-visible:ring-foreground/15",
+          "focus-visible:ring-1 focus-visible:ring-ring",
         )}
       >
         <Copy className="size-3" />

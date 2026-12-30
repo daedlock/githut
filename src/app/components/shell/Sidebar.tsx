@@ -343,7 +343,7 @@ function ShowMore({ onClick, children }: { onClick: () => void; children: ReactN
     <button
       type="button"
       onClick={onClick}
-      className="flex h-7 items-center rounded-md px-2 text-left text-ui text-(--color-fg-faint) outline-none hover:bg-accent hover:text-muted-foreground focus-visible:ring-1 focus-visible:ring-foreground/15"
+      className="flex h-7 items-center rounded-md px-2 text-left text-ui text-(--color-fg-faint) outline-none hover:bg-accent hover:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
     >
       {children}
     </button>
@@ -478,7 +478,7 @@ function OrganizationRow({
               type="button"
               aria-label={`${org.login} repositories`}
               className={cn(
-                "flex h-7 w-full items-center gap-2 rounded-md text-left text-ui text-foreground/90 outline-none hover:bg-accent focus-visible:ring-1 focus-visible:ring-foreground/15",
+                "flex h-7 w-full items-center gap-2 rounded-md text-left text-ui text-foreground/90 outline-none hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring",
                 collapsed ? "justify-center" : "px-2",
               )}
             >
@@ -542,7 +542,7 @@ function SidebarSection({
         ) : (
           <div className="group/section flex h-7 shrink-0 items-center gap-1 pr-0.5 pl-2">
             <h2 className="min-w-0 flex-1">
-              <CollapsibleTrigger className="flex max-w-full items-center gap-1 rounded-sm text-caption font-medium text-(--color-fg-faint) outline-none hover:text-muted-foreground focus-visible:ring-1 focus-visible:ring-foreground/15">
+              <CollapsibleTrigger className="flex max-w-full items-center gap-1 rounded-sm text-caption font-medium text-(--color-fg-faint) outline-none hover:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring">
                 <span className="truncate">{title}</span>
                 <ChevronDown
                   aria-hidden
@@ -629,7 +629,7 @@ function SidebarRow({
                   launch(() => (event.altKey ? openToSide(row.href) : openOrJump(row.href)))
                 }
                 className={cn(
-                  "relative flex h-7 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-ui text-foreground/90 outline-none hover:bg-accent focus-visible:ring-1 focus-visible:ring-foreground/15",
+                  "relative flex h-7 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-ui text-foreground/90 outline-none hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring",
                   active && "bg-accent text-foreground hover:bg-accent",
                   !collapsed && "pr-1.5",
                 )}

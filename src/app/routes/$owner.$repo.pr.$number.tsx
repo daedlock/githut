@@ -339,7 +339,7 @@ function CommentNav({ commentCount }: { commentCount: number }) {
       <button
         type="button"
         onClick={() => go(-1)}
-        className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-foreground/15"
+        className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
         aria-label="Previous comment"
       >
         <ChevronUp className="size-3.5" />
@@ -347,7 +347,7 @@ function CommentNav({ commentCount }: { commentCount: number }) {
       <button
         type="button"
         onClick={() => go(1)}
-        className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-foreground/15"
+        className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
         aria-label="Next comment"
       >
         <ChevronDown className="size-3.5" />

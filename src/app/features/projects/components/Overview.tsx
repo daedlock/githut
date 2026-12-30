@@ -441,7 +441,7 @@ function Updates({ meta, canEdit }: { meta: ProjectMeta; canEdit: boolean }) {
           <button
             type="button"
             onClick={() => setOpen(true)}
-            className="flex h-10 items-center rounded-lg bg-muted/60 px-3 text-left text-ui text-muted-foreground outline-none transition-colors duration-120 hover:bg-muted focus-visible:ring-1 focus-visible:ring-foreground/15"
+            className="flex h-10 items-center rounded-lg bg-muted/60 px-3 text-left text-ui text-muted-foreground outline-none transition-colors duration-120 hover:bg-muted focus-visible:ring-1 focus-visible:ring-ring"
           >
             Write a project update…
           </button>

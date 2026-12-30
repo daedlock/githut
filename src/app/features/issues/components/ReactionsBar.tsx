@@ -87,7 +87,7 @@ export function ReactionsBar({
               className={cn(
                 "inline-flex h-6 items-center gap-1.5 rounded-full border px-2.5 leading-none",
                 "outline-none transition-colors",
-                "focus-visible:ring-1 focus-visible:ring-foreground/15",
+                "focus-visible:ring-1 focus-visible:ring-ring",
                 mine
                   ? "border-primary bg-[color-mix(in_oklab,var(--color-primary)_12%,var(--color-bg))] text-primary"
                   : "border-border bg-muted text-muted-foreground hover:border-input hover:bg-[var(--color-bg-sunken)]",
@@ -128,7 +128,7 @@ export function ReactionsBar({
         className={cn(
           "inline-flex h-6 items-center gap-1 rounded-full border px-2.5 leading-none",
           "outline-none transition-colors",
-          "focus-visible:ring-1 focus-visible:ring-foreground/15",
+          "focus-visible:ring-1 focus-visible:ring-ring",
           open
             ? "border-input text-muted-foreground bg-muted"
             : "text-[var(--color-fg-faint)] hover:text-muted-foreground hover:border-input",

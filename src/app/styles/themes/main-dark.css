@@ -11,8 +11,8 @@
 
   /* Text — cool off-white */
   --color-fg: #dfe1e8;
-  --color-fg-muted: #8a8ea0;
-  --color-fg-faint: #505468;
+  --color-fg-muted: #9195a7;
+  --color-fg-faint: #81859b;
 
   /* Brand — same blue family as main-light, lifted for dark-mode contrast */
   --color-brand: #68adf7;
@@ -47,12 +47,12 @@
   --syntax-property: #e0a050;
   --syntax-constant: #a080e0;
   --syntax-variable: #dfe1e8;
-  --syntax-operator: #8a8ea0;
-  --syntax-punctuation: #8a8ea0;
+  --syntax-operator: #9195a7;
+  --syntax-punctuation: #9195a7;
   --syntax-tag: #e06060;
   --syntax-attribute: #50b8b8;
   --syntax-meta: #5ba4f5;
-  --syntax-comment: #505468;
+  --syntax-comment: #81859b;
   --syntax-regex: #5cba6e;
 
   /* File icons */
@@ -68,7 +68,7 @@
   --icon-image: #a080e0;
   --icon-docker: #5ba4f5;
   --icon-shell: #5cba6e;
-  --icon-default: #505468;
+  --icon-default: #81859b;
 
   /* Chart slots */
   --chart-slot-1: #5ba4f5;
@@ -77,16 +77,10 @@
   --chart-slot-4: #d0a840;
   --chart-slot-5: #50b8b8;
   --chart-slot-6: #a080e0;
-  --chart-other: #505468;
+  --chart-other: #81859b;
 
   /* project option colours (scripts/option-colors.ts) */
-  --option-h-blue: 250;
-  --option-l-blue: -0.08;
-  --option-c-blue: 1;
-  --option-h-orange: 50;
-  --option-l-orange: 0;
-  --option-c-orange: 1;
-  --option-h-pink: 350;
-  --option-l-pink: 0;
-  --option-c-pink: 1;
+  --option-h-blue: 250; --option-l-blue: -0.08; --option-c-blue: 1;
+  --option-h-orange: 50; --option-l-orange: 0; --option-c-orange: 1;
+  --option-h-pink: 350; --option-l-pink: 0; --option-c-pink: 1;
 }

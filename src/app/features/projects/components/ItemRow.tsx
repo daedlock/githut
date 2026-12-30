@@ -91,7 +91,7 @@ function ChipButton({
       className={cn(
         "relative z-20 inline-flex h-6 max-w-40 shrink-0 items-center gap-1 rounded-md px-1.5",
         "text-caption tabular-nums text-muted-foreground outline-none transition-colors duration-120",
-        "hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-foreground/15",
+        "hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
         "disabled:pointer-events-none",
         className,
       )}
@@ -225,7 +225,7 @@ export const ItemRow = memo(function ItemRow({
                 "min-w-0 truncate text-body font-[475] outline-none",
                 closed || departing ? "text-muted-foreground" : "text-foreground",
                 "after:absolute after:inset-0 after:z-10 after:rounded-lg after:content-['']",
-                "focus-visible:after:ring-1 focus-visible:after:ring-foreground/20",
+                "focus-visible:after:ring-1 focus-visible:after:ring-ring",
               )}
             >
               {c.title}

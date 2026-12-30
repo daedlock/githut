@@ -43,7 +43,7 @@ color is shadcn's `primary`.
 |---|---|---|
 | `--color-fg` | `text-foreground` | Primary text. |
 | `--color-fg-muted` | `text-muted-foreground` | Meta text and secondary labels (AA for body). |
-| `--color-fg-faint` | `text-(--color-fg-faint)` | Icons, glyphs and large text only (3.3:1). Never body copy. |
+| `--color-fg-faint` | `text-(--color-fg-faint)` | Placeholders, glyphs, and secondary identifiers (4.5:1 in every palette, held by `contrast.test.ts`). Never body copy. |
 
 ### Brand and status
 
@@ -173,9 +173,9 @@ Use only this z-index scale:
 
 **Focus.** Never remove focus without a replacement.
 - Primitives (`Button`, `Input`, `Checkbox`) own their focus ring. Don't override it.
-- Custom controls: `outline-none focus-visible:ring-1 focus-visible:ring-foreground/15`.
+- Custom controls: `outline-none focus-visible:ring-1 focus-visible:ring-ring`.
 - Whole-row links put the ring on the stretched overlay:
-  `focus-visible:after:ring-1 focus-visible:after:ring-foreground/20`.
+  `focus-visible:after:ring-1 focus-visible:after:ring-ring`.
 
 ## Layout
 
