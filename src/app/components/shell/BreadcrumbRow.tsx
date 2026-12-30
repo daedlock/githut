@@ -20,7 +20,11 @@ import {
   type PickerStatus,
   SiblingPicker,
 } from "@/app/components/shell/SiblingPicker";
-import { TONE_CLASS, useTabDisplay } from "@/app/components/shell/TabStrip";
+import {
+  TONE_CLASS,
+  useCachedProjectItemLabel,
+  useTabDisplay,
+} from "@/app/components/shell/TabStrip";
 import { Button } from "@/app/components/ui/button";
 import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
 import { issueKeys, repoIssuesQueryOptions } from "@/app/features/issues/hooks";
@@ -174,6 +178,14 @@ function RepoTrail({ tab, crumbs, open }: { tab: Tab; crumbs: Breadcrumbs; open:
 /** A project page: `Projects › Hushbox`, the project's title from the tab label. */
 function ProjectCrumbs({ tab, open }: { tab: Tab; open: Open }) {
   const display = useTabDisplay(tab.href, tab.id);
+  // An open item (Linear-style page) adds itself to the trail; the project
+  // crumb then leads back to the view.
+  const itemLabel = useCachedProjectItemLabel(tab.href);
+  const viewHref = (() => {
+    const url = new URL(tab.href, "http://local");
+    url.searchParams.delete("item");
+    return `${url.pathname}${url.search}`;
+  })();
   return (
     <>
       <CrumbGroup>
@@ -191,12 +203,27 @@ function ProjectCrumbs({ tab, open }: { tab: Tab; open: Open }) {
         </a>
       </CrumbGroup>
       <Separator />
-      <span
-        aria-current="page"
-        className="flex h-6 min-w-0 items-center px-1.5 font-medium text-foreground"
-      >
-        <span className="truncate">{display.label}</span>
-      </span>
+      {itemLabel ? (
+        <>
+          <Crumb href={viewHref} current={false} open={open}>
+            <span className="truncate">{display.label}</span>
+          </Crumb>
+          <Separator />
+          <span
+            aria-current="page"
+            className="flex h-6 min-w-0 items-center px-1.5 font-medium text-foreground"
+          >
+            <span className="truncate">{itemLabel}</span>
+          </span>
+        </>
+      ) : (
+        <span
+          aria-current="page"
+          className="flex h-6 min-w-0 items-center px-1.5 font-medium text-foreground"
+        >
+          <span className="truncate">{display.label}</span>
+        </span>
+      )}
     </>
   );
 }

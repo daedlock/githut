@@ -1058,6 +1058,34 @@ const SHOTS = [
   { name: "task-draft", act: (page, shot) => openTask(page, shot, 3) },
   { name: "task-board", act: (page, shot) => openTask(page, shot, 1, "2") },
   {
+    // Space peeks: a preview over the list; focus stays on the row.
+    name: "task-peek",
+    url: projectUrl(HUSHBOX, { view: "1" }),
+    async act(page, shot) {
+      await page.locator(`[data-item-link="${itemOf(1).id}"]`).first().focus();
+      await page.keyboard.press(" ");
+      await page.waitForTimeout(400);
+      if (!(await page.locator("[data-item-panel]").count())) fail(shot, "peek: no panel");
+      if (new URL(page.url()).searchParams.get("item")) fail(shot, "peek: should not change the URL");
+    },
+  },
+  {
+    // Click opens the item's page; Esc goes back to the view at the same row.
+    name: "x-item-page-roundtrip",
+    url: projectUrl(HUSHBOX, { view: "1" }),
+    async act(page, shot) {
+      const id = itemOf(1).id;
+      await page.locator(`[data-item-link="${id}"]`).first().click();
+      await page.waitForTimeout(400);
+      if (!new URL(page.url()).searchParams.get("item")) fail(shot, "page: ?item= not set");
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(500);
+      if (new URL(page.url()).searchParams.get("item")) fail(shot, "page: Esc didn't return to the view");
+      const focused = await page.evaluate(() => document.activeElement?.getAttribute("data-item-link"));
+      if (focused !== id) fail(shot, `page: focus returned to ${focused}, expected ${id}`);
+    },
+  },
+  {
     name: "composer",
     url: projectUrl(HUSHBOX, { view: "1" }),
     async act(page, shot) {

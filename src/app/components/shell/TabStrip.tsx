@@ -665,6 +665,30 @@ const projectTitleSnapshot = versioned((pathname): string => {
   return meta?.title ?? "";
 });
 
+/** The open project item's short label (`repo#n`, or a draft's title), from the cache. */
+export function useCachedProjectItemLabel(href: string): string | null {
+  return useSyncExternalStore(subscribeDisplaySources, () => projectItemSnapshot(href)) || null;
+}
+const projectItemSnapshot = versioned((href): string => {
+  const raw = new URL(href, "http://local").searchParams.get("item");
+  const id = raw?.replace(/^"|"$/g, "");
+  if (!id) return "";
+  type Cached = {
+    items?: {
+      id: string;
+      content: { title?: string; number?: number | null; repository?: { name: string } | null };
+    }[];
+  };
+  for (const [, data] of workspaceQueryClient.getQueriesData<Cached>({
+    queryKey: ["projects", "items"],
+  })) {
+    const c = data?.items?.find((i) => i.id === id)?.content;
+    if (!c) continue;
+    return c.repository && c.number != null ? `${c.repository.name}#${c.number}` : (c.title ?? "");
+  }
+  return "";
+});
+
 function useCachedEntity(pathname: string): { title: string; tone: Tone } | null {
   const m = ENTITY_PATH.exec(pathname);
   const key = m ? `${m[1]}/${m[2]}/${m[3] === "issues" ? "issue" : "pull"}/${m[4]}` : "";

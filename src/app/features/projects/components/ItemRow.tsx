@@ -25,6 +25,8 @@ export interface RowConfig {
   schema: ProjectSchema;
   projectOwner: string;
   showPriority: boolean;
+  /** The ID column (off when every item in view is a draft: nothing to show). */
+  showIds: boolean;
   /** Packed chips, in display order. */
   chipFields: Field[];
   showLabels: boolean;
@@ -184,15 +186,17 @@ export const ItemRow = memo(function ItemRow({
             />
           </ChipButton>
         ) : null}
-        <span className="w-(--id-w) shrink-0 @max-[480px]/canvas:hidden">
-          {pending ? (
-            <span className="flex items-center gap-1 text-caption text-muted-foreground">
-              <span className="size-3 animate-spin rounded-full border border-current border-t-transparent" />
-            </span>
-          ) : (
-            <ItemId content={c} projectOwner={projectOwner} />
-          )}
-        </span>
+        {config.showIds && (
+          <span className="w-(--id-w) shrink-0 @max-[480px]/canvas:hidden">
+            {pending ? (
+              <span className="flex items-center gap-1 text-caption text-muted-foreground">
+                <span className="size-3 animate-spin rounded-full border border-current border-t-transparent" />
+              </span>
+            ) : (
+              <ItemId content={c} projectOwner={projectOwner} />
+            )}
+          </span>
+        )}
         {c.number != null && !config.dateRange && (
           // Phone: the repository drops out; the number still identifies the row.
           <span className="hidden shrink-0 font-mono text-caption text-muted-foreground @max-[480px]/canvas:inline">

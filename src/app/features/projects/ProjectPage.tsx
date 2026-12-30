@@ -4,7 +4,7 @@
  * tabs, toolbar, the List/Board/Roadmap/Overview canvas and the item panel.
  */
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { AnimatePresence, motion as fx, useReducedMotion } from "framer-motion";
 import {
   Archive,
@@ -99,8 +99,8 @@ const ProjectSettingsDialog = lazy(() =>
   import("./components/ProjectSettings").then((m) => ({ default: m.ProjectSettingsDialog })),
 );
 
-const DOCK_AT = 1100;
-const UNDOCK_BELOW = 1060;
+/** The item page gets a properties sidebar from this page width. */
+const ITEM_SIDEBAR_AT = 1000;
 
 export function ProjectPage({
   kind,
@@ -115,6 +115,7 @@ export function ProjectPage({
 }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
+  const router = useRouter();
   const reduced = !!useReducedMotion();
   const { canMutate, reason: offlineReason } = useCanMutate();
   const metaQuery = useProjectMeta(kind, login, number);
@@ -159,19 +160,16 @@ export function ProjectPage({
   const canvasRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
-  const [docked, setDocked] = useState(false);
   useEffect(() => {
     const el = pageRef.current;
     if (!el) return;
     const ro = new ResizeObserver(([e]) => {
       const w = e!.contentRect.width;
       setWidth(w);
-      setDocked((d) => (d ? w >= UNDOCK_BELOW : w >= DOCK_AT));
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const panelWidth = Math.round(Math.min(720, width * 0.5));
   const overlayWidth = Math.round(Math.min(720, width * 0.88));
   const chromeRef = useRef<HTMLDivElement>(null);
   const [chromeHeight, setChromeHeight] = useState(0);
@@ -184,8 +182,8 @@ export function ProjectPage({
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const panelMode: "docked" | "overlay" | "full" =
-    width <= 640 ? "full" : docked ? "docked" : "overlay";
+  // Peek fills a phone; elsewhere it overlays the canvas from the right.
+  const peekFull = width <= 640;
 
   // ─── Stable order: hold background moves while pointing (§11) ────────────
   const holdStrategy = useMemo(() => groupedHold<Item, ItemGroup>((i) => i.id), []);
@@ -233,7 +231,12 @@ export function ProjectPage({
   const [departing, setDeparting] = useState<Map<string, string>>(new Map());
   const departUndo = useRef(new Map<string, () => Promise<void>>());
   const [selectedKeys, setSelectedKeys] = useState<ReadonlySet<number>>(new Set());
-  const panelItemId = search.item ?? null;
+  // ?item= is the item's own page (in history: Back returns to the view);
+  // Space peeks without touching history.
+  const [peekId, setPeekId] = useState<string | null>(null);
+  const itemMode: "page" | "peek" = search.item ? "page" : "peek";
+  const panelItemId = search.item ?? peekId;
+  const pushedPage = useRef(false);
   const allVisible = useMemo(() => groups.flatMap((g) => g.items), [groups]);
   const panelItem = panelItemId
     ? (allVisible.find((i) => i.id === panelItemId) ??
@@ -244,17 +247,29 @@ export function ProjectPage({
   const originRef = useRef<string | null>(null);
 
   const openItem = useCallback(
-    (item: Item, focusPanel = true) => {
+    (item: Item) => {
       originRef.current = item.id;
       setFocusedId(item.id);
+      setPeekId(null);
+      pushedPage.current = true;
       change({ item: item.id }, false);
-      if (focusPanel) requestAnimationFrame(() => titleRef.current?.focus({ preventScroll: true }));
+      requestAnimationFrame(() => titleRef.current?.focus({ preventScroll: true }));
     },
     [change],
   );
+  const togglePeek = useCallback((item: Item) => {
+    originRef.current = item.id;
+    setFocusedId(item.id);
+    setPeekId((p) => (p === item.id ? null : item.id));
+  }, []);
   const closePanel = useCallback(() => {
     const origin = originRef.current ?? panelItemId;
-    change({ item: undefined });
+    if (peekId) setPeekId(null);
+    else if (pushedPage.current) {
+      // Opened from the view: Back restores it (scroll, focus) exactly.
+      pushedPage.current = false;
+      router.history.back();
+    } else change({ item: undefined });
     // Focus returns to the origin when the close starts (§11).
     requestAnimationFrame(() => {
       const el = document.querySelector<HTMLElement>(
@@ -262,7 +277,7 @@ export function ProjectPage({
       );
       el?.focus({ preventScroll: true });
     });
-  }, [change, panelItemId]);
+  }, [change, panelItemId, peekId, router]);
 
   // ─── Writes ──────────────────────────────────────────────────────────────
   const [notice, setNotice] = useState<BarNotice | null>(null);
@@ -651,7 +666,8 @@ export function ProjectPage({
             : Math.min(itemOrder.length - 1, Math.max(0, at + dir))
         ]!;
       setFocusedId(next.id);
-      if (panelItemId) change({ item: next.id });
+      if (search.item) change({ item: next.id });
+      else if (peekId) setPeekId(next.id);
       // Focus stays where it was: in the panel (on the new title) or on the row.
       const inPanel =
         !!document.activeElement?.closest("[data-item-panel]") ||
@@ -669,7 +685,7 @@ export function ProjectPage({
         });
       });
     },
-    [itemOrder, panelItemId, focusedId, change],
+    [itemOrder, panelItemId, focusedId, change, search.item, peekId],
   );
   const listController = useMemo(() => ({ move: moveFocus }), [moveFocus]);
   useListNavigation(
@@ -686,8 +702,7 @@ export function ProjectPage({
       "/": () => document.querySelector<HTMLInputElement>("[data-project-search]")?.focus(),
       space: () => {
         if (!focusedItem) return;
-        if (panelItemId === focusedItem.id) change({ item: undefined });
-        else openItem(focusedItem, false);
+        togglePeek(focusedItem);
       },
       "⌘,": () => setSettingsOpen(true),
       f: () => document.querySelector<HTMLElement>("[data-filter-trigger]")?.click(),
@@ -721,8 +736,11 @@ export function ProjectPage({
       m["alt+arrowup"] = () => focusedItem && void reorder(focusedItem, -1);
       m["alt+arrowdown"] = () => focusedItem && void reorder(focusedItem, 1);
     }
+    // On an item's page, view-level keys (compose, search, filter) wait for the view.
+    if (search.item) for (const k of ["c", "/", "f", "m"]) delete m[k];
     return m;
   }, [
+    search.item,
     state,
     meta?.views,
     focusedItem,
@@ -805,7 +823,9 @@ export function ProjectPage({
     () => allVisible.filter((i) => i.content.type !== "Redacted").map((i) => i.key),
     [allVisible],
   );
+  // Only drafts in view (no repo#n to show): the ID column drops out entirely.
   const idWidth = useMemo(() => {
+    if (!allVisible.some((i) => i.content.number != null)) return 0;
     let max = 4;
     for (const i of allVisible.slice(0, 400)) {
       const c = i.content;
@@ -837,6 +857,7 @@ export function ProjectPage({
       schema: state.schema,
       projectOwner: meta.owner.login,
       showPriority: !!state.schema.priority && visible.has(state.schema.priority.id),
+      showIds: idWidth > 0,
       chipFields,
       showLabels: shows("LABELS"),
       showAssignees: shows("ASSIGNEES") || !state.visibleFieldIds.length,
@@ -859,7 +880,7 @@ export function ProjectPage({
         </ItemContextMenu>
       ),
     };
-  }, [state, meta, canEdit, search, openItem, onEdit]);
+  }, [state, meta, canEdit, search, openItem, onEdit, idWidth]);
 
   // A timeline isn't usable at phone width: the Roadmap renders as the List
   // with a Start → Target chip per row (§3).
@@ -968,14 +989,7 @@ export function ProjectPage({
         void navigator.clipboard.writeText(
           `${location.origin}${location.pathname}?item=${item.id}`,
         ),
-      openFullPage: (item) => {
-        const c = item.content;
-        if (!c.repository || c.number == null) return;
-        const section = c.type === "PullRequest" ? "pull" : "issues";
-        openInNewTab(`/${c.repository.owner}/${c.repository.name}/${section}/${c.number}`, {
-          select: true,
-        });
-      },
+      openFullPage: (item) => openItem(item),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
@@ -1102,7 +1116,7 @@ export function ProjectPage({
         message: targets.length > 1 ? `Archived ${targets.length} items` : "Archived",
         action: undo ? { label: "Undo", run: () => void undo(), needsWrite: true } : undefined,
       });
-      if (panelItemId && targets.some((t) => t.id === panelItemId)) change({ item: undefined });
+      if (panelItemId && targets.some((t) => t.id === panelItemId)) closePanel();
     } catch (e) {
       notify({ tone: "error", message: e instanceof Error ? e.message : "Couldn't archive" });
     }
@@ -1117,7 +1131,7 @@ export function ProjectPage({
         message: targets.length > 1 ? `Removed ${targets.length} items` : "Removed from project",
         action: undo ? { label: "Undo", run: () => void undo(), needsWrite: true } : undefined,
       });
-      if (panelItemId && targets.some((t) => t.id === panelItemId)) change({ item: undefined });
+      if (panelItemId && targets.some((t) => t.id === panelItemId)) closePanel();
     } catch (e) {
       notify({ tone: "error", message: e instanceof Error ? e.message : "Couldn't remove" });
     }
@@ -1142,6 +1156,7 @@ export function ProjectPage({
     [groups, departing, freshById],
   );
 
+  const pageOpen = itemMode === "page" && !!panelItem;
   const panel =
     panelItem && meta && state ? (
       <ItemPanel
@@ -1151,7 +1166,8 @@ export function ProjectPage({
         schema={state.schema}
         allItems={itemsQuery.data?.items ?? []}
         position={position && position.index >= 0 ? position : null}
-        mode={panelMode}
+        mode={itemMode}
+        wide={width >= ITEM_SIDEBAR_AT}
         canEdit={canEdit && canMutate}
         actions={panelActions}
         onPrev={() => moveFocus(-1)}
@@ -1288,6 +1304,7 @@ export function ProjectPage({
           <Composer
             lead={<GroupLead group={g} />}
             prioritySlot={rowConfig.showPriority}
+            idColumn={rowConfig.showIds}
             linkedRepos={meta.linkedRepositories.map((r) => r.nameWithOwner)}
             destination={destination}
             onDestination={setDestination}
@@ -1326,7 +1343,7 @@ export function ProjectPage({
       className="@container/page relative flex h-(--pane-height,100dvh) min-h-0 flex-col"
       style={{ "--id-w": `${idWidth}px` } as React.CSSProperties}
     >
-      <div ref={chromeRef} className="shrink-0">
+      <div ref={chromeRef} className="shrink-0" inert={pageOpen || undefined}>
         <Chrome className="flex flex-col gap-1 pt-5">
           <Header
             meta={meta}
@@ -1521,7 +1538,7 @@ export function ProjectPage({
       </div>
 
       <SelectionRoot
-        className="flex min-h-0 flex-1 flex-col"
+        className={cn("flex min-h-0 flex-1 flex-col", pageOpen && "invisible")}
         visible={visibleKeys}
         bar={
           <ProjectBulkBar
@@ -1570,12 +1587,7 @@ export function ProjectPage({
         }
       >
         <div className="relative flex min-h-0 flex-1">
-          <div
-            ref={canvasRef}
-            className="isolate flex min-w-0 flex-1 flex-col"
-            // Docked: the canvas yields exactly the panel's width (no width tween, §11).
-            style={{ marginRight: panel && panelMode === "docked" ? panelWidth : 0 }}
-          >
+          <div ref={canvasRef} className="isolate flex min-w-0 flex-1 flex-col">
             <div
               ref={scrollRef}
               className="min-h-0 flex-1 overflow-auto [overflow-anchor:none]"
@@ -1608,35 +1620,35 @@ export function ProjectPage({
         </div>
       </SelectionRoot>
 
-      {/* One panel element across modes, so switching keeps its scroll and focus. */}
+      {/* The item: its own page over the whole project page (the view stays
+          mounted underneath, so Back finds its scroll and focus), or a peek. */}
       <AnimatePresence>
         {panel && (
           <fx.aside
-            key="item-panel"
+            key={itemMode}
             className={cn(
               "absolute right-0 bottom-0 z-30 flex flex-col bg-background",
-              panelMode !== "full" && "border-l border-(--color-island-edge)",
+              itemMode === "peek" && !peekFull && "border-l border-(--color-island-edge) shadow-lg",
             )}
-            style={{
-              top: panelMode === "full" ? 0 : chromeHeight,
-              width:
-                panelMode === "full" ? "100%" : panelMode === "docked" ? panelWidth : overlayWidth,
-            }}
-            initial={panelMode === "docked" || reduced ? false : { opacity: 0, x: 8 }}
+            style={
+              itemMode === "page"
+                ? { top: 0, left: 0 }
+                : { top: peekFull ? 0 : chromeHeight, width: peekFull ? "100%" : overlayWidth }
+            }
+            initial={
+              reduced ? false : itemMode === "page" ? { opacity: 0, y: 4 } : { opacity: 0, x: 8 }
+            }
             animate={{
               opacity: 1,
               x: 0,
+              y: 0,
               transition: { duration: DURATION.base / 1000, ease: EASE },
             }}
-            exit={
-              panelMode === "docked"
-                ? { opacity: 0, transition: { duration: 0 } }
-                : {
-                    opacity: 0,
-                    x: reduced ? 0 : 8,
-                    transition: { duration: DURATION.quick / 1000, ease: EASE },
-                  }
-            }
+            exit={{
+              opacity: 0,
+              x: reduced || itemMode === "page" ? 0 : 8,
+              transition: { duration: DURATION.quick / 1000, ease: EASE },
+            }}
             // The exiting panel never takes input.
             onAnimationStart={(def) => {
               const exiting =
@@ -1651,14 +1663,7 @@ export function ProjectPage({
                   ?.setAttribute("inert", "");
             }}
           >
-            {/* Docked: the frame lands at once; only its content fades in, once. */}
-            <fx.div
-              className="flex min-h-0 flex-1 flex-col"
-              initial={panelMode === "docked" && !reduced ? { opacity: 0 } : false}
-              animate={{ opacity: 1, transition: { duration: DURATION.quick / 1000, ease: EASE } }}
-            >
-              {panel}
-            </fx.div>
+            {panel}
           </fx.aside>
         )}
       </AnimatePresence>

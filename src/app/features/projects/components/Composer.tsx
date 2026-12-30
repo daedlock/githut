@@ -38,6 +38,7 @@ export function Composer({
   caption,
   variant = "row",
   prioritySlot = false,
+  idColumn = true,
 }: {
   lead: ReactNode;
   linkedRepos: string[];
@@ -49,6 +50,8 @@ export function Composer({
   variant?: "row" | "card";
   /** Row variant: the list shows a Priority column, so keep its slot for alignment. */
   prioritySlot?: boolean;
+  /** Row variant: the list shows an ID column for the destination to sit in. */
+  idColumn?: boolean;
 }) {
   const [title, setTitle] = useState("");
   const input = useRef<HTMLInputElement>(null);
@@ -208,7 +211,9 @@ export function Composer({
                       "text-muted-foreground",
                       // Row: fills the ID column; pl-4 skips the state-glyph slot so the
                       // label starts where row IDs ("Draft", repo#n) start.
+                      variant === "row" && !idColumn && "order-last shrink-0",
                       variant === "row" &&
+                        idColumn &&
                         "w-(--id-w) shrink-0 justify-start pr-1 pl-4 @max-[480px]/canvas:order-last @max-[480px]/canvas:w-auto @max-[480px]/canvas:pl-2",
                     )}
                   >

@@ -480,11 +480,18 @@ in-flow surface with a hairline: a card on a raised lane needs an edge, and it
 reuses the island-edge recipe rather than `border-border`. No shadow at rest;
 the drag overlay uses the overlay recipe.
 
-### Docked pane
-An in-island right pane (the project item panel) docks beside the canvas when
-the island is at least 1100px wide (undocks below 1060px) and overlays it when
-narrower; on phones it fills the island. Same surface as the sheet, a left
-hairline in `--color-island-edge`, no shadow. It never covers another island.
+### Item page and peek (Projects)
+Opening an item (click, ↵) gives it its own page, as Linear does: it covers
+the whole project page, the view stays mounted underneath (Back and Esc
+return to the same row and scroll), and the shell trail becomes
+`Projects › Project › item`. A centred reading column (`max-w-[860px]`) holds
+the title (`text-heading`), description and activity; properties sit in a
+`w-[320px]` sidebar with a left hairline from 1000px of page width. Narrower,
+the key values sit on one line under the title with an "All properties"
+expander, so the description stays on the first screen. Space peeks instead:
+a one-column preview over the list from the right (`min(720px, 88%)`, a
+left hairline and the overlay shadow; full-island on phones) that leaves the
+URL and the row's focus alone. j/k walk items in both.
 
 ### Selection (multi-select)
 Reference: `features/repo/components/BulkSelection.tsx` and `BulkActionBar.tsx`.

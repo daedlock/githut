@@ -1,7 +1,8 @@
 /**
- * The item panel (docs/design/projects.md §6): a pane of the island's sheet,
- * docked beside the canvas when there's room, overlaid otherwise. Non-modal:
- * the canvas stays live and j/k walk items while it's open.
+ * An item, two ways (docs/design/projects.md §6). Opening it (click, ↵) gives
+ * it its own page, Linear-style: a centred reading column with a properties
+ * sidebar, the project as the way back. Space peeks instead: a one-column
+ * preview over the list that keeps focus on the row. j/k walk items in both.
  */
 import { Link } from "@tanstack/react-router";
 import {
@@ -107,6 +108,7 @@ export function ItemPanel({
   allItems,
   position,
   mode,
+  wide = false,
   canEdit,
   actions,
   onPrev,
@@ -119,7 +121,10 @@ export function ItemPanel({
   schema: ProjectSchema;
   allItems: Item[];
   position: { index: number; total: number } | null;
-  mode: "docked" | "overlay" | "full";
+  /** page: the item's own page (full pane). peek: a preview over the list. */
+  mode: "page" | "peek";
+  /** Page mode with room for a properties sidebar. */
+  wide?: boolean;
   canEdit: boolean;
   actions: ItemPanelActions;
   onPrev: () => void;
@@ -128,6 +133,7 @@ export function ItemPanel({
   titleRef: React.RefObject<HTMLHeadingElement | null>;
 }) {
   const c = item.content;
+  const page = mode === "page";
   const restricted = c.type === "Redacted";
   const detail = useItemDetail(restricted ? null : c.id);
   const id = itemIdentifier(c, meta.owner.login);
@@ -138,15 +144,173 @@ export function ItemPanel({
     body.current?.scrollTo({ top: 0 });
   }, [item.id]);
 
+  const titleNode = !restricted && (
+    <EditableTitle
+      key={item.id}
+      titleRef={titleRef}
+      title={c.title}
+      closed={c.state === "CLOSED" || c.state === "MERGED"}
+      compact={!page}
+      editable={canEdit && c.viewerCanUpdate}
+      onSave={(title) => actions.updateContent(c, { title })}
+    />
+  );
+  const mainNode = (
+    <>
+      {restricted ? (
+        <div className="py-16 text-center">
+          <Lock className="mx-auto mb-3 size-5 text-(--color-fg-faint)" aria-hidden />
+          <p className="text-body text-muted-foreground">You don't have access to this item.</p>
+        </div>
+      ) : (
+        <>
+          <Description
+            key={`${item.id}-body`}
+            content={c}
+            body={detail.data?.body}
+            loading={detail.isPending}
+            editable={canEdit && c.viewerCanUpdate}
+            onSave={(next) => actions.updateContent(c, { body: next })}
+          />
+          {c.type === "DraftIssue" && canEdit && (
+            <ConvertDraft meta={meta} onConvert={(repoId) => actions.convertDraft(item, repoId)} />
+          )}
+          {c.type === "Issue" && (
+            <>
+              <SubIssues
+                content={c}
+                detail={detail.data}
+                loading={detail.isPending}
+                schema={schema}
+                allItems={allItems}
+                projectOwner={meta.owner.login}
+                editable={canEdit && c.viewerCanUpdate}
+                onAdd={(child) => actions.addSubIssue(c, child)}
+                onRemove={(childId) => actions.removeSubIssue(c, childId)}
+              />
+              <Relationships
+                content={c}
+                blockedBy={detail.data?.blockedBy ?? []}
+                blocking={detail.data?.blocking ?? []}
+                editable={canEdit && c.viewerCanUpdate}
+                onAdd={(blocker) => actions.addBlockedBy(c, blocker)}
+                onRemove={(blocker) => actions.removeBlockedBy(c, blocker)}
+              />
+              {!!detail.data?.linkedPrs.length && (
+                <section aria-label="Linked pull requests" className="flex flex-col gap-1">
+                  <h3 className="mb-1 text-ui font-medium text-foreground">Linked pull requests</h3>
+                  {detail.data.linkedPrs.map((pr) => (
+                    <div
+                      key={pr.id}
+                      className="flex h-8 items-center gap-2 rounded-md px-2 hover:bg-muted"
+                    >
+                      <PrStateIcon
+                        size={3}
+                        state={
+                          pr.state === "MERGED"
+                            ? "merged"
+                            : pr.state === "CLOSED"
+                              ? "closed"
+                              : pr.isDraft
+                                ? "draft"
+                                : "open"
+                        }
+                      />
+                      <span className="font-mono text-caption text-muted-foreground">
+                        {pr.repository.split("/")[1]}#{pr.number}
+                      </span>
+                      <span className="truncate text-ui">{pr.title}</span>
+                    </div>
+                  ))}
+                </section>
+              )}
+            </>
+          )}
+          {(c.type === "Issue" || c.type === "PullRequest") && c.repository && (
+            <DeferredActivity key={item.id}>
+              <IssueActivity
+                content={c}
+                onStateChange={(state) => actions.updateContent(c, { state })}
+              />
+            </DeferredActivity>
+          )}
+        </>
+      )}
+    </>
+  );
+  const propsNode = (
+    <>
+      <Card variant="surface" className="flex flex-col gap-1 p-3">
+        <SectionHeader icon={<SquareKanban className="size-3" />} title={meta.title} />
+        <div className="mt-1 flex flex-col">
+          {schema.custom.map((f) => (
+            <PropertyRow key={f.id} label={f.name}>
+              <FieldValueEditor
+                field={f}
+                item={item}
+                schema={schema}
+                editable={canEdit && !restricted}
+                onChange={(v) => actions.setField([item], f, v)}
+              />
+            </PropertyRow>
+          ))}
+        </div>
+      </Card>
+      {(c.type === "Issue" || c.type === "PullRequest" || c.type === "DraftIssue") && (
+        <ContentSection item={item} editable={canEdit && c.viewerCanUpdate} actions={actions} />
+      )}
+      {detail.data && detail.data.memberships.length > 0 && (
+        <Card variant="surface" className="flex flex-col gap-2 p-3">
+          <SectionHeader icon={<SquareKanban className="size-3" />} title="Projects" />
+          {detail.data.memberships.map((m) => (
+            <div key={m.itemId} className="flex h-7 items-center gap-2 text-ui">
+              <Link
+                to="/projects/$kind/$login/$number"
+                params={{
+                  kind: m.project.owner.__typename === "Organization" ? "orgs" : "users",
+                  login: m.project.owner.login,
+                  number: String(m.project.number),
+                }}
+                search={{ item: m.itemId } as never}
+                className={cn(
+                  "min-w-0 flex-1 truncate rounded-sm outline-none hover:underline focus-visible:ring-1 focus-visible:ring-foreground/15",
+                  m.project.id === meta.id && "font-medium",
+                )}
+              >
+                {m.project.title}
+              </Link>
+              {m.statusName && (
+                <span className="flex shrink-0 items-center gap-1.5 text-caption text-muted-foreground">
+                  {m.statusField && (
+                    <ProjectStatusIcon
+                      field={m.statusField}
+                      optionId={m.statusOptionId ?? undefined}
+                    />
+                  )}
+                  {m.statusName}
+                </span>
+              )}
+            </div>
+          ))}
+        </Card>
+      )}
+    </>
+  );
+
   return (
     <section
       aria-label={`${id ? `${id} ` : ""}${c.title}`}
       className="flex h-full min-h-0 flex-col bg-background"
       data-item-panel
     >
-      <div className="flex h-10 shrink-0 items-center gap-1 pr-2 pl-3">
-        {c.repository && <RepoMark repo={c.repository.nameWithOwner} size="sm" />}
-        {c.url ? (
+      <div
+        className={cn(
+          "flex h-10 shrink-0 items-center gap-1 pr-2",
+          page ? "border-b border-(--color-island-edge) pl-3" : "pl-3",
+        )}
+      >
+        {!page && c.repository && <RepoMark repo={c.repository.nameWithOwner} size="sm" />}
+        {page ? null : c.url ? (
           <a
             href={c.url}
             target="_blank"
@@ -186,8 +350,8 @@ export function ItemPanel({
           </span>
         )}
         <div className="ml-auto flex items-center gap-0.5">
-          {c.url && (
-            <PanelNav label="Open full page" onClick={() => actions.openFullPage(item)}>
+          {!page && (
+            <PanelNav label="Open" kbd="↵" onClick={() => actions.openFullPage(item)}>
               <Maximize2 />
             </PanelNav>
           )}
@@ -244,181 +408,124 @@ export function ItemPanel({
               )}
             </DropdownMenuContent>
           </DropdownMenu>
-          <PanelNav label="Close" kbd="Esc" onClick={onClose}>
+          <PanelNav label={page ? "Back to the view" : "Close"} kbd="Esc" onClick={onClose}>
             <X />
           </PanelNav>
         </div>
       </div>
 
-      <div ref={body} className="@container/panel min-h-0 flex-1 overflow-y-auto">
-        <div className="flex flex-col gap-4 px-6 pt-4 pb-10">
-          {!restricted && (
-            <EditableTitle
-              key={item.id}
-              titleRef={titleRef}
-              title={c.title}
-              closed={c.state === "CLOSED" || c.state === "MERGED"}
-              docked={mode === "docked"}
-              editable={canEdit && c.viewerCanUpdate}
-              onSave={(title) => actions.updateContent(c, { title })}
-            />
-          )}
-          <div className="flex flex-col gap-6 @[640px]/panel:flex-row @[640px]/panel:gap-8">
-            <div className="order-2 flex min-w-0 flex-1 flex-col gap-6 @[640px]/panel:order-1">
-              {restricted ? (
-                <div className="py-16 text-center">
-                  <Lock className="mx-auto mb-3 size-5 text-(--color-fg-faint)" aria-hidden />
-                  <p className="text-body text-muted-foreground">
-                    You don't have access to this item.
-                  </p>
-                </div>
-              ) : (
-                <>
-                  <Description
-                    key={`${item.id}-body`}
-                    content={c}
-                    body={detail.data?.body}
-                    loading={detail.isPending}
-                    editable={canEdit && c.viewerCanUpdate}
-                    onSave={(next) => actions.updateContent(c, { body: next })}
-                  />
-                  {c.type === "DraftIssue" && canEdit && (
-                    <ConvertDraft
-                      meta={meta}
-                      onConvert={(repoId) => actions.convertDraft(item, repoId)}
-                    />
-                  )}
-                  {c.type === "Issue" && (
-                    <>
-                      <SubIssues
-                        content={c}
-                        detail={detail.data}
-                        loading={detail.isPending}
-                        schema={schema}
-                        allItems={allItems}
-                        projectOwner={meta.owner.login}
-                        editable={canEdit && c.viewerCanUpdate}
-                        onAdd={(child) => actions.addSubIssue(c, child)}
-                        onRemove={(childId) => actions.removeSubIssue(c, childId)}
-                      />
-                      <Relationships
-                        content={c}
-                        blockedBy={detail.data?.blockedBy ?? []}
-                        blocking={detail.data?.blocking ?? []}
-                        editable={canEdit && c.viewerCanUpdate}
-                        onAdd={(blocker) => actions.addBlockedBy(c, blocker)}
-                        onRemove={(blocker) => actions.removeBlockedBy(c, blocker)}
-                      />
-                      {!!detail.data?.linkedPrs.length && (
-                        <section aria-label="Linked pull requests" className="flex flex-col gap-1">
-                          <h3 className="mb-1 text-ui font-medium text-foreground">
-                            Linked pull requests
-                          </h3>
-                          {detail.data.linkedPrs.map((pr) => (
-                            <div
-                              key={pr.id}
-                              className="flex h-8 items-center gap-2 rounded-md px-2 hover:bg-muted"
-                            >
-                              <PrStateIcon
-                                size={3}
-                                state={
-                                  pr.state === "MERGED"
-                                    ? "merged"
-                                    : pr.state === "CLOSED"
-                                      ? "closed"
-                                      : pr.isDraft
-                                        ? "draft"
-                                        : "open"
-                                }
-                              />
-                              <span className="font-mono text-caption text-muted-foreground">
-                                {pr.repository.split("/")[1]}#{pr.number}
-                              </span>
-                              <span className="truncate text-ui">{pr.title}</span>
-                            </div>
-                          ))}
-                        </section>
-                      )}
-                    </>
-                  )}
-                  {(c.type === "Issue" || c.type === "PullRequest") && c.repository && (
-                    <DeferredActivity key={item.id}>
-                      <IssueActivity
-                        content={c}
-                        onStateChange={(state) => actions.updateContent(c, { state })}
-                      />
-                    </DeferredActivity>
-                  )}
-                </>
+      {page ? (
+        // Full page: the issue reads in a centred column; properties keep a
+        // sidebar of their own (beside it when there's room, above it when not).
+        <div className="flex min-h-0 flex-1">
+          <div ref={body} className="min-w-0 flex-1 overflow-y-auto">
+            <div
+              className={cn(
+                "mx-auto flex w-full max-w-[860px] min-w-0 flex-col gap-6 pb-20",
+                wide ? "px-12 pt-10" : "px-4 pt-6 @[640px]/page:px-8",
               )}
+            >
+              {titleNode}
+              {!wide && (
+                <NarrowProperties item={item} schema={schema}>
+                  {propsNode}
+                </NarrowProperties>
+              )}
+              {mainNode}
             </div>
+          </div>
+          {wide && (
             <aside
               aria-label="Properties"
-              className="order-1 flex w-full shrink-0 flex-col gap-3 @[640px]/panel:order-2 @[640px]/panel:w-64"
+              className="flex w-[320px] shrink-0 flex-col gap-3 overflow-y-auto border-l border-(--color-island-edge) p-4"
             >
-              <Card variant="surface" className="flex flex-col gap-1 p-3">
-                <SectionHeader icon={<SquareKanban className="size-3" />} title={meta.title} />
-                <div className="mt-1 flex flex-col">
-                  {schema.custom.map((f) => (
-                    <PropertyRow key={f.id} label={f.name}>
-                      <FieldValueEditor
-                        field={f}
-                        item={item}
-                        schema={schema}
-                        editable={canEdit && !restricted}
-                        onChange={(v) => actions.setField([item], f, v)}
-                      />
-                    </PropertyRow>
-                  ))}
-                </div>
-              </Card>
-              {(c.type === "Issue" || c.type === "PullRequest" || c.type === "DraftIssue") && (
-                <ContentSection
-                  item={item}
-                  editable={canEdit && c.viewerCanUpdate}
-                  actions={actions}
-                />
-              )}
-              {detail.data && detail.data.memberships.length > 0 && (
-                <Card variant="surface" className="flex flex-col gap-2 p-3">
-                  <SectionHeader icon={<SquareKanban className="size-3" />} title="Projects" />
-                  {detail.data.memberships.map((m) => (
-                    <div key={m.itemId} className="flex h-7 items-center gap-2 text-ui">
-                      <Link
-                        to="/projects/$kind/$login/$number"
-                        params={{
-                          kind: m.project.owner.__typename === "Organization" ? "orgs" : "users",
-                          login: m.project.owner.login,
-                          number: String(m.project.number),
-                        }}
-                        search={{ item: m.itemId } as never}
-                        className={cn(
-                          "min-w-0 flex-1 truncate rounded-sm outline-none hover:underline focus-visible:ring-1 focus-visible:ring-foreground/15",
-                          m.project.id === meta.id && "font-medium",
-                        )}
-                      >
-                        {m.project.title}
-                      </Link>
-                      {m.statusName && (
-                        <span className="flex shrink-0 items-center gap-1.5 text-caption text-muted-foreground">
-                          {m.statusField && (
-                            <ProjectStatusIcon
-                              field={m.statusField}
-                              optionId={m.statusOptionId ?? undefined}
-                            />
-                          )}
-                          {m.statusName}
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                </Card>
-              )}
+              {propsNode}
             </aside>
+          )}
+        </div>
+      ) : (
+        // Peek: one column, properties first.
+        <div ref={body} className="min-h-0 flex-1 overflow-y-auto">
+          <div className="flex min-w-0 flex-col gap-5 px-5 pt-4 pb-12">
+            {titleNode}
+            <section aria-label="Properties" className="flex flex-col gap-3">
+              {propsNode}
+            </section>
+            {mainNode}
           </div>
         </div>
-      </div>
+      )}
     </section>
+  );
+}
+
+/**
+ * A narrow item page: the key values on one quiet line under the title (as
+ * Linear's mobile issue view does), with every property one tap away, so the
+ * description stays on the first screen.
+ */
+function NarrowProperties({
+  item,
+  schema,
+  children,
+}: {
+  item: Item;
+  schema: ProjectSchema;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const set = schema.custom.filter((f) => valueText(schema, f, item.values[f.id]));
+  const people = item.content.assignees;
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-caption text-muted-foreground">
+        {set.slice(0, 5).map((f) => {
+          const v = item.values[f.id];
+          const Icon = fieldIcon(f);
+          return (
+            <span key={f.id} className="inline-flex h-6 items-center gap-1.5 tabular-nums">
+              {f.dataType === "SINGLE_SELECT" ? (
+                <OptionGlyph
+                  schema={schema}
+                  field={f}
+                  optionId={v?.kind === "option" ? v.optionId : undefined}
+                />
+              ) : (
+                <Icon aria-hidden className="size-3 text-(--color-fg-faint)" />
+              )}
+              <span className="text-foreground">{valueText(schema, f, v)}</span>
+            </span>
+          );
+        })}
+        {people.length > 0 && (
+          <span className="inline-flex h-6 items-center -space-x-1.5">
+            {people.slice(0, 3).map((a) => (
+              <Avatar
+                key={a.login}
+                login={a.login}
+                avatarUrl={a.avatarUrl}
+                size="sm"
+                className="ring-2 ring-background"
+              />
+            ))}
+          </span>
+        )}
+        <Button
+          variant="ghost"
+          size="xs"
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+          className="text-muted-foreground"
+        >
+          {open ? "Hide properties" : "All properties"}
+          <ChevronDown
+            data-icon="inline-end"
+            className={cn("transition-transform duration-120", open && "rotate-180")}
+          />
+        </Button>
+      </div>
+      {open && <div className="flex flex-col gap-3">{children}</div>}
+    </div>
   );
 }
 
@@ -800,21 +907,21 @@ function labelSummary(c: ItemContent) {
 function EditableTitle({
   title,
   closed,
-  docked,
+  compact,
   editable,
   onSave,
   titleRef,
 }: {
   title: string;
   closed: boolean;
-  docked: boolean;
+  compact: boolean;
   editable: boolean;
   onSave: (title: string) => void;
   titleRef: React.RefObject<HTMLHeadingElement | null>;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(title);
-  const type = docked ? "text-title" : "text-heading";
+  const type = compact ? "text-title" : "text-heading";
   if (editing)
     return (
       <Textarea
@@ -918,7 +1025,7 @@ function Description({
           <Skeleton className="h-3.5 w-10/12" />
         </SkeletonGroup>
       ) : body?.trim() ? (
-        <div className="readme-prose max-w-[72ch] text-body">
+        <div className="readme-prose text-body [overflow-wrap:anywhere]">
           <GithubMarkdown repoContext={owner ? { owner, repo } : undefined}>{body}</GithubMarkdown>
         </div>
       ) : (
