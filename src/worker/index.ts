@@ -8,6 +8,25 @@ const STATE_TTL_MS = 10 * 60 * 1000;
 
 const app = new Hono<{ Bindings: Env }>();
 
+// Every response, whichever route made it. The page's own script policy is a
+// <meta> tag written at build time (see vite.config.ts), where the inline
+// scripts' hashes are known.
+app.use("*", async (c, next) => {
+  await next();
+  const res = new Response(c.res.body, c.res);
+  const defaults: Record<string, string> = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "X-Frame-Options": "DENY",
+    "Strict-Transport-Security": "max-age=31536000",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  };
+  for (const [name, value] of Object.entries(defaults)) {
+    if (!res.headers.has(name)) res.headers.set(name, value);
+  }
+  c.res = res;
+});
+
 app.get("/api/health", (c) => c.json({ ok: true, time: Date.now() }));
 
 app.get("/api/auth/login", async (c) => {
@@ -81,35 +100,75 @@ app.get("/api/auth/manage", (c) => {
 // ─── Image upload (R2) ────────────────────────────────────────────────────
 //
 // Accepts a binary upload from the browser, stores it in R2, and returns a
-// public URL. The caller must be authenticated (Bearer token checked against
-// GitHub to confirm identity). Max 10MB, images only.
+// public URL. The token is checked against GitHub before the body is read, so
+// only signed-in GitHub users can store files. Max 10MB, raster images only:
+// SVG can carry scripts, and uploads share the app's origin.
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
-const ALLOWED_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"]);
+const UPLOAD_TYPES: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpeg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+};
+
+/** `null` when GitHub couldn't be asked, which isn't the token's fault. */
+async function isGitHubToken(token: string): Promise<boolean | null> {
+  try {
+    const res = await fetch("https://api.github.com/user", {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/vnd.github+json",
+        "User-Agent": "githut/0.1",
+      },
+    });
+    if (res.ok) return true;
+    return res.status === 401 ? false : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The type the bytes say they are; the request header is only a claim. */
+function sniffImageType(bytes: Uint8Array): string | null {
+  const ascii = (from: number, to: number) => String.fromCharCode(...bytes.subarray(from, to));
+  if (bytes[0] === 0x89 && ascii(1, 4) === "PNG") return "image/png";
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (ascii(0, 4) === "GIF8") return "image/gif";
+  if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return "image/webp";
+  return null;
+}
 
 app.post("/api/upload", async (c) => {
   const auth = c.req.header("Authorization") ?? "";
   if (!auth.startsWith("Bearer ")) {
     return c.json({ error: "missing_auth" }, 401);
   }
-
-  const contentType = c.req.header("Content-Type") ?? "";
-  if (!ALLOWED_TYPES.has(contentType)) {
-    return c.json({ error: "unsupported_type", allowed: [...ALLOWED_TYPES] }, 400);
+  if (!UPLOAD_TYPES[c.req.header("Content-Type") ?? ""]) {
+    return c.json({ error: "unsupported_type", allowed: Object.keys(UPLOAD_TYPES) }, 400);
   }
+  if (Number(c.req.header("Content-Length") ?? 0) > MAX_UPLOAD_BYTES) {
+    return c.json({ error: "too_large", max: MAX_UPLOAD_BYTES }, 413);
+  }
+  if (!c.env.UPLOADS) {
+    return c.json({ error: "uploads_not_configured" }, 503);
+  }
+
+  const known = await isGitHubToken(auth.slice("Bearer ".length));
+  if (known === null) return c.json({ error: "github_unavailable" }, 502);
+  if (!known) return c.json({ error: "bad_token" }, 401);
 
   const body = await c.req.arrayBuffer();
   if (body.byteLength > MAX_UPLOAD_BYTES) {
     return c.json({ error: "too_large", max: MAX_UPLOAD_BYTES }, 413);
   }
-
-  const ext = contentType.split("/")[1]?.replace("svg+xml", "svg") ?? "bin";
-  const key = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
-
-  if (!c.env.UPLOADS) {
-    return c.json({ error: "uploads_not_configured" }, 503);
+  const contentType = sniffImageType(new Uint8Array(body, 0, Math.min(16, body.byteLength)));
+  if (!contentType) {
+    return c.json({ error: "unsupported_type", allowed: Object.keys(UPLOAD_TYPES) }, 400);
   }
 
+  // The whole UUID: the link is the only thing keeping an upload private.
+  const key = `${Date.now()}-${crypto.randomUUID()}.${UPLOAD_TYPES[contentType]}`;
   await c.env.UPLOADS.put(key, body, {
     httpMetadata: { contentType },
   });
@@ -125,11 +184,29 @@ app.get("/api/uploads/:key", async (c) => {
   const obj = await c.env.UPLOADS.get(key);
   if (!obj) return c.json({ error: "not_found" }, 404);
 
-  const headers = new Headers();
-  headers.set("Content-Type", obj.httpMetadata?.contentType ?? "application/octet-stream");
+  const headers = untrustedMediaHeaders(obj.httpMetadata?.contentType);
   headers.set("Cache-Control", "public, max-age=31536000, immutable");
   return new Response(obj.body, { headers });
 });
+
+/**
+ * Bytes someone else wrote, served from the app's origin. An <img> still shows
+ * them, but opened as a page they can't run scripts or be sniffed as HTML.
+ * Anything that isn't plain media (including SVGs stored before uploads
+ * refused them) keeps its type and downloads instead of opening.
+ */
+function untrustedMediaHeaders(type: string | null | undefined): Headers {
+  const contentType = type ?? "application/octet-stream";
+  const headers = new Headers({
+    "Content-Type": contentType,
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+  });
+  if (!/^(image\/(?!svg)|video\/|audio\/)/i.test(contentType)) {
+    headers.set("Content-Disposition", "attachment");
+  }
+  return headers;
+}
 
 // ─── GitHub image/video proxy ─────────────────────────────────────────────
 //
@@ -145,7 +222,12 @@ app.get("/api/github-image", async (c) => {
 
   const ALLOWED_HOSTS = ["github.com", "private-user-images.githubusercontent.com", "user-images.githubusercontent.com", "raw.githubusercontent.com"];
   let parsedHost: string;
-  try { parsedHost = new URL(url).hostname; } catch { return c.json({ error: "invalid_url" }, 400); }
+  try {
+    const parsed = new URL(url);
+    // The token goes with this request, so never over plain HTTP.
+    if (parsed.protocol !== "https:") return c.json({ error: "invalid_url" }, 400);
+    parsedHost = parsed.hostname;
+  } catch { return c.json({ error: "invalid_url" }, 400); }
   if (!ALLOWED_HOSTS.some((h) => parsedHost === h || parsedHost.endsWith(`.${h}`))) {
     return c.json({ error: "disallowed_host", host: parsedHost }, 400);
   }
@@ -209,10 +291,8 @@ app.get("/api/github-image", async (c) => {
 });
 
 function githubAssetResponse(asset: Response): Response {
-  const headers = new Headers({
-    "Content-Type": asset.headers.get("Content-Type") ?? "application/octet-stream",
-    "Cache-Control": "private, max-age=300",
-  });
+  const headers = untrustedMediaHeaders(asset.headers.get("Content-Type"));
+  headers.set("Cache-Control", "private, max-age=300");
   // Preserve 206/416 and range metadata so native players can seek without
   // downloading the entire recording. Stream the body without buffering it.
   for (const name of ["Accept-Ranges", "Content-Range", "Content-Length"]) {
