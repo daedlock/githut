@@ -1,5 +1,5 @@
-import { PinIcon, StarIcon } from "@primer/octicons-react";
 import { Link } from "@tanstack/react-router";
+import { Lock, Pin, Star, Trophy } from "lucide-react";
 import { useMemo } from "react";
 import { Card } from "@/app/components/ui/card";
 import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
@@ -11,23 +11,21 @@ import { ProfileSectionHeader } from "./ProfileSectionHeader";
 const TOP = 3;
 
 export type ProfilePinnedProps = {
+  pinned: RepoSummary[] | undefined;
   repos: RepoSummary[] | undefined;
   isLoading: boolean;
 };
 
-/**
- * "Top repositories" — best-of strip: top-3 starred repos as cards. Cards
- * are bg-muted tiles (no border) to keep them inside the page rhythm but
- * give them enough surface to read as a distinct featured block.
- */
-export function ProfilePinned({ repos, isLoading }: ProfilePinnedProps) {
+/** What the account pinned; when it pinned nothing, its three most starred. */
+export function ProfilePinned({ pinned, repos, isLoading }: ProfilePinnedProps) {
   const top = useMemo(() => {
+    if (pinned?.length) return pinned;
     if (!repos) return [];
     return [...repos]
       .filter((r) => r.stars > 0)
       .sort((a, b) => b.stars - a.stars)
       .slice(0, TOP);
-  }, [repos]);
+  }, [pinned, repos]);
 
   if (isLoading) return <PinnedSkeleton />;
   if (top.length === 0) return null;
@@ -35,11 +33,11 @@ export function ProfilePinned({ repos, isLoading }: ProfilePinnedProps) {
   return (
     <section className="flex flex-col gap-3">
       <ProfileSectionHeader
-        title="Top Repositories"
-        icon={<PinIcon className="size-3 text-(--color-fg-faint)" />}
+        title={pinned?.length ? "Pinned" : "Most starred"}
+        icon={pinned?.length ? <Pin className="size-3.5" /> : <Trophy className="size-3.5" />}
       />
 
-      <div className="grid grid-cols-1 gap-2 @xl/pane:grid-cols-2 @xl/pane:gap-3 @4xl/pane:grid-cols-3">
+      <div className="grid grid-cols-1 gap-2 @min-[36rem]/pane:grid-cols-2 @min-[36rem]/pane:gap-3 @4xl/pane:grid-cols-3">
         {top.map((r) => (
           <PinnedCard key={r.id} repo={r} />
         ))}
@@ -61,9 +59,12 @@ function PinnedCard({ repo }: { repo: RepoSummary }) {
         <header className="flex items-baseline justify-between gap-2">
           <span className="min-w-0 truncate font-mono text-body font-medium text-foreground group-hover:text-[color:var(--color-brand)]">
             {repo.name}
+            {repo.visibility === "private" && (
+              <Lock className="ml-1.5 inline size-3 text-muted-foreground" aria-label="Private" />
+            )}
           </span>
           <span className="inline-flex shrink-0 items-center gap-1 font-mono text-caption tabular-nums text-muted-foreground">
-            <StarIcon className="size-3" />
+            <Star className="size-3" aria-hidden />
             {formatStars(repo.stars)}
           </span>
         </header>
@@ -103,7 +104,7 @@ function PinnedSkeleton() {
   return (
     <SkeletonGroup label="Loading pinned repositories" className="flex flex-col gap-3">
       <Skeleton className="h-3 w-32" />
-      <div className="grid grid-cols-1 gap-3 @xl/pane:grid-cols-2 @4xl/pane:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 @min-[36rem]/pane:grid-cols-2 @4xl/pane:grid-cols-3">
         {[0, 1, 2].map((i) => (
           <Skeleton key={i} className="h-[112px] rounded-xl" />
         ))}

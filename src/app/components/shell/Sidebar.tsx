@@ -28,6 +28,7 @@ import {
   useSidebarOrganizations,
   useYourRepositories,
 } from "@/app/hooks/sidebarRepositories";
+import { useMe } from "@/app/hooks/useMe";
 import { useStableList } from "@/app/hooks/useStableList";
 import { cn } from "@/app/lib/cn";
 import { focusPaneOfFocusedTab, openInNewTab, openOrJump, openToSide } from "@/app/lib/tabActions";
@@ -180,6 +181,11 @@ export function SidebarContent({
   const [orgLimit, setOrgLimit] = useState(INITIAL_ROWS);
   const repos = useYourRepositories();
   const orgs = useSidebarOrganizations();
+  // The lists wait for the account id, so a failed /user is their failure too.
+  const signedIn = useAuthStore((state) => !!state.token);
+  const me = useMe();
+  const accountFailed = !accountId && me.isError;
+  const retryAccount = () => void me.refetch();
   const current = focusedTab(workspace);
   const currentHref = canonicalHref(current.href);
   const focusedRepo = tabRepo(hrefPathname(current.href))?.toLowerCase();
@@ -198,11 +204,13 @@ export function SidebarContent({
   const activeKey =
     hrefPathname(current.href) === "/"
       ? "inbox"
-      : (exactFavorite ?? repoFavorite)
-        ? `favorite:${(exactFavorite ?? repoFavorite)!.id}`
-        : focusedRepo
-          ? `repo:${focusedRepo}`
-          : null;
+      : /^\/projects(\/|$)/.test(hrefPathname(current.href)) && !exactFavorite
+        ? "projects"
+        : (exactFavorite ?? repoFavorite)
+          ? `favorite:${(exactFavorite ?? repoFavorite)!.id}`
+          : focusedRepo
+            ? `repo:${focusedRepo}`
+            : null;
   const renderRow = (row: Row) => (
     <SidebarRow
       key={row.favorite?.id ?? row.href}
@@ -215,7 +223,7 @@ export function SidebarContent({
           ? activeKey === `favorite:${row.favorite.id}`
           : row.kind === "repo"
             ? activeKey === `repo:${row.repo?.toLowerCase()}`
-            : row.href === "/" && activeKey === "inbox"
+            : activeKey === (row.href === "/" ? "inbox" : "projects")
       }
       openTabs={(row.repo && openTabs.get(row.repo.toLowerCase())) || 0}
     />
@@ -263,16 +271,21 @@ export function SidebarContent({
         <RowList key={accountId} rows={favoriteRows} collapsed={collapsed} renderRow={renderRow} />
         {!collapsed && !favorites.length && (
           <p className="px-2 text-caption text-muted-foreground">
-            {accountId
+            {signedIn
               ? "Star a repo or page to keep it here."
               : "Sign in to keep favorites on this device."}
           </p>
         )}
       </SidebarSection>
       <SidebarSection id="sidebar-your-repos" title="Your repos" collapsed={collapsed}>
-        <RepositoryRows key={accountId} list={repos} collapsed={collapsed} renderRow={renderRow} />
+        <RepositoryRows
+          key={accountId}
+          list={accountFailed ? { ...repos, isError: true, refetch: retryAccount } : repos}
+          collapsed={collapsed}
+          renderRow={renderRow}
+        />
       </SidebarSection>
-      {(!!orgs.data?.length || orgs.isPending || orgs.isError) && (
+      {!accountFailed && (!!orgs.data?.length || orgs.isPending || orgs.isError) && (
         <SidebarSection title="Organizations" collapsed={collapsed}>
           {(orgs.data ?? []).slice(0, orgLimit).map((org) => (
             <OrganizationRow

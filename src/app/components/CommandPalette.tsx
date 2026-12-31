@@ -7,15 +7,23 @@ import {
   Code2,
   Command as CommandIcon,
   FilePlus,
-  FolderKanban,
   FileText,
   Folder,
+  FolderKanban,
+  GitBranch,
+  GitCommitHorizontal,
   GitPullRequest,
   Home,
+  Inbox,
+  Keyboard,
   LogOut,
   type LucideIcon,
   Palette as PaletteIcon,
+  Play,
+  Plus,
+  Search,
   Settings,
+  Tag,
   Trash2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -37,18 +45,21 @@ import {
   useRecentItems,
   useRepoTree,
 } from "@/app/hooks/useCommandPaletteItems";
+import { useEntityPaletteCommands } from "@/app/hooks/useEntityPaletteCommands";
 import { useKeybindings } from "@/app/hooks/useKeybindings";
 import { useRepos } from "@/app/hooks/useRepos";
 import { useWorkspacePaletteCommands } from "@/app/hooks/useWorkspacePaletteCommands";
 import { track } from "@/app/lib/analytics";
 import { logout } from "@/app/lib/auth";
 import { cn } from "@/app/lib/cn";
+import { paletteTarget } from "@/app/lib/paletteTarget";
 import { clearRecentItems, pushRecentItem, type RecentItem } from "@/app/lib/recentItems";
 import { MOD_KEY } from "@/app/lib/shortcuts";
 import { openOrJump, openToSide, replaceFocusedTab } from "@/app/lib/tabActions";
 import { THEME_OPTIONS } from "@/app/lib/themeCatalog";
 import { formatRelativeTime } from "@/app/lib/time";
 import { useCommandPalette, useCommandPaletteStore } from "@/app/stores/commandPalette";
+import { useKeyboardHelpStore } from "@/app/stores/keyboardHelp";
 import { useThemeStore } from "@/app/stores/theme";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -103,11 +114,26 @@ function buildCommands(
   const actions: PaletteCommand[] = [
     {
       id: "nav:home",
-      label: "Go home",
-      icon: Home,
-      keywords: ["inbox", "notifications"],
+      label: "Inbox",
+      icon: Inbox,
+      keywords: ["home", "notifications"],
       shortcut: "g h",
       run: goTo("/"),
+    },
+    {
+      id: "nav:your-work",
+      label: "Your work",
+      icon: Home,
+      keywords: ["assigned", "review requests", "my pull requests", "dashboard"],
+      run: goTo("/?view=work"),
+    },
+    {
+      id: "nav:search",
+      label: "Search GitHub",
+      icon: Search,
+      keywords: ["find", "repositories", "code", "people"],
+      shortcut: "g s",
+      run: goTo("/search"),
     },
     {
       id: "nav:projects",
@@ -161,10 +187,43 @@ function buildCommands(
             label: `New issue in ${r.owner}/${r.repo}`,
             icon: FilePlus,
             keywords: ["create", "bug", "report"],
-            run: goTo(`${base}/issues?new=1`),
+            run: goTo(`${base}/issues/new`),
           },
+          ...(
+            [
+              ["commits", "Commits", GitCommitHorizontal, "history log"],
+              ["branches", "Branches", GitBranch, "refs"],
+              ["actions", "Actions", Play, "workflows runs ci checks"],
+              ["releases", "Releases", Tag, "tags versions"],
+              ["compare/", "New pull request", GitPullRequest, "create compare open pr"],
+            ] as const
+          ).map(([path, label, icon, words]) => ({
+            id: `nav:${path}`,
+            label,
+            icon,
+            keywords: [...words.split(" "), ...repoKw],
+            run: goTo(`${base}/${path}`),
+          })),
         ]
       : []),
+    {
+      id: "nav:new-repo",
+      label: "New repository",
+      icon: Plus,
+      keywords: ["create"],
+      run: goTo("/new"),
+    },
+    {
+      id: "action:shortcuts",
+      label: "Keyboard shortcuts",
+      icon: Keyboard,
+      keywords: ["help", "keys"],
+      shortcut: "?",
+      run: () => {
+        close();
+        useKeyboardHelpStore.getState().setOpen(true);
+      },
+    },
     {
       id: "action:clear-recent",
       label: "Clear recent items",
@@ -232,7 +291,8 @@ export function CommandPalette() {
     if (parts.length < 2) return null;
     if (pathname.startsWith("/projects/users/") || pathname.startsWith("/projects/orgs/"))
       return null;
-    if (["login", "settings", "playground", "w"].includes(parts[0]!)) return null;
+    if (["login", "new", "playground", "projects", "search", "settings", "w"].includes(parts[0]!))
+      return null;
     return { owner: parts[0]!, repo: parts[1]! };
   }, [pathname]);
 
@@ -241,6 +301,7 @@ export function CommandPalette() {
     () => ({
       "⌘k": toggle,
       "g h": () => openOrJump("/"),
+      "g s": () => openOrJump("/search"),
       "g i": () => {
         if (repoContext) openOrJump(`/${repoContext.owner}/${repoContext.repo}/issues`);
       },
@@ -288,15 +349,29 @@ export function CommandPalette() {
     [close, repoContext, navigateTo],
   );
   const layoutActions = useWorkspacePaletteCommands(open, close);
+  const entityActions = useEntityPaletteCommands(open, pathname, close, navigateTo);
+  const target = mode.kind === "all" ? paletteTarget(query) : null;
   // Layout commands rank below pages, repos and search results, so a word
   // like "island" or "tab" never pushes the content being looked for away.
   const filter = useMemo(() => {
     const layout = new Set(layoutActions.map(commandValue));
+    const themeValues = new Set(themes.map(commandValue));
     return (value: string, search: string, keywords?: string[]) => {
+      // Scattered letters match nearly any theme ("readme" → "Ember Dark").
+      if (themeValues.has(value)) {
+        const text = [value, ...(keywords ?? [])].join(" ").toLowerCase();
+        if (
+          !search
+            .toLowerCase()
+            .split(/\s+/)
+            .every((word) => text.includes(word))
+        )
+          return 0;
+      }
       const score = defaultFilter(value, search, keywords);
       return layout.has(value) ? score * 0.25 : score;
     };
-  }, [layoutActions]);
+  }, [layoutActions, themes]);
 
   // Track opens + reset query on close.
   const wasOpen = useRef(open);
@@ -337,6 +412,34 @@ export function CommandPalette() {
   const showRecent = mode.kind === "all" && recent.length > 0 && !hasQuery;
   const showCommands = mode.kind === "all" || mode.kind === "actions";
   const showThemes = mode.kind === "actions" || (mode.kind === "all" && hasQuery);
+  const searchQuery = mode.kind === "number" || mode.kind === "actions" ? "" : mode.query;
+  const searchLinks = useMemo(() => {
+    const q = searchQuery;
+    if (!q) return [];
+    const link = (type: string, text: string) =>
+      `/search?${new URLSearchParams({ type, q: text })}`;
+    const here = repoContext ? `repo:${repoContext.owner}/${repoContext.repo}` : "";
+    const where = repoContext?.repo;
+    if (mode.kind === "files")
+      return [
+        ...(here ? [{ label: `Search code in ${where}`, href: link("code", `${q} ${here}`) }] : []),
+        { label: "Search code on GitHub", href: link("code", q) },
+      ];
+    if (mode.kind === "issues")
+      return [
+        ...(here
+          ? [{ label: `Search issues in ${where}`, href: link("issues", `${q} ${here}`) }]
+          : []),
+        { label: "Search issues on GitHub", href: link("issues", q) },
+        { label: "Search pull requests on GitHub", href: link("pulls", q) },
+      ];
+    if (mode.kind === "repos")
+      return [{ label: "Search repositories on GitHub", href: link("repositories", q) }];
+    return [
+      { label: "Search GitHub", href: link("repositories", q) },
+      ...(here ? [{ label: `Search code in ${where}`, href: link("code", `${q} ${here}`) }] : []),
+    ];
+  }, [mode.kind, searchQuery, repoContext]);
   const showRepos = mode.kind === "all" || mode.kind === "repos";
   const showFilePaths =
     fileMode &&
@@ -451,6 +554,31 @@ export function CommandPalette() {
             </CommandGroup>
           )}
 
+          {/* ── A page the query names outright ── */}
+          {target && (
+            <CommandGroup heading="Open">
+              <CommandItem
+                value={query.trim()}
+                onSelect={() => {
+                  track("command_palette_command_selected", { id: "open-target" });
+                  close();
+                  navigateTo(target.href);
+                }}
+              >
+                <BookMarked />
+                <span className="min-w-0 flex-1 truncate font-mono">{target.label}</span>
+              </CommandItem>
+            </CommandGroup>
+          )}
+
+          {showCommands && entityActions.length > 0 && (
+            <CommandGroup heading="This page">
+              {entityActions.map((cmd) => (
+                <CommandRow key={cmd.id} cmd={cmd} />
+              ))}
+            </CommandGroup>
+          )}
+
           {/* ── Commands ── */}
           {showCommands && (
             <CommandGroup heading="Commands">
@@ -484,7 +612,7 @@ export function CommandPalette() {
                 <span className="flex items-center justify-between">
                   <span>Files</span>
                   {repoTree.isFetching && (
-                    <span className="animate-pulse text-micro uppercase tracking-widest text-muted-foreground">
+                    <span className="motion-safe:animate-pulse text-micro uppercase tracking-widest text-muted-foreground">
                       indexing…
                     </span>
                   )}
@@ -495,7 +623,7 @@ export function CommandPalette() {
                 <StatusCommandItem icon={Folder} label="Indexing repository tree…" />
               )}
               {repoTree.isError && (
-                <StatusCommandItem icon={Folder} label="Could not index repository files." />
+                <StatusCommandItem icon={Folder} label="Couldn't list the repository's files." />
               )}
               {fileResults.map((hit) => (
                 <CommandItem
@@ -528,7 +656,7 @@ export function CommandPalette() {
                 <span className="flex items-center justify-between">
                   <span>Code matches</span>
                   {codeSearch.isFetching && (
-                    <span className="animate-pulse text-micro uppercase tracking-widest text-muted-foreground">
+                    <span className="motion-safe:animate-pulse text-micro uppercase tracking-widest text-muted-foreground">
                       searching…
                     </span>
                   )}
@@ -539,7 +667,7 @@ export function CommandPalette() {
                 <StatusCommandItem icon={Code2} label="Searching code…" />
               )}
               {codeSearch.isError && (
-                <StatusCommandItem icon={Code2} label="Could not search code." />
+                <StatusCommandItem icon={Code2} label="Couldn't search code." />
               )}
               {(codeSearch.data ?? []).map((hit) => (
                 <CommandItem
@@ -571,6 +699,11 @@ export function CommandPalette() {
           )}
 
           {/* ── Repos ── */}
+          {showRepos && repos.isError && !repos.data && (
+            <CommandGroup forceMount heading="Repos">
+              <StatusCommandItem icon={BookMarked} label="Couldn't load your repositories." />
+            </CommandGroup>
+          )}
           {showRepos && repoItems.length > 0 && (
             <CommandGroup heading="Repos">
               {repoItems.map((r) => (
@@ -609,7 +742,7 @@ export function CommandPalette() {
                       : "Issues & PRs"}
                   </span>
                   {search.isFetching && (
-                    <span className="animate-pulse text-micro uppercase tracking-widest text-muted-foreground">
+                    <span className="motion-safe:animate-pulse text-micro uppercase tracking-widest text-muted-foreground">
                       searching…
                     </span>
                   )}
@@ -620,7 +753,7 @@ export function CommandPalette() {
                 <StatusCommandItem icon={CircleDot} label="Searching issues and PRs…" />
               )}
               {search.isError && (
-                <StatusCommandItem icon={CircleDot} label="Could not search issues and PRs." />
+                <StatusCommandItem icon={CircleDot} label="Couldn't search issues and PRs." />
               )}
               {(search.data ?? []).map((hit) => {
                 const Icon =
@@ -659,13 +792,37 @@ export function CommandPalette() {
               })}
             </CommandGroup>
           )}
+
+          {/* ── Search on GitHub ── */}
+          {searchLinks.length > 0 && (
+            <CommandGroup forceMount heading="Search">
+              {searchLinks.map((item) => (
+                <CommandItem
+                  key={item.label}
+                  forceMount
+                  value={`search-page ${item.href}`}
+                  onSelect={() => {
+                    track("command_palette_command_selected", { id: "search-page" });
+                    close();
+                    navigateTo(item.href);
+                  }}
+                >
+                  <Search />
+                  <span className="shrink-0">{item.label}</span>
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                    “{searchQuery}”
+                  </span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          )}
         </CommandList>
 
         {/* ── Footer ── */}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border px-3 py-2">
           <FooterHint keys={["↵"]} label="open or jump" />
           <FooterHint keys={["Alt", "↵"]} label="to side" />
-          <FooterHint keys={["⌘/Ctrl", "↵"]} label="replace" />
+          <FooterHint keys={[MOD_KEY, "↵"]} label="replace" />
           <span className="flex-1" />
           <FooterHint keys={[">"]} label="commands" />
           <FooterHint keys={["@"]} label="repos" />

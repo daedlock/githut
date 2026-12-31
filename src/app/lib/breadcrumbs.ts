@@ -1,3 +1,5 @@
+import { defaultParseSearch } from "@tanstack/react-router";
+import { appHref } from "@/app/lib/githubUrl";
 import { type RepoSection, tabRepo, tabSection } from "@/app/lib/tabMeta";
 import { hrefPathname } from "@/app/workspace/model";
 
@@ -41,6 +43,7 @@ const SECTION_PATH: Record<RepoSection, string> = {
   issues: "/issues",
   projects: "/projects",
   actions: "/actions",
+  releases: "/releases",
 };
 
 export function sectionHref(repo: string, section: RepoSection): string {
@@ -69,7 +72,7 @@ function itemOf(href: string, repo: string, section: RepoSection): CrumbItem | n
   const pathname = hrefPathname(url.pathname);
   const m = ITEM_PATH.exec(pathname);
   if (m) return { kind: m[2] === "issues" ? "issue" : "pull", number: Number(m[3]) };
-  const path = section === "code" && url.searchParams.get("path");
+  const path = section === "code" && textParam(url, "path");
   if (path) return { kind: "file", path };
   const atSection = pathname === sectionHref(repo, section) || pathname === `/${repo}`;
   return atSection ? null : { kind: "page" };
@@ -97,13 +100,18 @@ const BRANCH_AWARE = /^\/[^/]+\/[^/]+\/(?:code|commits|actions)$/;
 export function branchOf(href: string): { branch: string | null } | null {
   const url = new URL(href, BASE);
   if (!BRANCH_AWARE.test(hrefPathname(url.pathname))) return null;
-  return { branch: url.searchParams.get("branch") || null };
+  return { branch: textParam(url, "branch") };
 }
 
 /** The same page on another branch; null drops back to the default. */
 export function withBranch(href: string, branch: string | null): string {
   const url = new URL(href, BASE);
-  if (branch) url.searchParams.set("branch", branch);
-  else url.searchParams.delete("branch");
-  return `${url.pathname}${url.search}${url.hash}`;
+  const search = { ...defaultParseSearch(url.search), branch: branch ?? undefined };
+  return appHref(url.pathname, search, url.hash);
+}
+
+/** A text param in the router's encoding, where a branch named `123` is quoted. */
+function textParam(url: URL, name: string): string | null {
+  const value = (defaultParseSearch(url.search) as Record<string, unknown>)[name];
+  return value === undefined || value === "" ? null : String(value);
 }

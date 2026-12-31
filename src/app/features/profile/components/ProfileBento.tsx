@@ -1,117 +1,80 @@
-import { PeopleIcon, StarIcon } from "@primer/octicons-react";
-import { type ReactNode, useMemo } from "react";
+import { useMemo } from "react";
 import { Card } from "@/app/components/ui/card";
 import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
-import type { RepoSummary } from "@/shared/types";
+import type { Listed, ProfileRepo } from "../hooks";
 import type { GitHubProfile } from "../schemas";
+import type { SectionQuery } from "./SectionError";
 
-export type ProfileBentoProps = {
+/** Four numbers and, where there is one, the fact behind each. */
+export function ProfileBento({
+  profile,
+  repos,
+  own,
+  members,
+}: {
   profile: GitHubProfile | undefined;
-  repos: RepoSummary[] | undefined;
-  isLoading: boolean;
-  /** Org members count (only for orgs). Replaces the `following` tile. */
-  membersCount?: number;
-};
-
-/**
- * 4-tile bento. Each tile carries one big number plus a quiet sub-line of
- * derived context — so the page doesn't feel like a stat dump but like a
- * concise fact-sheet.
- */
-function ProfileBento({ profile, repos, isLoading, membersCount }: ProfileBentoProps) {
+  repos: SectionQuery<Listed<ProfileRepo>>;
+  /** Your own page also counts the private repositories only you can see. */
+  own: boolean;
+  /** Organizations only; undefined while loading or when GitHub wouldn't say. */
+  members?: number;
+}) {
   const derived = useMemo(() => {
-    if (!repos) return { topLanguage: null, totalStars: 0, mostStarred: null };
-    const langCount = new Map<string, number>();
-    let totalStars = 0;
-    let mostStarred: RepoSummary | null = null;
-    for (const r of repos) {
-      totalStars += r.stars;
-      if (r.language) langCount.set(r.language, (langCount.get(r.language) ?? 0) + 1);
-      if (!mostStarred || r.stars > mostStarred.stars) mostStarred = r;
+    const items = repos.data?.items;
+    if (!items) return null;
+    const languages = new Map<string, number>();
+    let stars = 0;
+    let top: ProfileRepo | null = null;
+    for (const repo of items) {
+      stars += repo.stars;
+      if (repo.language) languages.set(repo.language, (languages.get(repo.language) ?? 0) + 1);
+      if (!top || repo.stars > top.stars) top = repo;
     }
-    let topLanguage: string | null = null;
-    let topCount = 0;
-    for (const [name, count] of langCount) {
-      if (count > topCount) {
-        topLanguage = name;
-        topCount = count;
-      }
-    }
-    return { topLanguage, totalStars, mostStarred };
-  }, [repos]);
+    const language = [...languages].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+    return {
+      stars,
+      top,
+      language,
+      privates: items.filter((r) => r.visibility === "private").length,
+    };
+  }, [repos.data]);
 
-  if (isLoading || !profile) return <BentoSkeleton />;
+  if (!profile || (!derived && !repos.error)) return <BentoSkeleton />;
 
   const isOrg = profile.type === "Organization";
+  const loaded = repos.data?.items.length ?? 0;
+  const more = !!repos.data?.more;
 
   return (
     <section
-      aria-label="Profile statistics"
-      className="grid grid-cols-2 gap-2 @xl/pane:grid-cols-4 @xl/pane:gap-3"
+      aria-label="Statistics"
+      className="grid grid-cols-2 gap-2 @3xl/pane:grid-cols-4 @3xl/pane:gap-3"
     >
       <Tile
         label="Repositories"
-        value={profile.public_repos}
-        sub={
-          derived.topLanguage ? (
-            <span>
-              mostly <span className="font-mono text-foreground">{derived.topLanguage}</span>
-            </span>
-          ) : (
-            <span className="text-[color:var(--color-fg-faint)]">no public repos</span>
-          )
+        value={own && derived && !more ? loaded : profile.public_repos}
+        note={
+          own && derived?.privates
+            ? `${derived.privates} private`
+            : derived?.language && `mostly ${derived.language}`
         }
       />
       <Tile
-        label="Stars earned"
-        icon={<StarIcon className="size-3" />}
-        value={derived.totalStars}
-        sub={
-          derived.mostStarred && derived.mostStarred.stars > 0 ? (
-            <span className="truncate">
-              top <span className="font-mono text-foreground">{derived.mostStarred.name}</span>
-            </span>
-          ) : (
-            <span className="text-[color:var(--color-fg-faint)]">no stars yet</span>
-          )
+        label="Stars"
+        value={derived?.stars}
+        note={
+          !derived
+            ? "Couldn't load"
+            : more
+              ? `on the latest ${loaded}`
+              : derived.top && derived.top.stars > 0 && `most on ${derived.top.name}`
         }
       />
-      <Tile
-        label="Followers"
-        icon={<PeopleIcon className="size-3" />}
-        value={profile.followers}
-        sub={
-          profile.followers === 0 ? (
-            <span className="text-[color:var(--color-fg-faint)]">none yet</span>
-          ) : (
-            <span className="text-[color:var(--color-fg-faint)]">people watching</span>
-          )
-        }
-      />
+      <Tile label="Followers" value={profile.followers} />
       {isOrg ? (
-        <Tile
-          label="Members"
-          value={membersCount ?? 0}
-          sub={
-            (membersCount ?? 0) === 0 ? (
-              <span className="text-[color:var(--color-fg-faint)]">private or none</span>
-            ) : (
-              <span className="text-[color:var(--color-fg-faint)]">in this org</span>
-            )
-          }
-        />
+        <Tile label="Members" value={members} />
       ) : (
-        <Tile
-          label="Following"
-          value={profile.following}
-          sub={
-            profile.following === 0 ? (
-              <span className="text-[color:var(--color-fg-faint)]">none</span>
-            ) : (
-              <span className="text-[color:var(--color-fg-faint)]">people they watch</span>
-            )
-          }
-        />
+        <Tile label="Following" value={profile.following} />
       )}
     </section>
   );
@@ -119,36 +82,34 @@ function ProfileBento({ profile, repos, isLoading, membersCount }: ProfileBentoP
 
 function Tile({
   label,
-  icon,
   value,
-  sub,
+  note,
 }: {
   label: string;
-  icon?: ReactNode;
-  value: number;
-  sub: ReactNode;
+  value: number | undefined;
+  note?: string | false | null;
 }) {
   return (
-    <Card variant="muted" className="min-w-0 flex flex-col gap-2 px-4 py-3.5">
-      <span className="flex items-center gap-1.5 text-caption font-[475] text-muted-foreground">
-        {icon && (
-          <span className="text-(--color-fg-faint)" aria-hidden="true">
-            {icon}
-          </span>
-        )}
-        {label}
+    <Card variant="muted" className="flex min-w-0 flex-col gap-2 px-4 py-3.5">
+      <span className="text-caption font-[475] text-muted-foreground">{label}</span>
+      <span className="font-mono text-heading font-[475] leading-none tabular-nums text-foreground">
+        {value === undefined ? "–" : formatNum(value)}
       </span>
-      <span className="font-mono text-heading font-[475] tabular-nums leading-none text-foreground">
-        {formatNum(value)}
-      </span>
-      <span className="truncate text-caption text-muted-foreground">{sub}</span>
+      {note && (
+        <span className="truncate text-caption text-muted-foreground" title={note}>
+          {note}
+        </span>
+      )}
     </Card>
   );
 }
 
 function BentoSkeleton() {
   return (
-    <SkeletonGroup label="Loading profile statistics" className="grid grid-cols-2 gap-2 @xl/pane:grid-cols-4 @xl/pane:gap-3">
+    <SkeletonGroup
+      label="Loading profile statistics"
+      className="grid grid-cols-2 gap-2 @3xl/pane:grid-cols-4 @3xl/pane:gap-3"
+    >
       {[0, 1, 2, 3].map((i) => (
         <Card key={i} variant="muted" className="flex flex-col gap-2 px-4 py-3.5">
           <Skeleton className="h-3 w-24" />
@@ -165,5 +126,3 @@ function formatNum(n: number): string {
     n,
   );
 }
-
-export { ProfileBento };

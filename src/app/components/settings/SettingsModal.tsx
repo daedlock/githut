@@ -1,7 +1,12 @@
-import { useId } from "react";
+import { Keyboard } from "lucide-react";
+import { AccountSettings } from "@/app/components/settings/AccountSettings";
+import { AlertsSetting } from "@/app/components/settings/AlertsSetting";
 import { CodeFontPicker } from "@/app/components/settings/CodeFontPicker";
 import { ContainerWidthPicker } from "@/app/components/settings/ContainerWidthPicker";
+import { MovePreferences } from "@/app/components/settings/MovePreferences";
+import { SettingsSwitch } from "@/app/components/settings/SettingsSwitch";
 import { ThemePicker } from "@/app/components/settings/ThemePicker";
+import { Button } from "@/app/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -9,23 +14,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/app/components/ui/dialog";
-import {
-  Field,
-  FieldContent,
-  FieldDescription,
-  FieldGroup,
-  FieldLabel,
-  FieldLegend,
-  FieldSet,
-} from "@/app/components/ui/field";
-import { Switch } from "@/app/components/ui/switch";
-import { useMe } from "@/app/hooks/useMe";
+import { FieldGroup, FieldLegend, FieldSet } from "@/app/components/ui/field";
+import { Kbd } from "@/app/components/ui/kbd";
+import { useKeyboardHelpStore } from "@/app/stores/keyboardHelp";
 import { useSettingsStore } from "@/app/stores/settings";
 import { closeSettings, useSettingsModal } from "@/app/stores/settingsModal";
 
 export function SettingsModal() {
   const open = useSettingsModal((s) => s.open);
-  const { data: me } = useMe();
   const repoColor = useSettingsStore((s) => s.repoColor);
   const setRepoColor = useSettingsStore((s) => s.setRepoColor);
   const repoFavicons = useSettingsStore((s) => s.repoFavicons);
@@ -49,13 +45,13 @@ export function SettingsModal() {
           <DialogTitle>Settings</DialogTitle>
           <DialogDescription>Preferences stay in this browser.</DialogDescription>
         </DialogHeader>
-        <FieldGroup className="min-h-0 overflow-y-auto pr-1">
-          <FieldSet>
+        <FieldGroup className="min-h-0 min-w-0 overflow-y-auto pr-1">
+          <FieldSet className="min-w-0">
             <FieldLegend>Appearance</FieldLegend>
             <ThemePicker />
             <CodeFontPicker />
           </FieldSet>
-          <FieldSet>
+          <FieldSet className="min-w-0">
             <FieldLegend>Workspace</FieldLegend>
             <ContainerWidthPicker />
             <SettingsSwitch
@@ -71,7 +67,11 @@ export function SettingsModal() {
               onCheckedChange={setRepoFavicons}
             />
           </FieldSet>
-          <FieldSet>
+          <FieldSet className="min-w-0">
+            <FieldLegend>Notifications</FieldLegend>
+            <AlertsSetting />
+          </FieldSet>
+          <FieldSet className="min-w-0">
             <FieldLegend>Privacy</FieldLegend>
             <SettingsSwitch
               title="Product analytics"
@@ -80,42 +80,32 @@ export function SettingsModal() {
               onCheckedChange={setAnalyticsEnabled}
             />
           </FieldSet>
-          <FieldSet>
+          <FieldSet className="min-w-0">
+            <FieldLegend>Keyboard</FieldLegend>
+            <Button
+              variant="outline"
+              size="sm"
+              className="w-fit"
+              onClick={() => {
+                closeSettings();
+                useKeyboardHelpStore.getState().openHelp();
+              }}
+            >
+              <Keyboard data-icon="inline-start" />
+              Show keyboard shortcuts
+              <Kbd>?</Kbd>
+            </Button>
+          </FieldSet>
+          <FieldSet className="min-w-0">
+            <FieldLegend>Move to another browser</FieldLegend>
+            <MovePreferences />
+          </FieldSet>
+          <FieldSet className="min-w-0">
             <FieldLegend>Account</FieldLegend>
-            <p className="text-ui text-muted-foreground">
-              Signed in as <span className="font-mono text-foreground">{me?.login ?? "…"}</span>.
-            </p>
+            <AccountSettings />
           </FieldSet>
         </FieldGroup>
       </DialogContent>
     </Dialog>
-  );
-}
-
-function SettingsSwitch({
-  title,
-  description,
-  checked,
-  onCheckedChange,
-}: {
-  title: string;
-  description: string;
-  checked: boolean;
-  onCheckedChange: (checked: boolean) => void;
-}) {
-  const id = useId();
-  return (
-    <Field orientation="horizontal">
-      <FieldContent>
-        <FieldLabel htmlFor={id}>{title}</FieldLabel>
-        <FieldDescription id={`${id}-description`}>{description}</FieldDescription>
-      </FieldContent>
-      <Switch
-        id={id}
-        aria-describedby={`${id}-description`}
-        checked={checked}
-        onCheckedChange={onCheckedChange}
-      />
-    </Field>
   );
 }

@@ -4,12 +4,17 @@ import {
   FileDiff,
   FileText,
   FolderKanban,
+  GitBranch,
   GitCommitHorizontal,
+  GitCompare,
   GitPullRequest,
   Inbox,
   type LucideIcon,
   Play,
+  Plus,
+  Search,
   Settings,
+  Tag,
   User,
 } from "lucide-react";
 
@@ -54,7 +59,15 @@ const RULES: PatternRule[] = [
   },
   {
     match: /^\/login$/,
-    meta: () => ({ label: "Sign In", icon: User }),
+    meta: () => ({ label: "Sign in", icon: User }),
+  },
+  {
+    match: /^\/search$/,
+    meta: () => ({ label: "Search", icon: Search }),
+  },
+  {
+    match: /^\/new$/,
+    meta: () => ({ label: "New repository", icon: Plus }),
   },
   {
     match: /^\/playground$/,
@@ -70,7 +83,11 @@ const RULES: PatternRule[] = [
   },
   {
     match: /^\/(?<owner>[^/]+)\/(?<repo>[^/]+)\/pulls$/,
-    meta: (g) => ({ label: "PRs", sublabel: `${g.owner}/${g.repo}`, icon: GitPullRequest }),
+    meta: (g) => ({
+      label: "Pull requests",
+      sublabel: `${g.owner}/${g.repo}`,
+      icon: GitPullRequest,
+    }),
   },
   {
     // The review (files) view of a PR: told apart from its conversation tab.
@@ -136,6 +153,55 @@ const RULES: PatternRule[] = [
     }),
   },
   {
+    match: /^\/(?<owner>[^/]+)\/(?<repo>[^/]+)\/issues\/new$/,
+    meta: (g) => ({ label: "New issue", sublabel: `${g.owner}/${g.repo}`, icon: CircleDot }),
+  },
+  {
+    match: /^\/(?<owner>[^/]+)\/(?<repo>[^/]+)\/releases\/tag\/(?<tag>.+)$/,
+    meta: (g) => ({
+      label: decodeSegment(g.tag!),
+      sublabel: `${g.owner}/${g.repo}`,
+      icon: Tag,
+    }),
+  },
+  {
+    match: /^\/(?<owner>[^/]+)\/(?<repo>[^/]+)\/releases\/new$/,
+    meta: (g) => ({ label: "New release", sublabel: `${g.owner}/${g.repo}`, icon: Tag }),
+  },
+  {
+    match: /^\/(?<owner>[^/]+)\/(?<repo>[^/]+)\/releases\/edit\/(?<tag>.+)$/,
+    meta: (g) => ({
+      label: `Edit ${decodeSegment(g.tag!)}`,
+      sublabel: `${g.owner}/${g.repo}`,
+      icon: Tag,
+    }),
+  },
+  {
+    match: /^\/(?<owner>[^/]+)\/(?<repo>[^/]+)\/edit$/,
+    meta: (g) => ({ label: "Edit files", sublabel: `${g.owner}/${g.repo}`, icon: Code2 }),
+  },
+  {
+    match: /^\/(?<owner>[^/]+)\/(?<repo>[^/]+)\/releases(?:\/.*)?$/,
+    meta: (g) => ({ label: "Releases", sublabel: `${g.owner}/${g.repo}`, icon: Tag }),
+  },
+  {
+    match: /^\/(?<owner>[^/]+)\/(?<repo>[^/]+)\/tags$/,
+    meta: (g) => ({ label: "Tags", sublabel: `${g.owner}/${g.repo}`, icon: Tag }),
+  },
+  {
+    match: /^\/(?<owner>[^/]+)\/(?<repo>[^/]+)\/branches$/,
+    meta: (g) => ({ label: "Branches", sublabel: `${g.owner}/${g.repo}`, icon: GitBranch }),
+  },
+  {
+    match: /^\/(?<owner>[^/]+)\/(?<repo>[^/]+)\/compare(?:\/.*)?$/,
+    meta: (g) => ({ label: "Compare", sublabel: `${g.owner}/${g.repo}`, icon: GitCompare }),
+  },
+  {
+    // GitHub-shaped file URLs, on their way to the code page.
+    match: /^\/(?<owner>[^/]+)\/(?<repo>[^/]+)\/(?:blob|tree|blame|commits)\/.+$/,
+    meta: (g) => ({ label: "Code", sublabel: `${g.owner}/${g.repo}`, icon: Code2 }),
+  },
+  {
     match: /^\/(?<owner>[^/]+)\/(?<repo>[^/]+)$/,
     meta: (g) => ({ label: g.repo!, sublabel: `${g.owner}/${g.repo}`, icon: Code2 }),
   },
@@ -144,6 +210,14 @@ const RULES: PatternRule[] = [
     meta: (g) => ({ label: `@${g.username}`, icon: User }),
   },
 ];
+
+function decodeSegment(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
 
 /**
  * Derive display metadata for a tab from its pathname.
@@ -174,7 +248,14 @@ export function tabRepo(pathname: string): string | undefined {
   return getTabMeta(pathname).sublabel;
 }
 
-export type RepoSection = "code" | "commits" | "pulls" | "issues" | "projects" | "actions";
+export type RepoSection =
+  | "code"
+  | "commits"
+  | "pulls"
+  | "issues"
+  | "projects"
+  | "actions"
+  | "releases";
 
 /** Which repo section a page sits in — PR detail pages count as PRs, etc. */
 export function tabSection(pathname: string): RepoSection | null {
@@ -183,6 +264,11 @@ export function tabSection(pathname: string): RepoSection | null {
   switch (rest) {
     case "":
     case "/code":
+    case "/edit":
+    case "/blob":
+    case "/tree":
+    case "/blame":
+    case "/branches":
       return "code";
     case "/commits":
     case "/commit":
@@ -191,6 +277,7 @@ export function tabSection(pathname: string): RepoSection | null {
     case "/pull":
     case "/pr":
     case "/review":
+    case "/compare":
       return "pulls";
     case "/issues":
       return "issues";
@@ -198,6 +285,9 @@ export function tabSection(pathname: string): RepoSection | null {
       return "projects";
     case "/actions":
       return "actions";
+    case "/releases":
+    case "/tags":
+      return "releases";
     default:
       return null;
   }

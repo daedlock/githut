@@ -11,6 +11,7 @@ import {
 } from "react";
 import { BreadcrumbRow } from "@/app/components/shell/BreadcrumbRow";
 import { DockingMenu } from "@/app/components/shell/DockingMenu";
+import { InboxStrip } from "@/app/components/shell/InboxStrip";
 import { IslandSwitcher } from "@/app/components/shell/IslandSwitcher";
 import { SidebarToggle } from "@/app/components/shell/SidebarControls";
 import { TabStrip } from "@/app/components/shell/TabStrip";
@@ -261,6 +262,7 @@ const IslandFrame = memo(
           )}
         >
           <BreadcrumbRow island={island} focused={focused} />
+          <InboxStrip tab={selectedTab(island)} focused={focused} />
           <div className="relative min-h-0 flex-1">{renderPanes(island, shown)}</div>
         </div>
       </section>

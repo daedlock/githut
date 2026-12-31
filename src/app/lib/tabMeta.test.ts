@@ -4,11 +4,11 @@ import { getDocumentTitle, getTabMeta } from "@/app/lib/tabMeta";
 describe("tab metadata", () => {
   test("describes repository routes", () => {
     expect(getTabMeta("/getnickai/nickai-app/pulls")).toMatchObject({
-      label: "PRs",
+      label: "Pull requests",
       sublabel: "getnickai/nickai-app",
     });
     expect(getDocumentTitle("/getnickai/nickai-app/pulls")).toBe(
-      "PRs · getnickai/nickai-app · GitHut",
+      "Pull requests · getnickai/nickai-app · GitHut",
     );
   });
 
@@ -22,7 +22,7 @@ describe("tab metadata", () => {
   test("describes top-level routes", () => {
     expect(getDocumentTitle("/")).toBe("Inbox · GitHut");
     expect(getDocumentTitle("/settings")).toBe("Settings · GitHut");
-    expect(getDocumentTitle("/login")).toBe("Sign In · GitHut");
+    expect(getDocumentTitle("/login")).toBe("Sign in · GitHut");
     expect(getDocumentTitle("/playground")).toBe("Playground · GitHut");
   });
 });

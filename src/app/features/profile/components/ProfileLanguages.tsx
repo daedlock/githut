@@ -1,9 +1,10 @@
-import { CodeIcon } from "@primer/octicons-react";
+import { Code } from "lucide-react";
 import { useMemo } from "react";
 import { Card } from "@/app/components/ui/card";
 import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
-import type { RepoSummary } from "@/shared/types";
+import type { Listed, ProfileRepo } from "../hooks";
 import { ProfileSectionHeader } from "./ProfileSectionHeader";
+import { SectionError, type SectionQuery } from "./SectionError";
 
 const SLOT_VARS = [
   "var(--chart-slot-1)",
@@ -16,20 +17,15 @@ const SLOT_VARS = [
 
 const slotColor = (i: number) => SLOT_VARS[i] ?? "var(--chart-other)";
 
-export type ProfileLanguagesProps = {
-  repos: RepoSummary[] | undefined;
-  isLoading: boolean;
-};
-
 /**
  * Stacked language bar derived from repo metadata. Uses the same chart
  * slot tokens as the rest of the app so it picks up the active palette.
  */
-export function ProfileLanguages({ repos, isLoading }: ProfileLanguagesProps) {
+export function ProfileLanguages({ repos }: { repos: SectionQuery<Listed<ProfileRepo>> }) {
   const shares = useMemo(() => {
-    if (!repos) return [];
+    if (!repos.data) return [];
     const counts = new Map<string, number>();
-    for (const r of repos) {
+    for (const r of repos.data.items) {
       if (!r.language) continue;
       counts.set(r.language, (counts.get(r.language) ?? 0) + 1);
     }
@@ -38,19 +34,20 @@ export function ProfileLanguages({ repos, isLoading }: ProfileLanguagesProps) {
     return [...counts.entries()]
       .map(([name, count]) => ({ name, count, pct: (count / total) * 100 }))
       .sort((a, b) => b.count - a.count);
-  }, [repos]);
+  }, [repos.data]);
 
   return (
-    <Card variant="muted" className="flex flex-col gap-3 px-4 py-4 @xl/pane:px-5 @xl/pane:py-5">
-      <ProfileSectionHeader
-        title="Languages"
-        icon={<CodeIcon className="size-3 text-[color:var(--color-fg-faint)]" />}
-      />
+    <Card variant="muted" className="flex flex-col gap-3 px-4 py-4 @3xl/pane:px-5 @3xl/pane:py-5">
+      <ProfileSectionHeader title="Languages" icon={<Code className="size-3.5" />} />
 
-      {isLoading ? (
+      {!repos.data && repos.error ? (
+        <SectionError what="languages" error={repos.error} onRetry={repos.refetch} />
+      ) : repos.isPending ? (
         <LanguagesSkeleton />
       ) : shares.length === 0 ? (
-        <p className="py-2 text-center text-caption text-(--color-fg-faint)">No language data</p>
+        <p className="py-2 text-ui text-muted-foreground">
+          No repository here has a language GitHub recognizes.
+        </p>
       ) : (
         <Breakdown shares={shares} />
       )}

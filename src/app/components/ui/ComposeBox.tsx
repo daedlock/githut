@@ -15,7 +15,16 @@ import {
   Quote,
   Send,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type Ref,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import { GithubMarkdown } from "@/app/components/GithubMarkdown";
 import { Avatar } from "@/app/components/ui/avatar";
@@ -204,6 +213,11 @@ function Row({
 
 // ─── ComposeBox ─────────────────────────────────────────────────────────────
 
+export type ComposeBoxHandle = {
+  /** Put the cursor at the end of the text, leaving the preview if it's open. */
+  focus: () => void;
+};
+
 export interface ComposeBoxProps {
   owner: string;
   repo: string;
@@ -221,6 +235,17 @@ export interface ComposeBoxProps {
   autoFocus?: boolean;
   className?: string;
   participants?: MentionUser[];
+  /** Submitting nothing is meaningful, e.g. clearing a description. */
+  allowEmpty?: boolean;
+  /** Buttons shown just before the submit button, e.g. "Close issue". */
+  actions?: ReactNode;
+  /** Names the text field; the placeholder does when left out. */
+  label?: string;
+  /** For a visible `<label htmlFor>` and error text next to the box. */
+  id?: string;
+  invalid?: boolean;
+  describedBy?: string;
+  handle?: Ref<ComposeBoxHandle>;
 }
 
 export function ComposeBox({
@@ -240,6 +265,13 @@ export function ComposeBox({
   autoFocus,
   className,
   participants,
+  allowEmpty,
+  actions,
+  label,
+  id,
+  invalid,
+  describedBy,
+  handle,
 }: ComposeBoxProps) {
   // Offline or signed out: keep the draft, block sending it.
   const { canMutate, reason: cannotMutateReason } = useCanMutate();
@@ -252,6 +284,23 @@ export function ComposeBox({
   const [selectedIdx, setSelectedIdx] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useImperativeHandle(
+    handle,
+    () => ({
+      focus: () => {
+        setMode("write");
+        requestAnimationFrame(() => {
+          const ta = textareaRef.current;
+          if (!ta) return;
+          ta.focus();
+          ta.setSelectionRange(ta.value.length, ta.value.length);
+          ta.scrollTop = ta.scrollHeight;
+        });
+      },
+    }),
+    [],
+  );
 
   const triggerRef = useRef(trigger);
   triggerRef.current = trigger;
@@ -467,12 +516,14 @@ export function ComposeBox({
   const showSkeleton = !!trigger && isFetching && dropdownItems.length === 0;
   const showEmpty = !!trigger && !isFetching && dropdownItems.length === 0;
   const hasContent = value.trim().length > 0;
-  const canSubmit = hasContent && !submitDisabled && !submitPending && !uploading && canMutate;
+  const canSubmit =
+    (hasContent || allowEmpty) && !submitDisabled && !submitPending && !uploading && canMutate;
 
   return (
     <div
       className={cn(
         "group/compose @container/compose flex min-w-0 flex-col rounded-lg border border-border transition-colors duration-120 hover:border-(--color-border-strong) focus-within:border-(--color-border-strong)",
+        invalid && "border-destructive hover:border-destructive focus-within:border-destructive",
         className,
       )}
     >
@@ -535,7 +586,10 @@ export function ComposeBox({
             <PopoverAnchor virtualRef={virtualAnchorRef} />
             <textarea
               ref={textareaRef}
-              aria-label={placeholder}
+              id={id}
+              aria-label={id && !label ? undefined : (label ?? placeholder)}
+              aria-invalid={invalid || undefined}
+              aria-describedby={describedBy}
               name="comment-body"
               autoComplete="off"
               value={value}
@@ -622,6 +676,7 @@ export function ComposeBox({
                 {cancelLabel}
               </Button>
             )}
+            {actions}
             <Button size="sm" disabled={!canSubmit} onClick={onSubmit} title={cannotMutateReason}>
               <Send data-icon="inline-start" />
               {submitPending ? "Submitting…" : submitLabel}

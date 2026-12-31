@@ -8,7 +8,16 @@ const RepoSchema = z.object({
   name: z.string(),
   full_name: z.string(),
   private: z.boolean(),
+  visibility: z.string().optional(),
+  archived: z.boolean().default(false),
+  disabled: z.boolean().default(false),
+  is_template: z.boolean().default(false),
   fork: z.boolean(),
+  allow_forking: z.boolean().optional(),
+  has_discussions: z.boolean().default(false),
+  has_wiki: z.boolean().default(false),
+  /** Kilobytes; 0 for a repository nobody has pushed to. */
+  size: z.number().default(0),
   html_url: z.string(),
   description: z.string().nullable(),
   homepage: z.string().nullable(),
@@ -34,7 +43,8 @@ const RepoSchema = z.object({
   forks_count: z.number(),
   open_issues_count: z.number(),
   topics: z.array(z.string()).default([]),
-  pushed_at: z.string(),
+  /** Null until the first push. */
+  pushed_at: z.string().nullable(),
   updated_at: z.string(),
   license: z
     .object({
@@ -51,11 +61,14 @@ const RepoSchema = z.object({
   }),
   parent: z
     .object({
+      name: z.string(),
       full_name: z.string(),
       html_url: z.string(),
+      default_branch: z.string(),
       owner: z.object({ login: z.string(), avatar_url: z.string() }),
     })
     .optional(),
+  template_repository: z.object({ full_name: z.string(), html_url: z.string() }).nullish(),
   source: z
     .object({
       full_name: z.string(),

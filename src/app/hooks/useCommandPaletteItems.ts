@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { z } from "zod";
 import { getGitHubClient } from "@/app/lib/github/client";
 import {
@@ -107,7 +107,8 @@ export function useCommandPaletteSearch(
       const client = getGitHubClient();
       const repoQualifier = repoContext ? `repo:${repoContext.owner}/${repoContext.repo}` : "";
       const res = await client.request("GET /search/issues", {
-        q: [trimmed, repoQualifier].filter(Boolean).join(" "),
+        q: [trimmed, repoQualifier, "(is:issue OR is:pr)"].filter(Boolean).join(" "),
+        advanced_search: "true",
         per_page: 10,
       });
       const parsed = SearchResponseSchema.parse(res.data);
@@ -340,11 +341,4 @@ export function parsePaletteQuery(raw: string): PaletteMode {
   if (q.startsWith("#")) return { kind: "issues", query: q.slice(1).trim() };
   if (/^\d+$/.test(q)) return { kind: "number", number: Number(q) };
   return { kind: "all", query: q };
-}
-
-// ─── Tiny local state hook so components can share the query ─────────────────
-
-export function usePaletteQueryState() {
-  const [value, setValue] = useState("");
-  return { value, setValue } as const;
 }

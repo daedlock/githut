@@ -27,6 +27,8 @@ export type NotificationFeed = {
   pages: number;
   hasMore: boolean;
   pollInterval: number;
+  /** Threads this window removed since page 1 loaded; they shift later pages up. */
+  removed?: number;
 };
 
 export const NOTIFICATIONS_PER_PAGE = 50;
@@ -96,7 +98,17 @@ export function mergeFirstPage(
     pages: previous.pages,
     hasMore: previous.hasMore,
     pollInterval: first.pollInterval,
+    ...(previous.removed ? { removed: previous.removed } : {}),
   };
+}
+
+/**
+ * The page that holds the first thread we don't have. Every 50 threads marked
+ * Done pull the rest of the list up by one page, so asking for `pages + 1`
+ * would skip some; asking a page early only repeats rows appendPage drops.
+ */
+export function nextNotificationPage(feed: NotificationFeed): number {
+  return Math.max(1, feed.pages + 1 - Math.ceil((feed.removed ?? 0) / NOTIFICATIONS_PER_PAGE));
 }
 
 /** Append the next page; threads shift between pages as they update, so dedupe. */
@@ -126,11 +138,87 @@ export function notificationHref(item: Notification): string | null {
   return `/${owner}/${repo}/${kind === "pulls" ? "pull" : kind === "commits" ? "commit" : "issues"}/${id}`;
 }
 
+/** `#issuecomment-1` for the newest comment, so opening a thread lands on what's new. */
+export function latestCommentHash(item: Notification): string {
+  const match = /\/(issues|pulls)?\/?comments\/(\d+)$/.exec(item.subject.latest_comment_url ?? "");
+  if (!match) return "";
+  const prefix =
+    match[1] === "issues"
+      ? "issuecomment-"
+      : match[1] === "pulls"
+        ? "discussion_r"
+        : "commitcomment-";
+  return `#${prefix}${match[2]}`;
+}
+
+/** "CI workflow run failed for main branch", as GitHub titles CI notifications. */
+export function parseCheckSuiteTitle(
+  title: string,
+): { workflow: string; outcome: string; branch: string } | null {
+  const match = /^(.+) workflow run,?(?: Attempt #\d+)? (.+?) for (.+) branch$/i.exec(title);
+  return match ? { workflow: match[1]!, outcome: match[2]!, branch: match[3]! } : null;
+}
+
+/** The issue, pull request or discussion number, when the subject has one. */
+export function notificationNumber(item: Notification): number | null {
+  const match = /\/(?:issues|pulls|discussions)\/(\d+)$/.exec(item.subject.url ?? "");
+  return match ? Number(match[1]) : null;
+}
+
+/** REST release id. GitHub links releases by id, but pages go by tag. */
+export function notificationReleaseId(item: Notification): string | null {
+  return /\/releases\/(\d+)$/.exec(item.subject.url ?? "")?.[1] ?? null;
+}
+
+/**
+ * Where a row goes. `internal` pages open in GitHut; the rest (discussions,
+ * security alerts, invitations) have no page here and open on github.com.
+ */
+export function notificationTarget(
+  item: Notification,
+  releaseTag?: string,
+): { href: string; internal: boolean } {
+  const page = notificationHref(item);
+  if (page) return { href: page + latestCommentHash(item), internal: true };
+  const repo = item.repository.full_name;
+  if (item.subject.type === "Release")
+    return {
+      href: releaseTag
+        ? `/${repo}/releases/tag/${encodeURIComponent(releaseTag)}`
+        : `/${repo}/releases`,
+      internal: true,
+    };
+  if (item.subject.type === "CheckSuite" || item.subject.type === "WorkflowRun") {
+    const branch = parseCheckSuiteTitle(item.subject.title)?.branch;
+    return {
+      href: `/${repo}/actions${branch ? `?${new URLSearchParams({ branch })}` : ""}`,
+      internal: true,
+    };
+  }
+  return { href: notificationGitHubHref(item), internal: false };
+}
+
+const GITHUB_PAGES: Record<string, string> = {
+  RepositoryAdvisory: "security/advisories",
+  RepositoryVulnerabilityAlert: "security/dependabot",
+  RepositoryDependabotAlertsThread: "security/dependabot",
+  RepositoryInvitation: "invitations",
+  CheckSuite: "actions",
+  WorkflowRun: "actions",
+  Release: "releases",
+  Discussion: "discussions",
+};
+
 export function notificationGitHubHref(item: Notification): string {
   const href = notificationHref(item);
-  if (href) return `https://github.com${href}`;
+  if (href) return `https://github.com${href}${latestCommentHash(item)}`;
+  const repo = item.repository.full_name;
+  if (item.subject.type === "Discussion" && notificationNumber(item) != null)
+    return `https://github.com/${repo}/discussions/${notificationNumber(item)}`;
+  const page = GITHUB_PAGES[item.subject.type];
+  if (page) return `https://github.com/${repo}/${page}`;
   // The filtered GitHub Inbox can open notification kinds this client cannot render.
-  return `https://github.com/notifications?query=${encodeURIComponent(`repo:${item.repository.full_name}`)}`;
+  return `https://github.com/notifications?query=${encodeURIComponent(`repo:${repo}`)}`;
 }
 
 export function notificationPageKey(href: string): string {

@@ -1,16 +1,28 @@
 import type { ActiveFilter } from "@/app/components/ui/filter-bar";
-import { type Notification, notificationHref, notificationPageKey } from "./api";
+import {
+  type Notification,
+  notificationHref,
+  notificationNumber,
+  notificationPageKey,
+} from "./api";
 
 /**
  * Inbox filters, kept in the route search so each tab holds its own:
  * `?repo=a/b,-c/d&type=PullRequest&who=mine`. List values are comma-joined;
  * a leading `-` means "is not" (owners and subject types never start with one).
  */
-export type InboxSearch = { repo?: string; type?: string; who?: InboxWho };
+export type InboxSearch = {
+  repo?: string;
+  type?: string;
+  reason?: string;
+  who?: InboxWho;
+  unread?: true;
+  q?: string;
+};
 export type InboxWho = "mine" | "team";
-export type InboxFieldId = "repo" | "type" | "who";
+export type InboxFieldId = "repo" | "type" | "reason" | "who";
 
-const LIST_FIELDS = ["repo", "type"] as const;
+const LIST_FIELDS = ["repo", "type", "reason"] as const;
 
 export function searchToActive(search: InboxSearch): ActiveFilter[] {
   const out: ActiveFilter[] = [];
@@ -29,9 +41,14 @@ export function searchToActive(search: InboxSearch): ActiveFilter[] {
 export function activeToSearch(active: ActiveFilter[]): {
   repo: string | undefined;
   type: string | undefined;
+  reason: string | undefined;
   who: InboxWho | undefined;
 } {
-  const lists: Record<(typeof LIST_FIELDS)[number], string[]> = { repo: [], type: [] };
+  const lists: Record<(typeof LIST_FIELDS)[number], string[]> = {
+    repo: [],
+    type: [],
+    reason: [],
+  };
   let who: InboxWho | undefined;
   for (const filter of active) {
     if (filter.fieldId === "who") {
@@ -47,6 +64,7 @@ export function activeToSearch(active: ActiveFilter[]): {
   return {
     repo: lists.repo.join(",") || undefined,
     type: lists.type.join(",") || undefined,
+    reason: lists.reason.join(",") || undefined,
     who,
   };
 }
@@ -81,6 +99,7 @@ export function inboxFilter(
   return (item) =>
     passes("repo", item.repository.full_name.toLowerCase()) &&
     passes("type", item.subject.type) &&
+    passes("reason", item.reason) &&
     passes("who", isMine(item, mine) ? "mine" : "team");
 }
 
@@ -106,4 +125,39 @@ export function feedRepos(
   return [...byRepo.values()].sort(
     (a, b) => b.unread - a.unread || b.total - a.total || a.repo.localeCompare(b.repo),
   );
+}
+
+/** Every word must appear in the title, the repo, or as `#123`. */
+export function matchesText(item: Notification, query: string): boolean {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const number = notificationNumber(item);
+  const text =
+    `${item.subject.title} ${item.repository.full_name} ${number == null ? "" : `#${number}`}`.toLowerCase();
+  return words.every((word) => text.includes(word));
+}
+
+const REASON_LABELS: Record<string, string> = {
+  approval_requested: "Deployment approval requested",
+  assign: "Assigned to you",
+  author: "You opened this",
+  comment: "You commented",
+  ci_activity: "CI activity",
+  invitation: "Invitation",
+  manual: "You subscribed",
+  member_feature_requested: "Feature requested",
+  mention: "Mentioned you",
+  review_requested: "Review requested",
+  security_advisory_credit: "Credited in an advisory",
+  security_alert: "Security alert",
+  state_change: "You changed its state",
+  subscribed: "Watching",
+  team_mention: "Mentioned your team",
+};
+
+export function reasonLabel(reason: string): string {
+  const known = REASON_LABELS[reason];
+  if (known) return known;
+  const words = reason.replaceAll("_", " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }

@@ -20,16 +20,20 @@ import { DocumentTitle } from "@/app/components/shell/DocumentTitle";
 import { IslandLayout } from "@/app/components/shell/IslandLayout";
 import { LayoutUndo } from "@/app/components/shell/LayoutUndo";
 import { LinkHoverMenu } from "@/app/components/shell/LinkHoverMenu";
+import { OrgAccessNotice } from "@/app/components/shell/OrgAccessNotice";
+import { ErrorBoundary, PageError } from "@/app/components/shell/PageError";
 import { RepoMarkScope } from "@/app/components/shell/RepoMark";
 import { SignInBanner, WorkspaceNotices } from "@/app/components/shell/SessionNotices";
 import { TabShortcuts } from "@/app/components/shell/TabShortcuts";
 import { WorkspaceArea } from "@/app/components/shell/WorkspaceArea";
+import { Button } from "@/app/components/ui/button";
 import { Toaster } from "@/app/components/ui/sonner";
 import { TooltipProvider } from "@/app/components/ui/tooltip";
-
+import { followCommentAnchor } from "@/app/lib/commentAnchor";
 import { IslandFocusRefresh } from "@/app/lib/freshness";
 import { tabQueryClient } from "@/app/lib/query";
 import { restoreScroll } from "@/app/lib/scrollRestore";
+import { focusPaneOfFocusedTab } from "@/app/lib/tabActions";
 import { getTabRouter, releaseTabRouter } from "@/app/lib/tabRouters";
 import { type TabScope, TabScopeContext } from "@/app/lib/tabScope";
 import { useAuthStore } from "@/app/stores/auth";
@@ -53,6 +57,20 @@ import { visibleIslandIds } from "@/app/workspace/view";
 // rest are released and rebuilt from their href on demand.
 
 export function TabHost() {
+  return (
+    <ErrorBoundary
+      fallback={(error, reset) => (
+        <main className="flex h-full flex-col bg-background">
+          <PageError error={error} onRetry={reset} />
+        </main>
+      )}
+    >
+      <Workspace />
+    </ErrorBoundary>
+  );
+}
+
+function Workspace() {
   const workspace = useWorkspaceStore((s) => s.workspace);
   const { layout, focusedIslandId, maximizedIslandId } = workspace;
   const focused = focusedTab(workspace);
@@ -120,6 +138,7 @@ export function TabHost() {
       <RepoMarkScope>
         <div className="relative flex h-full flex-col bg-(--color-frame) pt-[max(0.5rem,env(safe-area-inset-top))] pr-[max(0.5rem,env(safe-area-inset-right))] pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))]">
           <RouterContextProvider router={focusedRouter}>
+            <SkipLink />
             {SHARED_OVERLAYS}
             {SIGNED_IN_OVERLAYS}
             <WorkspaceArea>
@@ -140,6 +159,19 @@ export function TabHost() {
   );
 }
 
+/** First stop for Tab: past the sidebar and tabs, into the page. */
+function SkipLink() {
+  return (
+    <Button
+      size="sm"
+      onClick={focusPaneOfFocusedTab}
+      className="absolute top-2 left-2 z-50 not-focus:sr-only"
+    >
+      Skip to page
+    </Button>
+  );
+}
+
 // Window-wide overlays. Hoisted so a workspace change (an island focus) re-renders
 // only those that read what changed, not every overlay with the host.
 const SHARED_OVERLAYS = (
@@ -147,18 +179,28 @@ const SHARED_OVERLAYS = (
     <DocumentTitle />
     <TabShortcuts />
     <LinkHoverMenu />
-    <CommandPalette />
-    <KeyboardHelp />
-    <FileHistorySheet />
+    <ErrorBoundary>
+      <CommandPalette />
+    </ErrorBoundary>
+    <ErrorBoundary>
+      <KeyboardHelp />
+    </ErrorBoundary>
+    <ErrorBoundary>
+      <FileHistorySheet />
+    </ErrorBoundary>
   </>
 );
 
+// A crashed overlay closes itself; the workspace behind it keeps running.
 // One Toaster for the whole window, centred under the workspace.
 const SIGNED_IN_OVERLAYS = (
   <>
     <LayoutUndo />
     <Toaster position="bottom-center" />
-    <SettingsModal />
+    <OrgAccessNotice />
+    <ErrorBoundary>
+      <SettingsModal />
+    </ErrorBoundary>
   </>
 );
 
@@ -204,6 +246,27 @@ const TabPane = memo(
       };
     }, [id]);
 
+    // A link to a comment lands on that comment once its page has loaded it.
+    // Once per arrival: coming back to the tab keeps where you were reading.
+    const landed = useRef<string | null>(null);
+    useEffect(() => {
+      let stop = () => {};
+      const land = () => {
+        const { state, hash } = router.state.location;
+        const arrival = `${state.__TSR_key ?? ""}#${hash}`;
+        if (landed.current === arrival) return;
+        landed.current = arrival;
+        stop();
+        if (ref.current) stop = followCommentAnchor(ref.current, hash);
+      };
+      land();
+      const unsubscribe = router.subscribe("onResolved", land);
+      return () => {
+        unsubscribe();
+        stop();
+      };
+    }, [router]);
+
     // Pages size full-height regions against the pane, not the viewport:
     // `var(--pane-height, 100dvh)`. The observer reports after layout, so on a
     // reveal (the property survives display:none) there is no forced read; only
@@ -237,7 +300,9 @@ const TabPane = memo(
         <TabScopeContext.Provider value={scope}>
           <QueryClientProvider client={queries}>
             <IslandFocusRefresh />
-            <RouterProvider router={router} />
+            <ErrorBoundary fallback={(error, reset) => <PageError error={error} onRetry={reset} />}>
+              <RouterProvider router={router} />
+            </ErrorBoundary>
             <PageScrollControls scrollerRef={ref} />
           </QueryClientProvider>
         </TabScopeContext.Provider>

@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
 import type { Notification } from "./api";
-import { activeToSearch, feedRepos, inboxFilter, isMine, searchToActive } from "./filters";
+import {
+  activeToSearch,
+  feedRepos,
+  inboxFilter,
+  isMine,
+  matchesText,
+  searchToActive,
+} from "./filters";
 
 const thread = (
   id: string,
@@ -41,11 +48,16 @@ test("search round-trips through active filters, with - meaning is not", () => {
     { fieldId: "type", op: "is", value: "PullRequest" },
     { fieldId: "who", op: "is", value: "team" },
   ]);
-  expect(activeToSearch(active)).toEqual(search);
+  expect(activeToSearch(active)).toMatchObject(search);
 });
 
 test("removing every filter clears every search key", () => {
-  expect(activeToSearch([])).toEqual({ repo: undefined, type: undefined, who: undefined });
+  expect(activeToSearch([])).toEqual({
+    repo: undefined,
+    type: undefined,
+    reason: undefined,
+    who: undefined,
+  });
 });
 
 test("several repos OR together; is-not excludes; repo match ignores case", () => {
@@ -86,4 +98,19 @@ test("feed repos sort by unread, then total, then name", () => {
     { repo: "acme/web", unread: 2, total: 2 },
     { repo: "other/lib", unread: 0, total: 1 },
   ]);
+});
+
+test("reasons filter like the other fields", () => {
+  const not = searchToActive({ reason: "-mention" });
+  expect(ids(feed.filter(inboxFilter(not)))).toEqual(["1", "2", "3"]);
+  const two = searchToActive({ reason: "author,assign" });
+  expect(ids(feed.filter(inboxFilter(two)))).toEqual(["1", "2"]);
+});
+
+test("text matches every word against title, repo and number", () => {
+  const find = (query: string) => ids(feed.filter((item) => matchesText(item, query)));
+  expect(find("  ")).toHaveLength(5);
+  expect(find("THREAD api")).toEqual(["1", "2"]);
+  expect(find("#3")).toEqual(["3"]);
+  expect(find("web nothing")).toEqual([]);
 });

@@ -1,17 +1,17 @@
-import { CaretDown } from "@phosphor-icons/react";
-import { FileIcon } from "@primer/octicons-react";
+import { BookOpen, ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { GithubMarkdown } from "@/app/components/GithubMarkdown";
+import { Button } from "@/app/components/ui/button";
 import { Card } from "@/app/components/ui/card";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { cn } from "@/app/lib/cn";
 import { ProfileSectionHeader } from "./ProfileSectionHeader";
+import { SectionError, type SectionQuery } from "./SectionError";
 
 const COLLAPSED_HEIGHT = 420; // px
 
 export type ProfileReadmeProps = {
-  markdown: string | null | undefined;
-  isLoading: boolean;
+  readme: SectionQuery<string | null>;
   /** Owner login — used to resolve relative asset URLs in the README. */
   login: string;
   /** When the profile is an org, the README lives in `<login>/.github`. */
@@ -25,12 +25,16 @@ export type ProfileReadmeProps = {
  * - Users: read from `<login>/<login>` repo's README.
  * - Orgs:  read from `<login>/.github/profile/README.md`.
  */
-export function ProfileReadme({ markdown, isLoading, login, isOrg }: ProfileReadmeProps) {
+export function ProfileReadme({ readme, login, isOrg }: ProfileReadmeProps) {
+  const markdown = readme.data;
   const [expanded, setExpanded] = useState(false);
 
-  if (isLoading) {
+  if (markdown === undefined && readme.error) {
+    return <SectionError what="the readme" error={readme.error} onRetry={readme.refetch} />;
+  }
+  if (readme.isPending) {
     return (
-      <Card variant="muted" className="flex flex-col gap-4 px-4 py-4 @xl/pane:px-5 @xl/pane:py-5">
+      <Card variant="muted" className="flex flex-col gap-4 px-4 py-4 @3xl/pane:px-5 @3xl/pane:py-5">
         <SectionEyebrow />
         <div className="flex flex-col gap-3">
           <Skeleton className="h-4 w-3/4" />
@@ -51,7 +55,7 @@ export function ProfileReadme({ markdown, isLoading, login, isOrg }: ProfileRead
   const isLong = markdown.length > 600;
 
   return (
-    <Card variant="muted" className="flex flex-col gap-4 px-4 py-4 @xl/pane:px-5 @xl/pane:py-5">
+    <Card variant="muted" className="flex flex-col gap-4 px-4 py-4 @3xl/pane:px-5 @3xl/pane:py-5">
       <SectionEyebrow />
 
       <div className="relative">
@@ -85,31 +89,21 @@ export function ProfileReadme({ markdown, isLoading, login, isOrg }: ProfileRead
       </div>
 
       {isLong && (
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="sm"
+          className="self-center"
+          aria-expanded={expanded}
           onClick={() => setExpanded((v) => !v)}
-          className={cn(
-            "inline-flex items-center justify-center gap-1.5 self-center",
-            "rounded-md px-3 py-1.5 text-caption text-muted-foreground",
-            "transition-colors hover:bg-background hover:text-foreground",
-          )}
         >
-          {expanded ? "Collapse README" : "Read full README"}
-          <CaretDown
-            className={cn("size-3.5 transition-transform", expanded && "rotate-180")}
-            aria-hidden
-          />
-        </button>
+          {expanded ? "Show less" : "Show the whole readme"}
+          <ChevronDown data-icon="inline-end" className={cn(expanded && "rotate-180")} />
+        </Button>
       )}
     </Card>
   );
 }
 
 function SectionEyebrow() {
-  return (
-    <ProfileSectionHeader
-      title="Readme"
-      icon={<FileIcon className="size-3 text-(--color-fg-faint)" />}
-    />
-  );
+  return <ProfileSectionHeader title="Readme" icon={<BookOpen className="size-3.5" />} />;
 }

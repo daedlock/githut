@@ -1,5 +1,7 @@
 import { Check, Type } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
+import { Switch } from "@/app/components/ui/switch";
+import { ToggleGroup, ToggleGroupItem } from "@/app/components/ui/toggle-group";
 import { track } from "@/app/lib/analytics";
 import { cn } from "@/app/lib/cn";
 import {
@@ -106,12 +108,12 @@ export function CodeFontPicker() {
 
   return (
     <div className="flex flex-col gap-5 border-t border-border pt-4">
-      <fieldset className="flex flex-col gap-3">
+      <fieldset className="flex min-w-0 flex-col gap-3">
         <legend className="font-sans text-ui font-medium text-foreground">Interface font</legend>
         <p className="mt-1 font-sans text-caption text-muted-foreground">
           Used for navigation, controls, conversations, and supporting text.
         </p>
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {UI_FONT_OPTIONS.map((option) => (
             <FontOptionButton
               key={option.id}
@@ -130,12 +132,12 @@ export function CodeFontPicker() {
         </div>
       </fieldset>
 
-      <fieldset className="flex flex-col gap-3 border-t border-border pt-4">
+      <fieldset className="flex min-w-0 flex-col gap-3 border-t border-border pt-4">
         <legend className="font-sans text-ui font-medium text-foreground">Monospace font</legend>
         <p className="mt-1 font-sans text-caption text-muted-foreground">
           Used everywhere monospace appears, including identifiers, source, diffs, and logs.
         </p>
-        <div className="grid grid-cols-2 gap-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
           {CODE_FONT_OPTIONS.map((option) => {
             const selected = codeFont === option.id;
             return (
@@ -161,35 +163,31 @@ export function CodeFontPicker() {
       </fieldset>
 
       <div className="grid gap-3 border-t border-border pt-4 lg:grid-cols-[1fr_auto]">
-        <fieldset className="flex flex-col gap-2">
+        <fieldset className="flex min-w-0 flex-col gap-2">
           <legend className="font-sans text-ui font-medium text-foreground">Code size</legend>
-          <div className="inline-flex w-fit rounded-md bg-[var(--color-bg-sunken)] p-0.5">
-            {CODE_SIZE_OPTIONS.map((option) => {
-              const selected = codeFontSize === option.id;
-              return (
-                <button
-                  key={option.id}
-                  type="button"
-                  aria-pressed={selected}
-                  aria-label={`${option.name}, ${option.px} pixels`}
-                  onClick={() => {
-                    track("code_font_size_changed", { size: option.id });
-                    setCodeFontSize(option.id);
-                  }}
-                  className={cn(
-                    "rounded-[3px] px-2.5 py-1.5 font-sans text-caption outline-none transition-colors",
-                    "focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1",
-                    selected
-                      ? "bg-background font-medium text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {option.name}
-                  <span className="ml-1 tabular-nums opacity-60">{option.px}</span>
-                </button>
-              );
-            })}
-          </div>
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            size="sm"
+            aria-label="Code size"
+            value={codeFontSize}
+            onValueChange={(value) => {
+              if (!value) return;
+              track("code_font_size_changed", { size: value as CodeFontSize });
+              setCodeFontSize(value as CodeFontSize);
+            }}
+          >
+            {CODE_SIZE_OPTIONS.map((option) => (
+              <ToggleGroupItem
+                key={option.id}
+                value={option.id}
+                aria-label={`${option.name}, ${option.px} pixels`}
+              >
+                {option.name}
+                <span className="font-mono text-muted-foreground">{option.px}</span>
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
         </fieldset>
 
         <div className="flex min-w-56 items-center justify-between gap-4 rounded-md border border-border px-3 py-2">
@@ -201,28 +199,14 @@ export function CodeFontPicker() {
               Turn symbols like != into glyphs.
             </span>
           </span>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={codeLigatures}
+          <Switch
             aria-label="Programming ligatures"
-            onClick={() => {
-              track("code_ligatures_toggled", { enabled: !codeLigatures });
-              setCodeLigatures(!codeLigatures);
+            checked={codeLigatures}
+            onCheckedChange={(enabled) => {
+              track("code_ligatures_toggled", { enabled });
+              setCodeLigatures(enabled);
             }}
-            className={cn(
-              "relative inline-flex h-5 w-9 shrink-0 rounded-full border border-border outline-none transition-colors",
-              "focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-muted",
-              codeLigatures ? "bg-primary" : "bg-[var(--color-bg-sunken)]",
-            )}
-          >
-            <span
-              className={cn(
-                "pointer-events-none mt-0.5 inline-block size-3.5 rounded-full bg-background transition-transform",
-                codeLigatures ? "translate-x-4" : "translate-x-0.5",
-              )}
-            />
-          </button>
+          />
         </div>
       </div>
 

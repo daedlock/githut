@@ -1,5 +1,6 @@
 import { forgetRecentItems } from "@/app/lib/recentItems";
 import { forgetRepoFavicons } from "@/app/lib/repoFavicon";
+import { rememberReturnPath, takeReturnPath } from "@/app/lib/returnPath";
 import { useAuthStore } from "@/app/stores/auth";
 
 const OAUTH_TOKEN_KEY = "githut.oauth_token";
@@ -13,7 +14,8 @@ export type AuthChannelMessage = { type: "token"; token: string };
 
 /**
  * How this page load started:
- * - `none`: an ordinary load.
+ * - `none`: an ordinary load, or back from OAuth with the shared link that
+ *   led to the login page now in the address bar, to be opened like any link.
  * - `redirect`: back from the OAuth round-trip in this window (`/#t=<token>`).
  * - `handoff`: this window is the sign-in popup; its token went to the
  *   workspace window and the popup has nothing else to show.
@@ -36,7 +38,11 @@ function takeRedirectToken(): string | null {
 
 export function bootstrapAuthFromHash(): AuthBootstrap {
   const token = takeRedirectToken();
-  if (!token) return "none";
+  if (!token) {
+    if (useAuthStore.getState().token) takeReturnPath();
+    else rememberReturnPath();
+    return "none";
+  }
 
   // The OAuth callback lands on `<origin>/#t=…` whichever window started it.
   // A pending marker means a workspace window opened us as a popup.
@@ -54,7 +60,10 @@ export function bootstrapAuthFromHash(): AuthBootstrap {
   }
 
   useAuthStore.getState().setToken(token);
-  return "redirect";
+  const returnTo = takeReturnPath();
+  if (!returnTo) return "redirect";
+  history.replaceState(null, "", returnTo);
+  return "none";
 }
 
 function takeReauthPending(): boolean {
