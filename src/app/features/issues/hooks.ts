@@ -1,5 +1,7 @@
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import {
+  EMPTY_REACTIONS,
   IssueCommentSchema,
   IssueCommentsSchema,
   IssueDetailSchema,
@@ -14,22 +16,17 @@ import {
   useViewerReactionToggle,
 } from "@/app/features/reactions/viewerReactions";
 import { useLiveInterval } from "@/app/lib/freshness";
+import { githubAvatarUrl } from "@/app/lib/github/appActors";
 import { getGitHubClient } from "@/app/lib/github/client";
+import { describeError, errorStatus } from "@/app/lib/github/errors";
+import { fetchAllPages } from "@/app/lib/github/paginate";
 import { useAuthStore } from "@/app/stores/auth";
 import { clearSentDraft, type SentDraft } from "@/app/stores/drafts";
+import { issueGraph } from "./graph";
+import { issueKeys } from "./keys";
+import { addCreatedIssue, commitIssue, patchIssue, readIssue, refreshListsSoon } from "./writes";
 
-// ─── Query keys ─────────────────────────────────────────────────────────────
-//
-// Keep all issue-related cache keys in one place so mutation invalidators
-// can't drift from query constructors.
-
-export const issueKeys = {
-  all: (owner: string, repo: string) => ["repo-issues", owner, repo] as const,
-  detail: (owner: string, repo: string, issueNumber: number | undefined) =>
-    ["repo-issue", owner, repo, issueNumber] as const,
-  comments: (owner: string, repo: string, issueNumber: number | undefined) =>
-    ["repo-issue-comments", owner, repo, issueNumber] as const,
-};
+export { issueKeys };
 
 // ─── Queries ────────────────────────────────────────────────────────────────
 
@@ -87,52 +84,141 @@ export function useRepoIssue(owner: string, repo: string, issueNumber: number | 
   });
 }
 
+export const issueCommentsQueryOptions = (owner: string, repo: string, issueNumber: number) =>
+  queryOptions({
+    queryKey: issueKeys.comments(owner, repo, issueNumber),
+    queryFn: (): Promise<RepoIssueComment[]> =>
+      fetchAllPages(
+        (page) =>
+          getGitHubClient().request("GET /repos/{owner}/{repo}/issues/{issue_number}/comments", {
+            owner,
+            repo,
+            issue_number: issueNumber,
+            per_page: 100,
+            page,
+          }),
+        (data) => IssueCommentsSchema.parse(data),
+      ),
+  });
+
 export function useRepoIssueComments(owner: string, repo: string, issueNumber: number | undefined) {
   const token = useAuthStore((s) => s.token);
   const live = useLiveInterval();
   return useQuery({
+    // enabled guard ensures issueNumber is defined before the query runs
+    ...issueCommentsQueryOptions(owner, repo, issueNumber ?? 0),
     queryKey: issueKeys.comments(owner, repo, issueNumber),
     enabled: !!token && !!owner && !!repo && !!issueNumber,
     refetchInterval: () => live("changing"),
-    queryFn: async (): Promise<RepoIssueComment[]> => {
-      const client = getGitHubClient();
-      const res = await client.request("GET /repos/{owner}/{repo}/issues/{issue_number}/comments", {
-        owner,
-        repo,
-        // enabled guard ensures issueNumber is defined
-        issue_number: issueNumber!,
-        per_page: 100,
-      });
-      return IssueCommentsSchema.parse(res.data);
-    },
   });
 }
 
 // ─── Mutations ──────────────────────────────────────────────────────────────
 //
-// Every write is optimistic:
-//   onMutate    — cancel in-flight, snapshot cache, write the optimistic value
-//   onError     — restore from snapshot
-//   onSettled   — single quiet invalidation to resync with the server
-// This is why the UI feels "instant" — we never block on the network round-trip.
+// Every write is optimistic: the change shows at once wherever the issue is
+// cached (see writes.ts), a failure puts back what it changed and says why, and
+// success takes GitHub's own answer. GET lags a write for a moment, so nothing
+// here refetches an issue right after changing it.
+
+const ISSUE = "/repos/{owner}/{repo}/issues/{issue_number}" as const;
+
+type IssuePatch = {
+  title?: string;
+  body?: string;
+  state?: "open" | "closed";
+  state_reason?: "completed" | "not_planned" | "duplicate" | "reopened";
+  milestone?: number | null;
+  type?: string | null;
+};
+
+/** One optimistic write to one issue. `apply` is the change, `send` the request. */
+function useIssueWrite<Vars>(
+  owner: string,
+  repo: string,
+  {
+    numberOf,
+    apply,
+    send,
+    failure,
+  }: {
+    numberOf: (vars: Vars) => number;
+    apply: (issue: RepoIssue, vars: Vars) => RepoIssue;
+    /** Resolves to GitHub's version of the issue, or nothing if it doesn't send one. */
+    send: (vars: Vars) => Promise<RepoIssue | undefined>;
+    failure: (vars: Vars) => string;
+  },
+) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: send,
+    onMutate: (vars) => {
+      const number = numberOf(vars);
+      // Write before cancelling: awaiting first would delay the change by a tick.
+      const revert = patchIssue(qc, owner, repo, number, (issue) => ({
+        ...apply(issue, vars),
+        updated_at: new Date().toISOString(),
+      }));
+      void qc.cancelQueries({ queryKey: issueKeys.detail(owner, repo, number) });
+      void qc.cancelQueries({ queryKey: issueKeys.all(owner, repo), exact: true });
+      return { revert };
+    },
+    onError: (error, vars, ctx) => {
+      ctx?.revert();
+      toast.error(failure(vars), { description: describeError(error) });
+    },
+    onSuccess: (issue, vars) => {
+      if (issue) commitIssue(qc, owner, repo, issue);
+      const number = numberOf(vars);
+      void qc.invalidateQueries({ queryKey: issueKeys.timeline(owner, repo, number) });
+      void qc.invalidateQueries({ queryKey: issueKeys.meta(owner, repo, number) });
+      refreshListsSoon(qc, owner, repo);
+    },
+  });
+}
+
+async function patchRequest(owner: string, repo: string, number: number, patch: IssuePatch) {
+  const res = await getGitHubClient().request(`PATCH ${ISSUE}`, {
+    owner,
+    repo,
+    issue_number: number,
+    ...patch,
+  } as never);
+  return IssueDetailSchema.parse((res as { data: unknown }).data);
+}
+
+export type NewIssue = {
+  title: string;
+  body: string;
+  labels?: string[];
+  assignees?: string[];
+  milestone?: number | null;
+  type?: string | null;
+};
 
 export function useCreateIssue(owner: string, repo: string) {
-  const queryClient = useQueryClient();
+  const qc = useQueryClient();
   return useMutation({
-    mutationFn: async ({ title, body }: { title: string; body: string }) => {
-      const client = getGitHubClient();
-      const res = await client.request("POST /repos/{owner}/{repo}/issues", {
+    mutationFn: async ({ title, body, labels, assignees, milestone, type }: NewIssue) => {
+      const res = await getGitHubClient().request("POST /repos/{owner}/{repo}/issues", {
         owner,
         repo,
         title,
         body,
+        ...(labels?.length && { labels }),
+        ...(assignees?.length && { assignees }),
+        ...(milestone && { milestone }),
+        ...(type && { type }),
       });
       return IssueDetailSchema.parse(res.data);
     },
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: issueKeys.all(owner, repo) });
-      await queryClient.invalidateQueries({ queryKey: ["repo-issue", owner, repo] });
+    onSuccess: (created) => {
+      addCreatedIssue(qc, owner, repo, created);
+      refreshListsSoon(qc, owner, repo);
     },
+    onError: (error) =>
+      toast.error("Couldn't create the issue. Your text is still here.", {
+        description: describeError(error),
+      }),
   });
 }
 
@@ -151,17 +237,17 @@ export function useCreateIssueComment(
       body: string;
       draft?: SentDraft;
     }) => {
-      const client = getGitHubClient();
-      const res = await client.request(
-        "POST /repos/{owner}/{repo}/issues/{issue_number}/comments",
-        { owner, repo, issue_number: n, body },
-      );
+      const res = await getGitHubClient().request(`POST ${ISSUE}/comments`, {
+        owner,
+        repo,
+        issue_number: n,
+        body,
+      });
       return IssueCommentSchema.parse(res.data);
     },
     onMutate: async ({ issueNumber: n, body }) => {
       const key = issueKeys.comments(owner, repo, n);
       await queryClient.cancelQueries({ queryKey: key });
-      const prev = queryClient.getQueryData<RepoIssueComment[]>(key);
       const tempId = -Date.now();
       const nowIso = new Date().toISOString();
       const optimistic: RepoIssueComment = {
@@ -174,113 +260,82 @@ export function useCreateIssueComment(
           avatar_url: me?.avatar_url ?? "",
           html_url: undefined,
         },
-        reactions: {
-          "+1": 0,
-          "-1": 0,
-          laugh: 0,
-          hooray: 0,
-          confused: 0,
-          heart: 0,
-          rocket: 0,
-          eyes: 0,
-        },
+        reactions: EMPTY_REACTIONS,
       };
-      queryClient.setQueryData<RepoIssueComment[]>(key, (old) => [...(old ?? []), optimistic]);
-      return { prev, tempId, key };
+      // Comments that haven't loaded can't take a row: it would look like the only one.
+      queryClient.setQueryData<RepoIssueComment[]>(key, (old) => old && [...old, optimistic]);
+      return { tempId, key };
     },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.prev) queryClient.setQueryData(ctx.key, ctx.prev);
+    onError: (error, _vars, ctx) => {
+      if (ctx)
+        queryClient.setQueryData<RepoIssueComment[]>(ctx.key, (old) =>
+          old?.filter((c) => c.id !== ctx.tempId),
+        );
+      toast.error("Couldn't post the comment. Your text is still here.", {
+        description: describeError(error),
+      });
     },
     onSuccess: (created, vars, ctx) => {
       clearSentDraft(vars.draft);
-      // Swap temp → real in place
-      if (ctx) {
-        queryClient.setQueryData<RepoIssueComment[]>(ctx.key, (old) =>
-          (old ?? []).map((c) => (c.id === ctx.tempId ? created : c)),
-        );
-      }
-      // Invalidate related queries
-      queryClient.invalidateQueries({ queryKey: issueKeys.detail(owner, repo, vars.issueNumber) });
-      queryClient.invalidateQueries({ queryKey: issueKeys.all(owner, repo) });
+      queryClient.setQueryData<RepoIssueComment[]>(ctx.key, (old) => {
+        // A poll can bring the real comment back before this response lands.
+        const rest = old?.filter((c) => c.id !== created.id);
+        return rest?.map((c) => (c.id === ctx.tempId ? created : c));
+      });
+      patchIssue(queryClient, owner, repo, vars.issueNumber, (issue) => ({
+        ...issue,
+        comments: issue.comments + 1,
+        updated_at: created.created_at,
+      }));
+      // Commenting subscribes you.
+      void queryClient.invalidateQueries({
+        queryKey: issueKeys.meta(owner, repo, vars.issueNumber),
+      });
     },
   });
 }
 
+export type CloseReason = "completed" | "not_planned" | "duplicate";
+
 export function useUpdateIssueState(owner: string, repo: string) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async ({
-      issueNumber: n,
-      nextState,
-    }: {
-      issueNumber: number;
-      nextState: "open" | "closed";
-    }) => {
-      const client = getGitHubClient();
-      const res = await client.request("PATCH /repos/{owner}/{repo}/issues/{issue_number}", {
-        owner,
-        repo,
-        issue_number: n,
-        state: nextState,
-      });
-      return IssueDetailSchema.parse(res.data);
-    },
-    onMutate: async ({ issueNumber: n, nextState }) => {
-      const iKey = issueKeys.detail(owner, repo, n);
-      const listKey = issueKeys.all(owner, repo);
-
-      // Snapshot + optimistic write FIRST, synchronously. Do this before the
-      // `await cancelQueries` calls so React sees the new state in the same
-      // tick as the click — otherwise the awaits postpone the setQueryData
-      // to a microtask and the UI feels laggy.
-      const prevIssue = queryClient.getQueryData<RepoIssue>(iKey);
-      const prevList = queryClient.getQueryData<RepoIssue[]>(listKey);
-      const nowIso = new Date().toISOString();
-      if (prevIssue) {
-        queryClient.setQueryData<RepoIssue>(iKey, {
-          ...prevIssue,
-          state: nextState,
-          closed_at: nextState === "closed" ? nowIso : null,
-          updated_at: nowIso,
-        });
-      }
-      if (prevList) {
-        queryClient.setQueryData<RepoIssue[]>(
-          listKey,
-          prevList.map((i) =>
-            i.number === n
-              ? {
-                  ...i,
-                  state: nextState,
-                  closed_at: nextState === "closed" ? nowIso : null,
-                  updated_at: nowIso,
-                }
-              : i,
-          ),
+  const qc = useQueryClient();
+  return useIssueWrite<{
+    issueNumber: number;
+    nextState: "open" | "closed";
+    reason?: CloseReason;
+    /** For a duplicate: the issue this one repeats. */
+    duplicateOf?: { id: string; number: number };
+  }>(owner, repo, {
+    numberOf: (vars) => vars.issueNumber,
+    apply: (issue, { nextState, reason = "completed" }) => ({
+      ...issue,
+      state: nextState,
+      state_reason: nextState === "open" ? "reopened" : reason,
+      closed_at: nextState === "closed" ? new Date().toISOString() : null,
+    }),
+    send: async ({ issueNumber, nextState, reason = "completed", duplicateOf }) => {
+      if (nextState === "closed" && reason === "duplicate" && duplicateOf) {
+        const issue = readIssue(qc, owner, repo, issueNumber);
+        if (!issue?.node_id) throw new Error("Reload the issue, then try again.");
+        await issueGraph(
+          owner,
+          repo,
+          `mutation($issueId: ID!, $duplicateIssueId: ID!) {
+            closeIssue(input: { issueId: $issueId, stateReason: DUPLICATE, duplicateIssueId: $duplicateIssueId }) {
+              issue { id }
+            }
+          }`,
+          { issueId: issue.node_id, duplicateIssueId: duplicateOf.id },
         );
+        return undefined;
       }
-
-      // Now cancel in-flight refetches so they can't clobber the optimistic write.
-      await queryClient.cancelQueries({ queryKey: iKey });
-      await queryClient.cancelQueries({ queryKey: listKey });
-
-      return { prevIssue, prevList, iKey, listKey };
+      return patchRequest(owner, repo, issueNumber, {
+        state: nextState,
+        state_reason: nextState === "open" ? "reopened" : reason,
+      });
     },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.prevIssue) queryClient.setQueryData(ctx.iKey, ctx.prevIssue);
-      if (ctx?.prevList) queryClient.setQueryData(ctx.listKey, ctx.prevList);
-    },
-    // Use the PATCH *response* to finalize the cache. We deliberately DO NOT
-    // run invalidateQueries for the detail key — GitHub's GET endpoint has brief
-    // read-after-write inconsistency after a state change, and a refetch can
-    // transiently return the old state, clobbering our optimistic flip. The
-    // PATCH response is always authoritative, so we write it directly.
-    onSuccess: (updated, vars) => {
-      queryClient.setQueryData(issueKeys.detail(owner, repo, vars.issueNumber), updated);
-      queryClient.setQueryData<RepoIssue[]>(issueKeys.all(owner, repo), (old) =>
-        old?.map((i) => (i.number === vars.issueNumber ? updated : i)),
-      );
-    },
+    failure: ({ issueNumber, nextState }) =>
+      `Couldn't ${nextState === "open" ? "reopen" : "close"} #${issueNumber}.`,
   });
 }
 
@@ -327,192 +382,171 @@ export function useToggleCommentReaction(
   );
 }
 
-// ─── Issue assignees ──────────────────────────────────────────────────────
+// ─── Issue fields ──────────────────────────────────────────────────────────
 
-function patchIssueDetail(
-  queryClient: ReturnType<typeof useQueryClient>,
-  owner: string,
-  repo: string,
-  number: number,
-  mutator: (issue: RepoIssue) => RepoIssue,
-) {
-  const key = issueKeys.detail(owner, repo, number);
-  const prev = queryClient.getQueryData<RepoIssue>(key);
-  if (prev) queryClient.setQueryData<RepoIssue>(key, mutator(prev));
-  return { key, prev };
+/** Title, body, milestone or type. Send only what changed. */
+export function useUpdateIssue(owner: string, repo: string) {
+  return useIssueWrite<{
+    issueNumber: number;
+    title?: string;
+    body?: string;
+    milestone?: { id: number; number: number; title: string } | null;
+    type?: { name: string; color?: string | null } | null;
+  }>(owner, repo, {
+    numberOf: (vars) => vars.issueNumber,
+    apply: (issue, { issueNumber: _, ...change }) => ({ ...issue, ...change }),
+    send: ({ issueNumber, title, body, milestone, type }) =>
+      patchRequest(owner, repo, issueNumber, {
+        ...(title !== undefined && { title }),
+        ...(body !== undefined && { body }),
+        ...(milestone !== undefined && { milestone: milestone?.number ?? null }),
+        ...(type !== undefined && { type: type?.name ?? null }),
+      }),
+    failure: ({ issueNumber, title, milestone, type }) => {
+      const what =
+        title !== undefined
+          ? "rename"
+          : milestone !== undefined
+            ? "change the milestone of"
+            : type !== undefined
+              ? "change the type of"
+              : "save the description of";
+      return `Couldn't ${what} #${issueNumber}.`;
+    },
+  });
 }
 
 export function useSetIssueAssignees(owner: string, repo: string, number: number) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async ({ add, remove }: { add: string[]; remove: string[] }) => {
+  return useIssueWrite<{ add: string[]; remove: string[] }>(owner, repo, {
+    numberOf: () => number,
+    apply: (issue, { add, remove }) => ({
+      ...issue,
+      assignees: [
+        ...issue.assignees.filter((a) => !remove.includes(a.login)),
+        ...add
+          .filter((login) => !issue.assignees.some((a) => a.login === login))
+          .map((login) => ({
+            login,
+            avatar_url: githubAvatarUrl(login),
+            html_url: `https://github.com/${login}`,
+          })),
+      ],
+    }),
+    send: async ({ add, remove }) => {
       const client = getGitHubClient();
-      if (add.length > 0) {
-        await client.request("POST /repos/{owner}/{repo}/issues/{issue_number}/assignees", {
+      let issue: RepoIssue | undefined;
+      for (const [method, assignees] of [
+        ["POST", add],
+        ["DELETE", remove],
+      ] as const) {
+        if (!assignees.length) continue;
+        const res = await client.request(`${method} ${ISSUE}/assignees`, {
           owner,
           repo,
           issue_number: number,
-          assignees: add,
-        });
+          assignees,
+        } as never);
+        issue = IssueDetailSchema.parse((res as { data: unknown }).data);
       }
-      if (remove.length > 0) {
-        await client.request("DELETE /repos/{owner}/{repo}/issues/{issue_number}/assignees", {
-          owner,
-          repo,
-          issue_number: number,
-          assignees: remove,
-        });
-      }
+      // GitHub drops logins it won't assign without saying so.
+      const dropped = add.filter(
+        (login) => !issue?.assignees.some((a) => a.login.toLowerCase() === login.toLowerCase()),
+      );
+      if (dropped.length)
+        throw new Error(`${dropped.join(", ")} can't be assigned in this repository.`);
+      return issue;
     },
-    onMutate: async ({ add, remove }) => {
-      await queryClient.cancelQueries({ queryKey: issueKeys.detail(owner, repo, number) });
-      return patchIssueDetail(queryClient, owner, repo, number, (issue) => ({
-        ...issue,
-        assignees: [
-          ...issue.assignees.filter((a) => !remove.includes(a.login)),
-          ...add
-            .filter((login) => !issue.assignees.some((a) => a.login === login))
-            .map((login) => ({
-              login,
-              avatar_url: `https://github.com/${login}.png`,
-              html_url: `https://github.com/${login}`,
-            })),
-        ],
-      }));
-    },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.prev) queryClient.setQueryData(ctx.key, ctx.prev);
-    },
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: issueKeys.detail(owner, repo, number) });
-      queryClient.invalidateQueries({ queryKey: issueKeys.all(owner, repo) });
-    },
+    failure: () => `Couldn't change who #${number} is assigned to.`,
   });
 }
 
-// ─── Issue labels ─────────────────────────────────────────────────────────
-
+/**
+ * Add or remove labels one at a time, so a change never overwrites labels
+ * someone else set since this page loaded.
+ */
 export function useSetIssueLabels(owner: string, repo: string, number: number) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async ({ names }: { names: string[] }) => {
-      const client = getGitHubClient();
-      const res = await client.request("PUT /repos/{owner}/{repo}/issues/{issue_number}/labels", {
-        owner,
-        repo,
-        issue_number: number,
-        labels: names,
-      });
-      return res.data as Array<{
-        id: number;
-        name: string;
-        color: string;
-        description: string | null;
-      }>;
-    },
-    onMutate: async ({ names }) => {
-      await queryClient.cancelQueries({ queryKey: issueKeys.detail(owner, repo, number) });
-      const repoLabels = queryClient.getQueryData<RepoLabel[]>(repoLabelsKey(owner, repo)) ?? [];
-      const byName = new Map(repoLabels.map((l) => [l.name, l]));
-      return patchIssueDetail(queryClient, owner, repo, number, (issue) => ({
+  const qc = useQueryClient();
+  return useIssueWrite<{ add: string[]; remove: string[] }>(owner, repo, {
+    numberOf: () => number,
+    apply: (issue, { add, remove }) => {
+      const known = qc.getQueryData<RepoLabel[]>(repoLabelsKey(owner, repo)) ?? [];
+      return {
         ...issue,
-        labels: names.map((name) => {
-          const found = byName.get(name);
-          return found
-            ? {
-                id: found.id,
-                name: found.name,
-                color: found.color,
-                description: found.description ?? null,
-              }
-            : (issue.labels.find((l) => l.name === name) ?? {
-                id: -Date.now(),
+        labels: [
+          ...issue.labels.filter((l) => !remove.includes(l.name)),
+          ...add
+            .filter((name) => !issue.labels.some((l) => l.name === name))
+            .map((name) => {
+              const label = known.find((l) => l.name === name);
+              return {
+                id: label?.id ?? -1,
                 name,
-                color: "cccccc",
-                description: null,
-              });
-        }),
-      }));
+                color: label?.color ?? "d4d4d8",
+                description: label?.description ?? null,
+              };
+            }),
+        ],
+      };
     },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.prev) queryClient.setQueryData(ctx.key, ctx.prev);
-    },
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: issueKeys.detail(owner, repo, number) });
-      queryClient.invalidateQueries({ queryKey: issueKeys.all(owner, repo) });
-    },
-  });
-}
-
-// ─── Edit / delete: issue body + issue comments ────────────────────────────
-
-export function useUpdateIssue(owner: string, repo: string) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async ({ issueNumber, body }: { issueNumber: number; body: string }) => {
+    send: async ({ add, remove }) => {
       const client = getGitHubClient();
-      const res = await client.request("PATCH /repos/{owner}/{repo}/issues/{issue_number}", {
-        owner,
-        repo,
-        issue_number: issueNumber,
-        body,
-      });
-      return IssueDetailSchema.parse(res.data);
-    },
-    onMutate: async ({ issueNumber, body }) => {
-      const iKey = issueKeys.detail(owner, repo, issueNumber);
-      const prev = queryClient.getQueryData<RepoIssue>(iKey);
-      if (prev) {
-        queryClient.setQueryData<RepoIssue>(iKey, {
-          ...prev,
-          body,
-          updated_at: new Date().toISOString(),
-        });
+      const issue = { owner, repo, issue_number: number };
+      if (add.length) await client.request(`POST ${ISSUE}/labels`, { ...issue, labels: add });
+      for (const name of remove) {
+        try {
+          await client.request(`DELETE ${ISSUE}/labels/{name}`, { ...issue, name });
+        } catch (error) {
+          // Already gone is the outcome we wanted.
+          if (errorStatus(error) !== 404) throw error;
+        }
       }
-      await queryClient.cancelQueries({ queryKey: iKey });
-      return { prev, iKey };
+      return undefined;
     },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.prev) queryClient.setQueryData(ctx.iKey, ctx.prev);
-    },
-    onSuccess: (updated, vars) => {
-      queryClient.setQueryData(issueKeys.detail(owner, repo, vars.issueNumber), updated);
-    },
+    failure: () => `Couldn't change the labels of #${number}.`,
   });
 }
+
+// ─── Edit / delete comments ────────────────────────────────────────────────
+//
+// The comment card reports a failed save or delete itself, next to the text.
 
 export function useUpdateIssueComment(owner: string, repo: string, issueNumber: number) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async ({ commentId, body }: { commentId: number; body: string }) => {
-      const client = getGitHubClient();
-      const res = await client.request("PATCH /repos/{owner}/{repo}/issues/comments/{comment_id}", {
-        owner,
-        repo,
-        comment_id: commentId,
-        body,
-      });
+      const res = await getGitHubClient().request(
+        "PATCH /repos/{owner}/{repo}/issues/comments/{comment_id}",
+        { owner, repo, comment_id: commentId, body },
+      );
       return IssueCommentSchema.parse(res.data);
     },
     onMutate: async ({ commentId, body }) => {
       const key = issueKeys.comments(owner, repo, issueNumber);
-      const prev = queryClient.getQueryData<RepoIssueComment[]>(key);
+      const before = queryClient
+        .getQueryData<RepoIssueComment[]>(key)
+        ?.find((c) => c.id === commentId);
       const nowIso = new Date().toISOString();
       queryClient.setQueryData<RepoIssueComment[]>(key, (old) =>
-        (old ?? []).map((c) => (c.id === commentId ? { ...c, body, updated_at: nowIso } : c)),
+        old?.map((c) => (c.id === commentId ? { ...c, body, updated_at: nowIso } : c)),
       );
       await queryClient.cancelQueries({ queryKey: key });
-      return { prev, key };
+      return { before, key };
     },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.prev) queryClient.setQueryData(ctx.key, ctx.prev);
+    onError: (_err, { commentId, body }, ctx) => {
+      const before = ctx?.before;
+      if (before)
+        queryClient.setQueryData<RepoIssueComment[]>(ctx.key, (old) =>
+          old?.map((c) =>
+            c.id === commentId && c.body === body
+              ? { ...c, body: before.body, updated_at: before.updated_at }
+              : c,
+          ),
+        );
     },
     onSuccess: (updated, _vars, ctx) => {
-      if (ctx) {
-        queryClient.setQueryData<RepoIssueComment[]>(ctx.key, (old) =>
-          (old ?? []).map((c) => (c.id === updated.id ? updated : c)),
-        );
-      }
+      queryClient.setQueryData<RepoIssueComment[]>(ctx.key, (old) =>
+        old?.map((c) => (c.id === updated.id ? updated : c)),
+      );
     },
   });
 }
@@ -521,25 +555,71 @@ export function useDeleteIssueComment(owner: string, repo: string, issueNumber: 
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async ({ commentId }: { commentId: number }) => {
-      const client = getGitHubClient();
-      await client.request("DELETE /repos/{owner}/{repo}/issues/comments/{comment_id}", {
+      await getGitHubClient().request("DELETE /repos/{owner}/{repo}/issues/comments/{comment_id}", {
         owner,
         repo,
         comment_id: commentId,
       });
       return commentId;
     },
-    onMutate: async ({ commentId }) => {
-      const key = issueKeys.comments(owner, repo, issueNumber);
-      const prev = queryClient.getQueryData<RepoIssueComment[]>(key);
-      queryClient.setQueryData<RepoIssueComment[]>(key, (old) =>
-        (old ?? []).filter((c) => c.id !== commentId),
+    onSuccess: (commentId) => {
+      queryClient.setQueryData<RepoIssueComment[]>(
+        issueKeys.comments(owner, repo, issueNumber),
+        (old) => old?.filter((c) => c.id !== commentId),
       );
-      await queryClient.cancelQueries({ queryKey: key });
-      return { prev, key };
-    },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.prev) queryClient.setQueryData(ctx.key, ctx.prev);
+      patchIssue(queryClient, owner, repo, issueNumber, (issue) => ({
+        ...issue,
+        comments: Math.max(0, issue.comments - 1),
+      }));
     },
   });
 }
+
+/** Hide a comment with a reason, or show it again. */
+export function useMinimizeComment(owner: string, repo: string, issueNumber: number) {
+  const queryClient = useQueryClient();
+  const key = issueKeys.comments(owner, repo, issueNumber);
+  const write = (commentId: number, minimized: RepoIssueComment["minimized"]) =>
+    queryClient.setQueryData<RepoIssueComment[]>(key, (old) =>
+      old?.map((c) => (c.id === commentId ? { ...c, minimized } : c)),
+    );
+  return useMutation({
+    mutationFn: ({ comment, reason }: { comment: RepoIssueComment; reason: HideReason | null }) => {
+      if (!comment.node_id) throw new Error("Reload the issue, then try again.");
+      return reason
+        ? issueGraph(
+            owner,
+            repo,
+            `mutation($id: ID!, $classifier: ReportedContentClassifiers!) {
+              minimizeComment(input: { subjectId: $id, classifier: $classifier }) { clientMutationId }
+            }`,
+            { id: comment.node_id, classifier: reason },
+          )
+        : issueGraph(
+            owner,
+            repo,
+            `mutation($id: ID!) { unminimizeComment(input: { subjectId: $id }) { clientMutationId } }`,
+            { id: comment.node_id },
+          );
+    },
+    onMutate: ({ comment, reason }) => {
+      void queryClient.cancelQueries({ queryKey: key });
+      write(comment.id, reason ? { reason: reason.toLowerCase() } : null);
+    },
+    onError: (error, { comment, reason }) => {
+      write(comment.id, comment.minimized);
+      toast.error(`Couldn't ${reason ? "hide" : "show"} the comment.`, {
+        description: describeError(error),
+      });
+    },
+  });
+}
+
+export type HideReason =
+  | "SPAM"
+  | "ABUSE"
+  | "OFF_TOPIC"
+  | "OUTDATED"
+  | "DUPLICATE"
+  | "RESOLVED"
+  | "LOW_QUALITY";

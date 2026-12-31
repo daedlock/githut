@@ -1,34 +1,19 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { RepoIssuesPage } from "@/app/features/issues/RepoIssuesPage";
+import { createFileRoute } from "@tanstack/react-router";
+import { issueCommentsQueryOptions, issueDetailQueryOptions } from "@/app/features/issues/hooks";
+import { IssuePage } from "@/app/features/issues/IssuePage";
 
 export const Route = createFileRoute("/$owner/$repo/issues/$number")({
   parseParams: (raw) => ({ number: Number(raw.number) }),
+  loader: ({ context, params: { owner, repo, number } }) => {
+    if (!Number.isSafeInteger(number) || number <= 0) return;
+    void context.queryClient.prefetchQuery(issueDetailQueryOptions(owner, repo, number));
+    void context.queryClient.prefetchQuery(issueCommentsQueryOptions(owner, repo, number));
+  },
   component: IssueDetailRoute,
 });
 
 function IssueDetailRoute() {
   const { owner, repo, number } = Route.useParams();
-  const navigate = useNavigate({ from: Route.fullPath });
-
-  return (
-    <RepoIssuesPage
-      owner={owner}
-      repo={repo}
-      selectedIssueNumber={number}
-      onBackToList={() => navigate({ to: "/$owner/$repo/issues", params: { owner, repo } })}
-      onIssueCreated={(issueNumber) =>
-        navigate({
-          to: "/$owner/$repo/issues/$number",
-          params: { owner, repo, number: issueNumber },
-        })
-      }
-      onIssueIsPullRequest={(issueNumber) =>
-        navigate({
-          to: "/$owner/$repo/pull/$number",
-          params: { owner, repo, number: issueNumber },
-          replace: true,
-        })
-      }
-    />
-  );
+  // A key, so an open editor never carries over to the next issue.
+  return <IssuePage key={`${owner}/${repo}/${number}`} owner={owner} repo={repo} number={number} />;
 }

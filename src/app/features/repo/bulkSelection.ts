@@ -1,3 +1,5 @@
+import { describeError } from "@/app/lib/github/errors";
+
 // ─── Bulk selection model ──────────────────────────────────────────────────
 //
 // Pure logic behind multi-select on the issue and pull request lists:
@@ -118,10 +120,7 @@ export async function runBulkJobs(
         try {
           await run(job);
         } catch (error) {
-          failures.push({
-            job,
-            message: error instanceof Error ? error.message : "Update failed",
-          });
+          failures.push({ job, message: describeError(error) });
         }
       }
     }),

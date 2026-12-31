@@ -1,18 +1,31 @@
-import { CheckCircle2, CircleDot } from "lucide-react";
+import { IssueStateIcon } from "@/app/features/issues/components/IssueStateIcon";
 import { cn } from "@/app/lib/cn";
 
-export function IssueStatePill({ state }: { state: "open" | "closed" }) {
+const CLOSED_AS: Record<string, string> = {
+  not_planned: "Not planned",
+  duplicate: "Duplicate",
+};
+
+/** An issue's state in words. A close that wasn't "completed" says so. */
+export function IssueStatePill({
+  state,
+  reason,
+}: {
+  state: "open" | "closed";
+  reason?: string | null;
+}) {
+  const open = state === "open";
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-ui font-semibold",
-        state === "open"
-          ? "bg-[var(--color-issue-open-bg)] text-[var(--color-issue-open-fg)]"
-          : "bg-[var(--color-issue-closed-bg)] text-[var(--color-issue-closed-fg)]",
+        "inline-flex h-5 shrink-0 items-center gap-1 rounded-full px-1.5 text-caption font-medium leading-none whitespace-nowrap select-none",
+        open
+          ? "bg-[color-mix(in_oklab,var(--color-success)_14%,var(--color-bg-subtle))] text-(--color-success)"
+          : "bg-(--color-bg-sunken) text-(--color-fg-muted)",
       )}
     >
-      {state === "open" ? <CircleDot className="size-3" /> : <CheckCircle2 className="size-3" />}
-      {state === "open" ? "Open" : "Closed"}
+      <IssueStateIcon state={state} reason={reason} className="size-3 text-current" />
+      {open ? "Open" : (CLOSED_AS[reason?.toLowerCase() ?? ""] ?? "Closed")}
     </span>
   );
 }

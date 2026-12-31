@@ -1,7 +1,8 @@
 import { type InfiniteData, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useState } from "react";
-import { issueKeys } from "@/app/features/issues/hooks";
+import { issueKeys } from "@/app/features/issues/keys";
 import type { RepoIssue } from "@/app/features/issues/schemas";
+import { patchIssue, refreshListsSoon } from "@/app/features/issues/writes";
 import { type PrListItem, pullsKeys } from "@/app/features/pulls/hooks";
 import type { RepoLabel } from "@/app/features/pulls/pickers";
 import {
@@ -31,7 +32,16 @@ export type BulkLookups = { labels: readonly RepoLabel[]; users: readonly BulkUs
 
 export type BulkNotice =
   | { id: number; tone: "success"; message: string; undo: BulkJob[] | null }
-  | { id: number; tone: "error"; message: string; detail: string; retry: BulkJob[] };
+  | {
+      id: number;
+      tone: "error";
+      message: string;
+      /** One reason shared by every row, or empty when `rows` says it. */
+      detail: string;
+      /** Each failed row with its own reason. */
+      rows: { number: number; message: string }[];
+      retry: BulkJob[];
+    };
 
 function isNotFound(error: unknown) {
   return error instanceof Error && "status" in error && error.status === 404;
@@ -142,17 +152,19 @@ function toggleUser<U extends UserLike>(
   ];
 }
 
-function patchIssue(issue: RepoIssue, action: BulkAction, lookups: BulkLookups): RepoIssue {
+function changeIssue(issue: RepoIssue, action: BulkAction, lookups: BulkLookups): RepoIssue {
+  const updated_at = new Date().toISOString();
   if (action.type === "label")
-    return { ...issue, labels: toggleLabel(issue.labels, action, lookups) };
+    return { ...issue, updated_at, labels: toggleLabel(issue.labels, action, lookups) };
   if (action.type === "assignee")
-    return { ...issue, assignees: toggleUser(issue.assignees, action, lookups) };
+    return { ...issue, updated_at, assignees: toggleUser(issue.assignees, action, lookups) };
   const open = action.value === "open";
   return {
     ...issue,
     state: open ? "open" : "closed",
     state_reason: open ? "reopened" : action.value === "not_planned" ? "not_planned" : "completed",
     closed_at: open ? null : (issue.closed_at ?? new Date().toISOString()),
+    updated_at,
   };
 }
 
@@ -168,23 +180,14 @@ function patchPull(pr: PrListItem, action: BulkAction, lookups: BulkLookups): Pr
   };
 }
 
-function patchLists(
+function patchPulls(
   qc: QueryClient,
-  { owner, repo, kind }: BulkTarget,
+  { owner, repo }: BulkTarget,
   changes: readonly { number: number; action: BulkAction }[],
   lookups: BulkLookups,
 ) {
   if (!changes.length) return;
   const byNumber = new Map(changes.map((change) => [change.number, change.action]));
-  if (kind === "issues") {
-    qc.setQueryData<RepoIssue[]>(issueKeys.all(owner, repo), (issues) =>
-      issues?.map((issue) => {
-        const action = byNumber.get(issue.number);
-        return action ? patchIssue(issue, action, lookups) : issue;
-      }),
-    );
-    return;
-  }
   qc.setQueriesData<InfiniteData<PrListItem[]>>(
     { queryKey: pullsKeys.lists(owner, repo) },
     (data) =>
@@ -212,6 +215,35 @@ function patchLists(
   }
 }
 
+/** Show a batch at once; the result puts back the rows whose write failed. */
+function applyJobs(
+  qc: QueryClient,
+  target: BulkTarget,
+  jobs: readonly BulkJob[],
+  lookups: BulkLookups,
+): (failed: readonly BulkJob[]) => void {
+  if (target.kind === "pulls") {
+    patchPulls(qc, target, jobs, lookups);
+    return (failed) =>
+      patchPulls(
+        qc,
+        target,
+        failed.map((job) => ({ number: job.number, action: job.undo })),
+        lookups,
+      );
+  }
+  const { owner, repo } = target;
+  const reverts = new Map(
+    jobs.map((job) => [
+      job,
+      patchIssue(qc, owner, repo, job.number, (issue) => changeIssue(issue, job.action, lookups)),
+    ]),
+  );
+  return (failed) => {
+    for (const job of failed) reverts.get(job)?.();
+  };
+}
+
 function describeJobs(kind: BulkKind, jobs: readonly BulkJob[]) {
   const [first] = jobs;
   const numbers = jobs.map((job) => job.number);
@@ -219,9 +251,6 @@ function describeJobs(kind: BulkKind, jobs: readonly BulkJob[]) {
   if (first && uniform) return describeAction(kind, first.action, numbers);
   return `Restored ${numbers.length === 1 ? `#${numbers[0]}` : `${numbers.length} ${kind === "issues" ? "issues" : "pull requests"}`}`;
 }
-
-// Octokit appends a docs link to API errors; it is noise in a one-line notice.
-const cleanMessage = (message: string) => message.split(" - https://")[0] ?? message;
 
 let nextNoticeId = 1;
 
@@ -239,8 +268,9 @@ export function useBulkActions(target: BulkTarget, lookups: BulkLookups) {
     const numbers = [...touched.current];
     touched.current.clear();
     if (kind === "issues") {
-      // The REST list is consistent immediately, so reconcile with it now.
-      void qc.invalidateQueries({ queryKey: issueKeys.all(owner, repo) });
+      // The recents come from REST, which is consistent at once. Search isn't.
+      void qc.invalidateQueries({ queryKey: issueKeys.all(owner, repo), exact: true });
+      refreshListsSoon(qc, owner, repo);
     } else {
       // Search lags writes by a few seconds; refetching now would briefly undo
       // the optimistic rows. Mark stale and let the next visit reconcile.
@@ -260,7 +290,10 @@ export function useBulkActions(target: BulkTarget, lookups: BulkLookups) {
       try {
         assertCanMutate();
         if (current.kind === "issues")
-          await qc.cancelQueries({ queryKey: issueKeys.all(current.owner, current.repo) });
+          await qc.cancelQueries({
+            queryKey: issueKeys.all(current.owner, current.repo),
+            exact: true,
+          });
         else await qc.cancelQueries({ queryKey: pullsKeys.lists(current.owner, current.repo) });
         assertCanMutate();
       } catch (error) {
@@ -269,11 +302,12 @@ export function useBulkActions(target: BulkTarget, lookups: BulkLookups) {
           tone: "error",
           message: "Changes unavailable",
           detail: error instanceof Error ? error.message : "Try again when connected.",
+          rows: [],
           retry: jobs,
         });
         return;
       }
-      patchLists(qc, current, jobs, currentLookups);
+      const putBack = applyJobs(qc, current, jobs, currentLookups);
       // The last result no longer describes the list; a new one follows shortly.
       setNotice((previous) => (previous?.tone === "success" ? null : previous));
       for (const job of jobs) touched.current.add(job.number);
@@ -282,16 +316,12 @@ export function useBulkActions(target: BulkTarget, lookups: BulkLookups) {
 
       const failures = await runBulkJobs(jobs, (job) => sendJob(current, job));
       const failed = new Set(failures.map((failure) => failure.job));
-      // Put failed rows back exactly as they were before this batch.
-      patchLists(
-        qc,
-        current,
-        failures.map(({ job }) => ({ number: job.number, action: job.undo })),
-        currentLookups,
-      );
+      putBack(failures.map(({ job }) => job));
       const done = jobs.filter((job) => !failed.has(job));
       const id = nextNoticeId++;
       if (failures.length) {
+        const rows = failures.map(({ job, message }) => ({ number: job.number, message }));
+        const shared = new Set(rows.map((row) => row.message)).size === 1;
         setNotice({
           id,
           tone: "error",
@@ -300,7 +330,8 @@ export function useBulkActions(target: BulkTarget, lookups: BulkLookups) {
             failures.map(({ job }) => job.number),
             jobs.length,
           ),
-          detail: cleanMessage(failures[0]?.message ?? ""),
+          detail: shared ? (rows[0]?.message ?? "") : "",
+          rows: rows.length > 1 ? rows : [],
           retry: failures.map(({ job }) => job),
         });
       } else {

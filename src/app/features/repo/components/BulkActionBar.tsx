@@ -74,6 +74,8 @@ export type BarNotice = {
   tone: "success" | "error";
   message: string;
   detail?: string;
+  /** What went wrong row by row, folded away until asked for. */
+  rows?: { number: number; message: string }[];
   action?: { label: string; run: () => void; needsWrite?: boolean };
 };
 
@@ -147,6 +149,7 @@ export function BulkActionBar() {
     tone: notice.tone,
     message: notice.message,
     detail: notice.tone === "error" ? notice.detail : undefined,
+    rows: notice.tone === "error" ? notice.rows : undefined,
     action:
       notice.tone === "error"
         ? { label: "Retry", run: retry, needsWrite: true }
@@ -377,7 +380,7 @@ function AssigneesPicker(props: ControlledPicker) {
       hint="Assign or unassign"
       shortcut="A"
       placeholder="Assign to…"
-      emptyText="No collaborators"
+      emptyText="No one can be assigned here"
       loading={usersLoading}
       items={items}
       selectedIds={idsWith(values, cover, "all")}
@@ -508,7 +511,8 @@ function Hint({
 
 function Notice({ notice, onDismiss }: { notice: BarNotice; onDismiss: () => void }) {
   const { canMutate, reason } = useCanMutate();
-  const { tone, action } = notice;
+  const { tone, action, rows = [] } = notice;
+  const [expanded, setExpanded] = useState(false);
   useEffect(() => {
     if (tone !== "success") return;
     const timer = setTimeout(onDismiss, 6000);
@@ -517,38 +521,57 @@ function Notice({ notice, onDismiss }: { notice: BarNotice; onDismiss: () => voi
   const error = tone === "error";
   const blocked = !!action?.needsWrite && !canMutate;
   return (
-    <div
-      role={error ? "alert" : "status"}
-      className={cn(surface, "flex h-10 items-center gap-2.5 pr-1.5 pl-3")}
-    >
-      {error ? (
-        <CircleAlert aria-hidden className="size-4 shrink-0 text-destructive" />
-      ) : (
-        <CircleCheck aria-hidden className="size-4 shrink-0 text-(--color-success)" />
-      )}
-      <p className="min-w-0 truncate text-ui text-foreground">
-        <span>{notice.message}</span>
-        {error && notice.detail && (
-          <span className="text-muted-foreground"> · {notice.detail}</span>
+    <div role={error ? "alert" : "status"} className={cn(surface, "overflow-hidden")}>
+      <div className="flex h-10 items-center gap-2.5 pr-1.5 pl-3">
+        {error ? (
+          <CircleAlert aria-hidden className="size-4 shrink-0 text-destructive" />
+        ) : (
+          <CircleCheck aria-hidden className="size-4 shrink-0 text-(--color-success)" />
         )}
-      </p>
-      <div className="flex shrink-0 items-center gap-0.5">
-        {action && (
-          <Button
-            variant="ghost"
-            size="xs"
-            className="text-foreground"
-            onClick={action.run}
-            disabled={blocked}
-            title={blocked ? reason : undefined}
-          >
-            {action.label}
+        <p className="min-w-0 truncate text-ui text-foreground">
+          <span>{notice.message}</span>
+          {error && notice.detail && (
+            <span className="text-muted-foreground"> · {notice.detail}</span>
+          )}
+        </p>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {rows.length > 0 && (
+            <Button
+              variant="ghost"
+              size="xs"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((value) => !value)}
+            >
+              {expanded ? "Hide details" : "Details"}
+            </Button>
+          )}
+          {action && (
+            <Button
+              variant="ghost"
+              size="xs"
+              className="text-foreground"
+              onClick={action.run}
+              disabled={blocked}
+              title={blocked ? reason : undefined}
+            >
+              {action.label}
+            </Button>
+          )}
+          <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={onDismiss}>
+            <X />
           </Button>
-        )}
-        <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={onDismiss}>
-          <X />
-        </Button>
+        </div>
       </div>
+      {expanded && rows.length > 0 && (
+        <ul className="flex max-h-48 max-w-sm flex-col gap-1 overflow-y-auto border-t border-border px-3 py-2">
+          {rows.map((row) => (
+            <li key={row.number} className="flex gap-2 text-ui">
+              <span className="font-mono text-muted-foreground">#{row.number}</span>
+              <span className="min-w-0 text-foreground">{row.message}</span>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

@@ -54,8 +54,18 @@ export function ReactionsBar({
         setOpen(false);
       }
     }
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      // The picker takes this Escape; the page keeps the next one.
+      e.stopPropagation();
+      setOpen(false);
+    }
     document.addEventListener("mousedown", onClick);
-    return () => document.removeEventListener("mousedown", onClick);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onClick);
+      document.removeEventListener("keydown", onKey, true);
+    };
   }, [open]);
 
   return (
@@ -93,10 +103,10 @@ export function ReactionsBar({
                   : "border-border bg-muted text-muted-foreground hover:border-input hover:bg-[var(--color-bg-sunken)]",
               )}
             >
-              <span className="text-[11px] leading-none">{REACTION_EMOJIS[k]}</span>
+              <span className="text-micro leading-none">{REACTION_EMOJIS[k]}</span>
               <span
                 className={cn(
-                  "inline-flex font-mono text-[10px] tabular-nums leading-none",
+                  "inline-flex font-mono text-micro tabular-nums leading-none",
                   mine && "font-semibold",
                 )}
               >
@@ -154,18 +164,20 @@ export function ReactionsBar({
                 exit="gone"
                 type="button"
                 title={mine ? `Remove ${k}` : k}
+                aria-label={mine ? `Remove ${k} reaction` : `React with ${k}`}
+                aria-pressed={mine}
                 onClick={() => {
                   onToggle?.(k, mineId);
                   setOpen(false);
                 }}
                 className={cn(
                   "flex size-6 items-center justify-center rounded-full leading-none",
-                  "outline-none",
+                  "outline-none focus-visible:ring-1 focus-visible:ring-ring",
                   mine && "bg-[var(--color-bg-sunken)]",
                 )}
               >
                 <motion.span
-                  className="text-[13px] leading-none"
+                  className="text-ui leading-none"
                   whileHover={{ scale: 1.5, y: -6 }}
                   transition={HOVER}
                 >

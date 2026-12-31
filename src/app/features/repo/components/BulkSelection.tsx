@@ -10,8 +10,9 @@ import {
   useState,
 } from "react";
 import { Checkbox } from "@/app/components/ui/checkbox";
+import { useAssignableUsers } from "@/app/features/issues/repoData";
 import type { RepoLabel } from "@/app/features/pulls/pickers";
-import { useRepoCollaborators, useRepoLabels } from "@/app/features/pulls/pickers";
+import { useRepoLabels } from "@/app/features/pulls/pickers";
 import { type BulkNotice, type BulkUser, useBulkActions } from "@/app/features/repo/bulkActions";
 import {
   type BulkAction,
@@ -238,7 +239,7 @@ function BulkActionsContext({
   const selection = useSelection();
   const { selected } = selection;
   const labelsQuery = useRepoLabels(owner, repo);
-  const usersQuery = useRepoCollaborators(owner, repo);
+  const usersQuery = useAssignableUsers(owner, repo, selected.size > 0);
   const labels = labelsQuery.data ?? [];
   const users = usersQuery.data ?? [];
   const actions = useBulkActions({ owner, repo, kind }, { labels, users });
@@ -267,7 +268,7 @@ function BulkActionsContext({
     labels,
     labelsLoading: labelsQuery.isPending,
     users,
-    usersLoading: usersQuery.isPending,
+    usersLoading: usersQuery.isLoading,
   };
 
   return <BulkContext value={value}>{children}</BulkContext>;

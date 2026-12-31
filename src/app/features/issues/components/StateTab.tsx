@@ -47,7 +47,7 @@ export function StateTab(props: StateTabProps) {
       )}
     >
       <Icon className={cn("size-4", isActive ? activeIconTone : "text-[var(--color-fg-faint)]")} />
-      {count !== undefined && <span className="tabular-nums">{count}</span>}
+      {count !== undefined && <span className="tabular-nums">{count.toLocaleString()}</span>}
       <span className="capitalize">{label}</span>
     </button>
   );
