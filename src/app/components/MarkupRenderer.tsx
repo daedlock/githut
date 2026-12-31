@@ -1,5 +1,6 @@
 import { GithubMarkdown, type MarkdownAssetContext } from "@/app/components/GithubMarkdown";
 import { OrgRendered } from "@/app/components/OrgRendered";
+import { RepoLinks } from "@/app/components/RepoLinks";
 import { detectLang } from "@/app/lib/detectLang";
 import type { RepoContext } from "@/app/lib/remarkMentions";
 
@@ -18,13 +19,12 @@ export function MarkupRenderer({
   assetContext?: MarkdownAssetContext;
   repoContext?: RepoContext;
 }) {
-  if (isOrgMarkupPath(path)) {
-    return <OrgRendered assetContext={assetContext}>{children}</OrgRendered>;
-  }
-
-  return (
+  const content = isOrgMarkupPath(path) ? (
+    <OrgRendered assetContext={assetContext}>{children}</OrgRendered>
+  ) : (
     <GithubMarkdown assetContext={assetContext} repoContext={repoContext}>
       {children}
     </GithubMarkdown>
   );
+  return assetContext ? <RepoLinks context={assetContext}>{content}</RepoLinks> : content;
 }

@@ -1,4 +1,4 @@
-import { AlertCircle } from "lucide-react";
+import { ErrorState } from "@/app/components/PageState";
 import { CommitRow } from "@/app/components/repo/CommitRow";
 import { Button } from "@/app/components/ui/button";
 import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
@@ -31,6 +31,7 @@ export function FileHistoryPanel({
           {commits.length > 0 && (
             <span className="font-mono text-caption tabular-nums text-muted-foreground">
               {commits.length}
+              {historyQuery.hasNextPage && "+"}
             </span>
           )}
         </div>
@@ -39,11 +40,13 @@ export function FileHistoryPanel({
       <div className="flex flex-col gap-1 p-1.5">
         {historyQuery.isPending ? (
           <HistorySkeleton />
-        ) : historyQuery.isError ? (
-          <div className="px-5 py-10 text-center">
-            <AlertCircle className="mx-auto mb-2 size-5 text-destructive" />
-            <p className="text-body text-muted-foreground">Could not load file history.</p>
-          </div>
+        ) : historyQuery.isError && !commits.length ? (
+          <ErrorState
+            title="Couldn't load the history of this file"
+            error={historyQuery.error}
+            onRetry={() => void historyQuery.refetch()}
+            className="py-12"
+          />
         ) : commits.length === 0 ? (
           <div className="px-5 py-10 text-center">
             <p className="text-body text-muted-foreground">No commits found for this file.</p>

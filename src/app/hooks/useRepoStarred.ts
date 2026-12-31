@@ -1,5 +1,7 @@
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { getGitHubClient } from "@/app/lib/github/client";
+import { describeError } from "@/app/lib/github/errors";
 import { useAuthStore } from "@/app/stores/auth";
 
 // GitHub returns 204 if the viewer has starred a repo and 404 otherwise.
@@ -64,9 +66,12 @@ export function useToggleStar(owner: string, repo: string) {
       });
       return { prevStarred, prevRepo };
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (err, next, ctx) => {
       if (ctx?.prevStarred !== undefined) queryClient.setQueryData(starredKey, ctx.prevStarred);
       if (ctx?.prevRepo !== undefined) queryClient.setQueryData(repoKey, ctx.prevRepo);
+      toast.error(next ? `Couldn't star ${owner}/${repo}` : `Couldn't unstar ${owner}/${repo}`, {
+        description: describeError(err),
+      });
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: starredKey });

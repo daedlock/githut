@@ -1,6 +1,7 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { z } from "zod";
 import { getGitHubClient } from "@/app/lib/github/client";
+import { lastPage } from "@/app/lib/github/paginate";
 import { useAuthStore } from "@/app/stores/auth";
 
 // GitHub returns a User-like object for "User" contributors and a leaner
@@ -28,7 +29,8 @@ export const repoContributorsQueryOptions = (owner: string, repo: string) =>
         repo,
         per_page: 30,
       });
-      return z.array(ContributorSchema).parse(res.data);
+      // 204 for an empty repository.
+      return res.data ? z.array(ContributorSchema).parse(res.data) : [];
     },
   });
 
@@ -37,5 +39,23 @@ export function useRepoContributors(owner: string, repo: string) {
   return useQuery({
     ...repoContributorsQueryOptions(owner, repo),
     enabled: !!token && !!owner && !!repo,
+  });
+}
+
+/** How many people have contributed (the list itself stops at the top 30). */
+export function useContributorCount(owner: string, repo: string) {
+  const token = useAuthStore((s) => s.token);
+  return useQuery({
+    queryKey: ["repo-contributor-count", owner, repo],
+    enabled: !!token && !!owner && !!repo,
+    staleTime: 10 * 60_000,
+    queryFn: async (): Promise<number> => {
+      const res = await getGitHubClient().request("GET /repos/{owner}/{repo}/contributors", {
+        owner,
+        repo,
+        per_page: 1,
+      });
+      return lastPage(res.headers.link) ?? (Array.isArray(res.data) ? res.data.length : 0);
+    },
   });
 }
