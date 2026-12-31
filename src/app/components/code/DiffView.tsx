@@ -859,9 +859,9 @@ const UnifiedRow = memo(function UnifiedRow({
         label={newNum != null ? `Comment on line ${newNum}` : `Comment on old line ${oldNum}`}
         sticky={!wrap}
       >
-        <span className={cn(NUMBER, "hidden @2xl/diff:block")}>{oldNum}</span>
+        <span className={cn(NUMBER, "hidden @min-[600px]/diff:block")}>{oldNum}</span>
         <span className={NUMBER}>
-          {newNum ?? <span className="@2xl/diff:hidden">{oldNum}</span>}
+          {newNum ?? <span className="@min-[600px]/diff:hidden">{oldNum}</span>}
         </span>
       </Gutter>
       <span

@@ -4,7 +4,6 @@ import {
   buildSearchQuery,
   filtersToActive,
   isQuickView,
-  matchesPullText,
   normalizeQuery,
   type PullsFilters,
   queryNumber,
@@ -91,10 +90,4 @@ describe("filter pills", () => {
     expect(isQuickView({ author: ["me"], state: "merged" }, "mine", "me")).toBe(true);
     expect(isQuickView({ author: ["me"], label: ["bug"] }, "mine", "me")).toBe(false);
   });
-});
-
-test("matchesPullText", () => {
-  const pr = { title: "Fix crash", user: { login: "ann" }, labels: [{ name: "bug" }] };
-  expect(matchesPullText(pr, "CRASH")).toBe(true);
-  expect(matchesPullText(pr, "docs")).toBe(false);
 });

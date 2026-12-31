@@ -210,7 +210,7 @@ export function ChangedFileTree({
       {/* Tree body */}
       <div className="p-1.5">
         {visibleFileCount === 0 ? (
-          <div className="px-2 py-6 text-center text-sm text-muted-foreground">
+          <div className="px-2 py-6 text-center text-ui text-muted-foreground">
             {trimmedQuery ? "No matches" : "No files"}
           </div>
         ) : (
@@ -308,7 +308,7 @@ function DirRow({
         <ChevronRight className="size-3 flex-shrink-0 text-muted-foreground" />
       )}
       <DirIcon className="size-3.5 flex-shrink-0 text-muted-foreground" />
-      <span className="min-w-0 flex-1 truncate text-sm text-foreground">{node.name}</span>
+      <span className="min-w-0 flex-1 truncate text-ui text-foreground">{node.name}</span>
       {hasChanges && (
         <FileStats
           additions={node.additions}
@@ -353,7 +353,7 @@ function FileRow({
       title={file.filename}
     >
       <FileIcon filename={file.filename} />
-      <span className="min-w-0 flex-1 truncate text-sm">{basename(file.filename)}</span>
+      <span className="min-w-0 flex-1 truncate text-ui">{basename(file.filename)}</span>
       <FileStats additions={file.additions} deletions={file.deletions} />
     </button>
   );

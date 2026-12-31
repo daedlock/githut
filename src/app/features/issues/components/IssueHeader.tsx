@@ -58,7 +58,7 @@ export function IssueHeader({
   };
 
   return (
-    <Container className="pt-5 pb-4 @xl/pane:pt-6">
+    <Container className="pt-5 pb-4 @3xl/pane:pt-6">
       <BackToIssues owner={owner} repo={repo} />
       {draft !== null ? (
         <form onSubmit={save} className="flex flex-wrap items-center gap-2">

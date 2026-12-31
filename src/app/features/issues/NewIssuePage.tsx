@@ -133,7 +133,7 @@ function Page({
   const parentIssue = useRepoIssue(owner, repo, parent);
   return (
     <>
-      <Container className="pt-5 pb-4 @xl/pane:pt-6">
+      <Container className="pt-5 pb-4 @3xl/pane:pt-6">
         <BackToIssues owner={owner} repo={repo} />
         <h1 className="text-heading font-[475] tracking-tight text-foreground">
           {parent ? "New sub-issue" : title}

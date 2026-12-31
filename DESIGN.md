@@ -326,7 +326,7 @@ The workspace is a darker **frame** holding a sidebar and rounded **islands**. E
 island's tabs, for its selected tab:
 
 ```
-[mark] owner / repo ⌄  ›  Section ⌄  ›  #n Title ⌄          ⎇ branch ⌄  ↗
+[mark] owner / repo ⌄  ›  [Code] ◦ ◦ ◦ ◦  ›  #n Title ⌄      ⎇ branch ⌄  ↗
 ```
 
 - `mt-1 h-8 flex items-center gap-2 pl-2 pr-1.5 text-ui text-muted-foreground`. The `mt-1` keeps it clear of the tabs above.
@@ -335,9 +335,12 @@ island's tabs, for its selected tab:
   crumb is `font-medium text-foreground` and goes nowhere.
 - Crumbs are links that navigate the island's tab: ⇧-click opens a new tab,
   ⌥-click opens to the side, ⌘/Ctrl-click goes to the browser.
+- The repo's sections sit inline, one click apart. The current one is filled
+  (`bg-accent`) and named; the others are icons with tooltips, and gain their
+  names from 920px when no item follows them.
 - Each chevron opens a `SiblingPicker` (shadcn Popover + Command) listing
   the crumb's siblings: repos grouped by owner (picking one keeps the
-  section), the five sections, or the repo's other PRs/issues with state
+  section), or the repo's other PRs/issues with state
   icons and mono numbers. It opens on the current item; ↵ opens here, ⇧↵ in
   a new tab, ⌥↵ to the side, Esc closes, and the chevron toggles it.
 - Remote lists share their queries with the sidebar and list pages and load
@@ -346,7 +349,8 @@ island's tabs, for its selected tab:
   loading fails with nothing cached.
 - Branch-aware pages (Code, Commits, Actions) add a mono branch chip with
   the same picker; choosing a branch switches the page (`?branch=`).
-  Actions also offers All branches. Then Open in GitHub (`ExternalLink`,
+  GitHub does the searching, so a repository's 900th branch is as easy to
+  reach as its first. Actions also offers All branches. Then Open in GitHub (`ExternalLink`,
   only where GitHub has the page) ends the row.
 - An unknown PR or issue title shows a `Skeleton` (`h-3 w-36`).
 - Unfocused islands dim the row (`opacity-65`). Islands at 480px and
@@ -594,6 +598,9 @@ deviation, filed separately: comment cards (`variant="muted"`) still carry
   geometry exactly: same padding, gutters and icon positions.
 - Empty states: a centered `size-5` icon in `--color-fg-faint` above one
   `text-body text-muted-foreground` line.
+- Errors use `PageError` / `RegionError` with `describeError`: what failed, why
+  in words, and Retry. A page that throws is contained in its tab.
+- A list never shows a shorter result as the whole one: say what was left out.
 
 ## Motion
 

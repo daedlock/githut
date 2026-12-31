@@ -13,7 +13,7 @@ import {
   Play,
   Tag,
 } from "lucide-react";
-import { type MouseEvent, memo, type ReactNode } from "react";
+import { type MouseEvent, memo, type ReactNode, useState } from "react";
 
 import { OpenInGithubLink } from "@/app/components/OpenInGithubLink";
 import { RepoMark } from "@/app/components/shell/RepoMark";
@@ -33,12 +33,13 @@ import {
 import { Button } from "@/app/components/ui/button";
 import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/app/components/ui/tooltip";
-import { issueKeys, repoIssuesQueryOptions } from "@/app/features/issues/hooks";
+import { issueDetailQueryOptions, repoIssuesQueryOptions } from "@/app/features/issues/hooks";
 import { PrStateIcon } from "@/app/features/pulls/components/PrStatePill";
-import { pullsKeys, pullsQueryOptions } from "@/app/features/pulls/hooks";
+import { prDetailQueryOptions, pullsQueryOptions } from "@/app/features/pulls/hooks";
 import { useYourRepositories } from "@/app/hooks/sidebarRepositories";
+import { useDebouncedValue } from "@/app/hooks/useDebouncedValue";
 import { useRepo } from "@/app/hooks/useRepo";
-import { repoBranchesQueryOptions } from "@/app/hooks/useRepoBranches";
+import { useRefSearch } from "@/app/hooks/useRepoRefs";
 import {
   type Breadcrumbs,
   branchOf,
@@ -378,13 +379,18 @@ function ItemCrumb({ tab, repo, item }: { tab: Tab; repo: string; item: CrumbIte
  */
 function TitlePlaceholder({ repo, item }: { repo: string; item: NumberedItem }) {
   const [owner, name] = repo.split("/") as [string, string];
-  const detail = useQuery({
-    queryKey:
-      item.kind === "pull"
-        ? pullsKeys.detail(owner, name, item.number)
-        : issueKeys.detail(owner, name, item.number),
+  // Options with their queryFn: a refetch may run through this observer.
+  const pull = useQuery({
+    ...prDetailQueryOptions(owner, name, item.number),
     enabled: false,
+    subscribed: item.kind === "pull",
   });
+  const issue = useQuery({
+    ...issueDetailQueryOptions(owner, name, item.number),
+    enabled: false,
+    subscribed: item.kind === "issue",
+  });
+  const detail = item.kind === "pull" ? pull : issue;
   if (detail.isError || detail.fetchStatus === "paused") return null;
   return (
     <SkeletonGroup label="Loading title" className="@max-[480px]:hidden">
@@ -440,7 +446,11 @@ function BranchItems(p: {
   actions: boolean;
   render: Render;
 }) {
-  return p.render(useBranchItems(p.tab, p.repo, p.defaultBranch, p.shown, p.actions));
+  // GitHub does the searching, so every branch is within reach.
+  const [search, setSearch] = useState("");
+  const query = useDebouncedValue(search.trim(), 200);
+  const data = useBranchItems(p.tab, p.repo, p.defaultBranch, p.shown, p.actions, query);
+  return p.render({ ...data, onSearch: setSearch });
 }
 
 /**
@@ -677,13 +687,14 @@ function useBranchItems(
   defaultBranch: string | undefined,
   shown: string | null | undefined,
   actions: boolean,
+  search: string,
 ): PickerData {
   const [owner, name] = repo.split("/") as [string, string];
-  const signedIn = useAuthStore((s) => !!s.token);
-  const query = useQuery({ ...repoBranchesQueryOptions(owner, name), enabled: signedIn });
-  const names = [...new Set([defaultBranch, ...(query.data ?? []).map((b) => b.name)])].filter(
-    (n): n is string => !!n,
-  );
+  const query = useRefSearch(owner, name, "branch", search);
+  const found = query.data?.names ?? [];
+  // The default and current branches are listed even when they sort past the first page.
+  const lead = search ? [] : [defaultBranch, shown];
+  const names = [...new Set([...lead, ...found])].filter((n): n is string => !!n);
   const items: PickerItem[] = names.map((n) => ({
     href: withBranch(tab.href, n === defaultBranch && !actions ? null : n),
     text: n,
@@ -695,7 +706,7 @@ function useBranchItems(
       </>
     ),
   }));
-  if (actions) {
+  if (actions && !search) {
     items.unshift({
       href: withBranch(tab.href, null),
       text: "All branches",
@@ -705,7 +716,8 @@ function useBranchItems(
   }
   return {
     items: query.data ? items : [],
-    status: statusOf(query, query.data?.length ?? 0),
+    status: statusOf(query, found.length),
     onRetry: () => void query.refetch(),
+    more: Math.max(0, (query.data?.total ?? 0) - found.length),
   };
 }

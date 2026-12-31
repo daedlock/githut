@@ -129,7 +129,7 @@ export function ComparePage({ owner, repo, range }: Where & { range: string }) {
 
   return (
     <div className="flex flex-col gap-6 pb-10">
-      <Container className="flex flex-col gap-4 pt-5 @xl/pane:pt-6">
+      <Container className="flex flex-col gap-4 pt-5 @3xl/pane:pt-6">
         <Link
           to="/$owner/$repo/pulls"
           params={{ owner, repo }}

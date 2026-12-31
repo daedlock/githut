@@ -1,5 +1,5 @@
-import { Check, Copy } from "lucide-react";
 import { Link } from "@tanstack/react-router";
+import { Check, Copy } from "lucide-react";
 import { useState } from "react";
 import { cn } from "@/app/lib/cn";
 
@@ -25,13 +25,7 @@ export type ShaChipProps = {
   className?: string;
 };
 
-export function ShaChip({
-  sha,
-  short,
-  variant = "pill",
-  link,
-  className,
-}: ShaChipProps) {
+export function ShaChip({ sha, short, variant = "pill", link, className }: ShaChipProps) {
   const shortSha = short ?? sha.slice(0, 7);
   const [copied, setCopied] = useState(false);
 
@@ -63,11 +57,7 @@ export function ShaChip({
       >
         <span>{shortSha}</span>
         {copied ? (
-          <Check
-            className="size-2.5 text-(--color-success)"
-            strokeWidth={2.5}
-            aria-hidden
-          />
+          <Check className="size-2.5 text-(--color-success)" strokeWidth={2.5} aria-hidden />
         ) : (
           <Copy
             className="size-2.5 text-muted-foreground transition-colors group-hover:text-foreground"
@@ -109,7 +99,7 @@ export function ShaChip({
           params={{ owner: link.owner, repo: link.repo, sha }}
           className={cn(
             "rounded-full bg-muted px-2.5 py-1",
-            "font-mono text-xs leading-none tabular-nums text-muted-foreground",
+            "font-mono text-caption leading-none tabular-nums text-muted-foreground",
             "outline-none transition-colors",
             "hover:text-foreground",
             "focus-visible:ring-1 focus-visible:ring-ring",

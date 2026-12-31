@@ -8,7 +8,6 @@ import { Container } from "@/app/components/ui/Container";
 import { type ActiveFilter, FilterBar, FilterTrigger } from "@/app/components/ui/filter-bar";
 import { Input } from "@/app/components/ui/input";
 import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
-import { usePullActivityFilter } from "@/app/features/activity/pages";
 import { PrRow } from "@/app/features/pulls/components/PrRow";
 import { PrStateTab } from "@/app/features/pulls/components/PrStateTab";
 import { RecentPushBanner } from "@/app/features/pulls/components/RecentPushBanner";
@@ -91,7 +90,6 @@ export function PrListPage({ owner, repo, search }: PrListPageProps) {
   const navigate = useNavigate();
   const { data: me } = useMe();
   // Typed text is a server search now, so it can't also filter activity rows.
-  usePullActivityFilter("");
   const grouping = useListGrouping(owner, repo, "pulls");
 
   const filters = useMemo(() => searchToFilters(search), [search]);

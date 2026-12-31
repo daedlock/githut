@@ -113,19 +113,6 @@ export function buildSearchQuery(
   return parts.join(" ");
 }
 
-export function matchesPullText(
-  pr: { title: string; user?: { login: string } | null; labels: { name: string }[] },
-  text: string,
-) {
-  const q = text.trim().toLowerCase();
-  return (
-    !q ||
-    pr.title.toLowerCase().includes(q) ||
-    !!pr.user?.login.toLowerCase().includes(q) ||
-    pr.labels.some((l) => l.name.toLowerCase().includes(q))
-  );
-}
-
 // ─── URL params and filter pills ───────────────────────────────────────────
 
 type ListField = "label" | "author" | "assignee" | "reviewer" | "requested" | "base";

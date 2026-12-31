@@ -33,7 +33,7 @@ function contentSecurityPolicy(): Plugin {
           "font-src 'self' data:",
           "connect-src 'self' https://api.github.com https://raw.githubusercontent.com https://*.umami.is https://*.umami.dev https://cloudflareinsights.com",
           "worker-src 'self' blob:",
-          "frame-src 'none'",
+          "frame-src blob:",
           "object-src 'none'",
           "base-uri 'none'",
           "form-action 'self'",

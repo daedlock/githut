@@ -575,7 +575,7 @@ export function BoardView(props: BoardViewProps) {
       >
         {bands.length === 1 && !bands[0] ? (
           <div
-            className="flex h-full items-start gap-3 px-4 pt-2 pb-6 @xl/pane:px-6"
+            className="flex h-full items-start gap-3 px-4 pt-2 pb-6 @3xl/pane:px-6"
             {...swipeProps}
           >
             {lanesRendered.map((g) => (
@@ -605,7 +605,7 @@ export function BoardView(props: BoardViewProps) {
             {!props.phone && hiddenButton}
           </div>
         ) : (
-          <div className="flex w-max min-w-full flex-col gap-4 px-4 pt-2 pb-6 @xl/pane:px-6">
+          <div className="flex w-max min-w-full flex-col gap-4 px-4 pt-2 pb-6 @3xl/pane:px-6">
             {/* Lane titles once, sticky above every band. */}
             <div className="sticky top-0 z-30 flex gap-3 bg-background">
               {lanePicker ? (
@@ -655,7 +655,7 @@ export function BoardView(props: BoardViewProps) {
                   aria-label={`${band.label}, ${band.items.length} items`}
                   className="flex flex-col gap-2"
                 >
-                  <div className="sticky left-4 w-[calc(100cqw-2rem)] @xl/pane:left-6 @xl/pane:w-[calc(100cqw-3rem)]">
+                  <div className="sticky left-4 w-[calc(100cqw-2rem)] @3xl/pane:left-6 @3xl/pane:w-[calc(100cqw-3rem)]">
                     <GroupHeader
                       id={`band-${band.key}`}
                       contentId={`band-${band.key}-lanes`}

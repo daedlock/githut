@@ -197,3 +197,9 @@
 .readme-prose li.task-list-item {
   list-style: none;
 }
+
+/* GitHub's older way to give an image per color scheme. */
+.dark .readme-prose img[src*="gh-light-mode-only"],
+:root:not(.dark) .readme-prose img[src*="gh-dark-mode-only"] {
+  display: none;
+}

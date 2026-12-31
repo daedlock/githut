@@ -40,7 +40,7 @@ function ListSkeleton() {
 
 function BoardSkeleton() {
   return (
-    <SkeletonGroup className="flex gap-3 px-4 pt-2 @xl/pane:px-6" label="Loading board">
+    <SkeletonGroup className="flex gap-3 px-4 pt-2 @3xl/pane:px-6" label="Loading board">
       {[3, 2, 4, 1].map((n, lane) => (
         <div
           key={`lane-${n}`}

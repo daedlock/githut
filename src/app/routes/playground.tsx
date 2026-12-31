@@ -241,7 +241,7 @@ function Swatch({ label, value }: { label: string; value: string }) {
       />
       <div className="flex flex-col leading-tight">
         <span className="font-mono text-ui">{label}</span>
-        <span className="font-mono text-[10px] text-[var(--color-fg-faint)]">{value}</span>
+        <span className="font-mono text-micro text-[var(--color-fg-faint)]">{value}</span>
       </div>
     </div>
   );

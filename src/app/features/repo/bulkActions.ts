@@ -210,7 +210,11 @@ function patchPulls(
     qc.setQueryData<{ open: number; closed: number }>(
       pullsKeys.counts(owner, repo),
       (counts) =>
-        counts && { open: counts.open + reopened, closed: Math.max(0, counts.closed - reopened) },
+        counts && {
+          ...counts,
+          open: Math.max(0, counts.open + reopened),
+          closed: Math.max(0, counts.closed - reopened),
+        },
     );
   }
 }

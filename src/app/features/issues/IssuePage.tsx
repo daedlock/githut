@@ -71,7 +71,7 @@ export function IssuePage({ owner, repo, number }: Props) {
 
   if (!isNumber || (issue.isError && !issue.data))
     return (
-      <Container className="py-5 @xl/pane:py-6">
+      <Container className="py-5 @3xl/pane:py-6">
         <BackToIssues owner={owner} repo={repo} />
         {!isNumber || [404, 410].includes(errorStatus(issue.error) ?? 0) ? (
           <EmptyState
@@ -381,7 +381,7 @@ const Feed = memo(function Feed({
 function IssuePageSkeleton() {
   return (
     <>
-      <Container className="pt-5 pb-4 @xl/pane:pt-6">
+      <Container className="pt-5 pb-4 @3xl/pane:pt-6">
         <SkeletonGroup label="Loading issue" className="flex flex-col gap-3">
           <Skeleton className="h-4 w-28" />
           <Skeleton className="h-7 w-3/4" />

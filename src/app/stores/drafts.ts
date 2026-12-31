@@ -95,7 +95,7 @@ followAccount(DRAFTS_NAME, {
   },
 });
 
-/** Page key for a PR or issue. Matches the review store's PR key. */
+/** Page key for a PR or issue; a new issue is number 0. Matches the review store's PR key. */
 export function draftPage(owner: string, repo: string, number: number): string {
   return `${owner.toLowerCase()}/${repo.toLowerCase()}/${number}`;
 }
@@ -104,12 +104,12 @@ export function draftKey(page: string, slot: string): string {
   return `${page}#${slot}`;
 }
 
-const PAGE_HREF = /^\/([^/]+)\/([^/]+)\/(?:pull|pr|review|issues)\/(\d+)(?:\/|$)/;
+const PAGE_HREF = /^\/([^/]+)\/([^/]+)\/(?:(?:pull|pr|review|issues)\/(\d+)|issues\/new)(?:\/|$)/;
 
 /** The draft page an href shows, or null for pages that hold no drafts. */
 export function draftPageFromHref(href: string): string | null {
   const m = normalizeHref(href).split(/[?#]/)[0]!.match(PAGE_HREF);
-  return m ? draftPage(m[1]!, m[2]!, Number(m[3])) : null;
+  return m ? draftPage(m[1]!, m[2]!, Number(m[3] ?? 0)) : null;
 }
 
 export function hasDraft(key: string): boolean {

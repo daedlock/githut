@@ -246,11 +246,6 @@ export async function refreshBackgroundTabs(now = Date.now()): Promise<void> {
     useIssueActivityFilters.setState({
       tabs: Object.fromEntries(Object.entries(filters).filter(([id]) => tabIds.has(id))),
     });
-  const pullText = useIssueActivityFilters.getState().pullText;
-  if (Object.keys(pullText).some((id) => !tabIds.has(id)))
-    useIssueActivityFilters.setState({
-      pullText: Object.fromEntries(Object.entries(pullText).filter(([id]) => tabIds.has(id))),
-    });
   recordView(active, now);
   reconcileNotifications(active, now);
   publishInbox(active, now);

@@ -264,6 +264,8 @@ const TabPane = memo(
       return () => {
         unsubscribe();
         stop();
+        // StrictMode runs this effect twice; the second run has to land too.
+        landed.current = null;
       };
     }, [router]);
 

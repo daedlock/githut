@@ -10,7 +10,7 @@ import { useMemo } from "react";
 import { useMe } from "@/app/hooks/useMe";
 import { useLiveInterval } from "@/app/lib/freshness";
 import { getGitHubClient } from "@/app/lib/github/client";
-import { errorStatus } from "@/app/lib/github/errors";
+import { searchRepoIssues } from "@/app/lib/github/issueSearch";
 import { useAuthStore } from "@/app/stores/auth";
 import { issueDetailQueryOptions } from "./hooks";
 import { issueKeys } from "./keys";
@@ -24,45 +24,17 @@ export const SEARCH_LIMIT = 1000;
 
 type SearchData = { total_count: number; items: unknown };
 
-/** Names a renamed repository answers to in search, learned the first time search rejects it. */
-const canonicalNames = new Map<string, string>();
-
-/**
- * One issue search. REST paths follow a repository's redirect after a rename,
- * but search rejects the old name, so ask what it is called now and retry.
- */
-async function searchIssues(
+const searchIssues = async (
   owner: string,
   repo: string,
   list: IssueListFilters,
   state: "open" | "closed",
   page: { per_page: number; page: number },
-): Promise<SearchData> {
-  const client = getGitHubClient();
-  const asked = `${owner}/${repo}`;
-  const run = async (name: string) =>
-    (
-      await client.request("GET /search/issues", {
-        q: buildIssueQuery(name, list, state),
-        ...SORT_PARAMS[list.sort],
-        ...page,
-        advanced_search: "true",
-      })
-    ).data as SearchData;
-  const known = canonicalNames.get(asked);
-  if (known) return run(known);
-  try {
-    return await run(asked);
-  } catch (error) {
-    if (errorStatus(error) !== 422) throw error;
-    const { data } = await client.request("GET /repos/{owner}/{repo}", { owner, repo });
-    const name = (data as { full_name: string }).full_name;
-    if (name.toLowerCase() === asked.toLowerCase()) throw error;
-    const found = await run(name);
-    canonicalNames.set(asked, name);
-    return found;
-  }
-}
+) =>
+  (await searchRepoIssues(owner, repo, (name) => buildIssueQuery(name, list, state), {
+    ...SORT_PARAMS[list.sort],
+    ...page,
+  })) as SearchData;
 
 /** Identifies what a count depends on: everything but the sort. */
 const scopeKey = (list: IssueListFilters) => JSON.stringify([list.typed.terms, list.active]);

@@ -277,6 +277,13 @@ export function CommandPalette() {
 
   // Close on route change
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  // Files are searched on the branch the page shows.
+  const branch = useRouterState({
+    select: (s) => {
+      const value = (s.location.search as { branch?: unknown }).branch;
+      return value == null || value === "" ? "HEAD" : String(value);
+    },
+  });
   const prevPath = useRef(pathname);
   useEffect(() => {
     if (prevPath.current !== pathname) {
@@ -332,7 +339,7 @@ export function CommandPalette() {
     enabled: issueSearchEnabled,
     repoContext: repoContext,
   });
-  const repoTree = useRepoTree(repoContext?.owner ?? "", repoContext?.repo ?? "", "HEAD", {
+  const repoTree = useRepoTree(repoContext?.owner ?? "", repoContext?.repo ?? "", branch, {
     enabled: !!repoContext && codeSearchEnabled && fileQuery.length > 0,
   });
   const fileResults = useMemo(

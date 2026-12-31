@@ -50,6 +50,7 @@ import {
 import { useLiveInterval } from "@/app/lib/freshness";
 import { evictETagsForRepo, getGitHubClient } from "@/app/lib/github/client";
 import { describeError } from "@/app/lib/github/errors";
+import { searchRepoIssues } from "@/app/lib/github/issueSearch";
 import { fetchAllPages } from "@/app/lib/github/paginate";
 import type { StorageOwner } from "@/app/stores/accountStorage";
 import { useAuthStore } from "@/app/stores/auth";
@@ -203,17 +204,17 @@ export const pullsQueryOptions = (owner: string, repo: string, filters: PullsFil
         ? undefined
         : lastParam + 1,
     queryFn: async ({ pageParam }): Promise<PrListItem[]> => {
-      const client = getGitHubClient();
       const { sort, order } = sortParams(filters.sort);
-      const res = await client.request("GET /search/issues", {
-        q: buildSearchQuery(owner, repo, filters, { advanced: true }),
-        advanced_search: "true",
-        sort,
-        order,
-        per_page: PULLS_PER_PAGE,
-        page: pageParam as number,
-      });
-      return PrSearchResponseSchema.parse(res.data).items;
+      const data = await searchRepoIssues(
+        owner,
+        repo,
+        (name) => {
+          const [canonicalOwner = owner, canonicalRepo = repo] = name.split("/");
+          return buildSearchQuery(canonicalOwner, canonicalRepo, filters, { advanced: true });
+        },
+        { sort, order, per_page: PULLS_PER_PAGE, page: pageParam as number },
+      );
+      return PrSearchResponseSchema.parse(data).items;
     },
   });
 
@@ -1485,58 +1486,7 @@ export function useTogglePrState(owner: string, repo: string, number: number) {
   });
 }
 
-// ─── Submit a review (top-level approve / request-changes / comment) ──────
-//
-// Posts a fresh review with a body and an event. The inline comments
-// flow (P5) uses the same endpoint with a `comments` array payload.
-
 export type ReviewEvent = "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
-
-export function useSubmitPrReview(owner: string, repo: string, number: number) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async ({
-      event,
-      body,
-      comments,
-    }: {
-      event: ReviewEvent;
-      /** Who submitted: their pending comments and drafts are cleared on success. */
-      owner?: StorageOwner;
-      body?: string;
-      comments?: Array<{
-        path: string;
-        line: number;
-        side: "LEFT" | "RIGHT";
-        body: string;
-      }>;
-    }) => {
-      const client = getGitHubClient();
-      const res = await client.request("POST /repos/{owner}/{repo}/pulls/{pull_number}/reviews", {
-        owner,
-        repo,
-        pull_number: number,
-        event,
-        body: body?.trim() || undefined,
-        comments: comments?.length ? comments : undefined,
-      });
-      return ReviewSchema.parse(res.data);
-    },
-    onSuccess: async (_review, vars) => {
-      // Hook-level, so the pending review is cleared even if the tab closed
-      // (or the window switched accounts) while the request was in flight.
-      if (vars.owner) finishReview(vars.owner, owner, repo, number);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: pullsKeys.reviews(owner, repo, number) }),
-        queryClient.invalidateQueries({ queryKey: pullsKeys.mergeStatus(owner, repo, number) }),
-        queryClient.invalidateQueries({ queryKey: pullsKeys.timeline(owner, repo, number) }),
-        queryClient.invalidateQueries({ queryKey: pullsKeys.detail(owner, repo, number) }),
-        queryClient.invalidateQueries({ queryKey: pullsKeys.reviewComments(owner, repo, number) }),
-        invalidatePrLists(queryClient, owner, repo),
-      ]);
-    },
-  });
-}
 
 export function useSetPrDraft(owner: string, repo: string, number: number) {
   const queryClient = useQueryClient();

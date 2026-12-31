@@ -1909,7 +1909,7 @@ export function ProjectPage({
 }
 
 function FullWidth({ className, children }: { className?: string; children: React.ReactNode }) {
-  return <div className={cn("w-full px-4 @xl/pane:px-6", className)}>{children}</div>;
+  return <div className={cn("w-full px-4 @3xl/pane:px-6", className)}>{children}</div>;
 }
 
 /** The project's floating bar: bulk actions over the selection, and notices. */

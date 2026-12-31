@@ -6,6 +6,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { toast } from "sonner";
 import {
   EMPTY_MY_REACTIONS,
   type MyReactionsMap,
@@ -13,6 +14,7 @@ import {
   ReactionListSchema,
 } from "@/app/features/issues/schemas";
 import { getGitHubClient } from "@/app/lib/github/client";
+import { describeError } from "@/app/lib/github/errors";
 import { useAuthStore } from "@/app/stores/auth";
 
 // ─── Viewer reactions (#61) ─────────────────────────────────────────────────
@@ -510,7 +512,8 @@ export function useViewerReactionToggle<V extends ReactionToggleVars, T>(
       );
       return { prevCounts, prevMine };
     },
-    onError: (_err, vars, ctx) => {
+    onError: (error, vars, ctx) => {
+      toast.error("Couldn't update the reaction", { description: describeError(error) });
       if (!ctx) return;
       if (ctx.prevCounts !== undefined) queryClient.setQueryData(countsKey, ctx.prevCounts);
       rollbackViewerReaction(queryClient, reactionsKey, targetOf(vars), ctx.prevMine);

@@ -8,6 +8,7 @@ import { Button } from "@/app/components/ui/button";
 import { CommentCardDisplay } from "@/app/components/ui/CommentCard";
 import { CommentComposeCard } from "@/app/components/ui/CommentComposeCard";
 import { EMPTY_MY_REACTIONS, type ReactionContent } from "@/app/features/issues/schemas";
+import { usePrExtras } from "@/app/features/pulls/actions";
 import {
   useDeleteReviewComment,
   useMyReviewCommentReactions,
@@ -193,15 +194,11 @@ export function InlineThread({ owner, repo, number, thread, detached = false }: 
               resolved={isResolved}
               onQuote={canReply ? handleQuote : undefined}
               onToggleReaction={(content, existingId) =>
-                toggleReaction.mutate(
-                  { commentId: c.id, content, existingReactionId: existingId },
-                  {
-                    onError: (error) =>
-                      toast.error("Couldn't update the reaction", {
-                        description: describeError(error),
-                      }),
-                  },
-                )
+                toggleReaction.mutate({
+                  commentId: c.id,
+                  content,
+                  existingReactionId: existingId,
+                })
               }
             />
           ))}
@@ -338,6 +335,22 @@ function ThreadComment({
   );
 
   const isMine = !!meLogin && !!comment.user && meLogin === comment.user.login;
+
+  const hidden = usePrExtras(owner, repo, number).data?.hidden;
+  const hiddenReason = comment.minimized?.reason ?? hidden?.get(comment.node_id);
+  const [revealed, setRevealed] = useState(false);
+  if (hiddenReason != null && !revealed)
+    return (
+      <div className="flex items-center gap-2 text-caption text-muted-foreground">
+        <span className="min-w-0 truncate">
+          {comment.user?.login ?? "ghost"}'s comment is hidden
+          {hiddenReason && ` as ${hiddenReason.replace(/[_-]/g, " ").toLowerCase()}`}
+        </span>
+        <Button variant="ghost" size="xs" onClick={() => setRevealed(true)}>
+          Show
+        </Button>
+      </div>
+    );
 
   return (
     <CommentCardDisplay

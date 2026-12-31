@@ -22,7 +22,7 @@ export function PrShellHeader({
 
   return (
     <>
-      <Container className="pt-5 pb-4 @xl/pane:pt-6">
+      <Container className="pt-5 pb-4 @3xl/pane:pt-6">
         {pr ? <PrHeader owner={owner} repo={repo} pr={pr} /> : <PrHeaderSkeleton />}
       </Container>
 
