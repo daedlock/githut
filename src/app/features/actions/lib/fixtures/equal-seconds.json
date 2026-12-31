@@ -1,0 +1,80 @@
+{
+  "job": "https://github.com/daedlock/hyperbox/actions/runs/52799612951/job/163433557986",
+  "steps": [
+    {
+      "number": 1,
+      "name": "Set up job",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-30T17:11:55Z",
+      "completed_at": "2026-12-30T17:11:56Z"
+    },
+    {
+      "number": 2,
+      "name": "Run actions/checkout@v4",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-30T17:11:56Z",
+      "completed_at": "2026-12-30T17:11:59Z"
+    },
+    {
+      "number": 3,
+      "name": "Image",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-30T17:11:59Z",
+      "completed_at": "2026-12-30T17:11:59Z"
+    },
+    {
+      "number": 4,
+      "name": "Gate",
+      "status": "completed",
+      "conclusion": "failure",
+      "started_at": "2026-12-30T17:11:59Z",
+      "completed_at": "2026-12-30T17:12:05Z"
+    },
+    {
+      "number": 8,
+      "name": "Post Run actions/checkout@v4",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-30T17:12:05Z",
+      "completed_at": "2026-12-30T17:12:06Z"
+    },
+    {
+      "number": 9,
+      "name": "Complete job",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-30T17:12:06Z",
+      "completed_at": "2026-12-30T17:12:06Z"
+    }
+  ],
+  "log": [
+    "2026-12-30T17:11:55.8193086Z Current runner version: '2.339.1'",
+    "2026-12-30T17:11:55.8202211Z ##[group]GITHUB_TOKEN Permissions",
+    "2026-12-30T17:11:56.8571700Z Complete job name: gate",
+    "2026-12-30T17:11:56.9902723Z ##[group]Run actions/checkout@v4",
+    "2026-12-30T17:11:56.9913696Z ##[endgroup]",
+    "2026-12-30T17:11:57.1002144Z ##[group]Getting Git version info",
+    "2026-12-30T17:11:57.1036507Z ##[group]Removing previously created refs, to avoid conflicts",
+    "2026-12-30T17:11:57.1743088Z ##[group]Cleaning the repository",
+    "2026-12-30T17:11:57.8874618Z ##[group]Disabling automatic garbage collection",
+    "2026-12-30T17:11:57.8970737Z ##[group]Setting up auth",
+    "2026-12-30T17:11:58.1308448Z ##[group]Fetching the repository",
+    "2026-12-30T17:11:59.3120046Z ##[group]Determining the checkout info",
+    "2026-12-30T17:11:59.4600072Z ##[group]Checking out the ref",
+    "2026-12-30T17:11:59.5348513Z ##[group]Removing auth",
+    "2026-12-30T17:11:59.7030290Z ##[endgroup]",
+    "2026-12-30T17:11:59.7445768Z ##[group]Run hash=$(sha256sum packaging/ci/Dockerfile | cut -c1-12)",
+    "2026-12-30T17:11:59.7491992Z shell: /usr/bin/bash -e {0}",
+    "2026-12-30T17:11:59.7493961Z ##[endgroup]",
+    "2026-12-30T17:11:59.8898467Z ##[group]Run # Rootless Podman: the container runs as the runner's user, inside the runner service,",
+    "2026-12-30T17:11:59.8940273Z shell: /usr/bin/bash -e {0}",
+    "2026-12-30T17:11:59.8944188Z ##[endgroup]",
+    "2026-12-30T17:12:05.9854886Z ##[error]Process completed with exit code 1.",
+    "2026-12-30T17:12:05.9974434Z Post job cleanup.",
+    "2026-12-30T17:12:06.2360434Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url",
+    "2026-12-30T17:12:06.3047990Z Cleaning up orphan processes"
+  ]
+}

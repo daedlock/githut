@@ -1,0 +1,92 @@
+{
+  "job": "https://github.com/daedlock/hyperbox/actions/runs/52416057085/job/162149586757",
+  "steps": [
+    {
+      "number": 1,
+      "name": "Set up job",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-29T00:41:28Z",
+      "completed_at": "2026-12-29T00:41:29Z"
+    },
+    {
+      "number": 2,
+      "name": "Run actions/checkout@v4",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-29T00:41:29Z",
+      "completed_at": "2026-12-29T00:41:31Z"
+    },
+    {
+      "number": 3,
+      "name": "Run actions/download-artifact@v4",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-29T00:41:31Z",
+      "completed_at": "2026-12-29T00:41:37Z"
+    },
+    {
+      "number": 4,
+      "name": "The files of the release",
+      "status": "completed",
+      "conclusion": "skipped",
+      "started_at": "2026-12-29T00:41:37Z",
+      "completed_at": "2026-12-29T00:41:37Z"
+    },
+    {
+      "number": 5,
+      "name": "Update",
+      "status": "completed",
+      "conclusion": "failure",
+      "started_at": "2026-12-29T00:41:37Z",
+      "completed_at": "2026-12-29T00:44:11Z"
+    },
+    {
+      "number": 10,
+      "name": "Post Run actions/checkout@v4",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-29T00:44:11Z",
+      "completed_at": "2026-12-29T00:44:11Z"
+    },
+    {
+      "number": 11,
+      "name": "Complete job",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-29T00:44:11Z",
+      "completed_at": "2026-12-29T00:44:11Z"
+    }
+  ],
+  "log": [
+    "2026-12-29T00:41:28.2612174Z Current runner version: '2.338.2'",
+    "2026-12-29T00:41:28.2625646Z ##[group]Runner Image Provisioner",
+    "2026-12-29T00:41:28.2630332Z ##[group]Operating System",
+    "2026-12-29T00:41:28.2632300Z ##[group]Runner Image",
+    "2026-12-29T00:41:28.2636553Z ##[group]GITHUB_TOKEN Permissions",
+    "2026-12-29T00:41:29.1386488Z ##[group] Inputs",
+    "2026-12-29T00:41:29.1389871Z Complete job name: update-check / update (linux-aarch64)",
+    "2026-12-29T00:41:29.1857661Z ##[group]Run actions/checkout@v4",
+    "2026-12-29T00:41:29.1869178Z ##[endgroup]",
+    "2026-12-29T00:41:29.2493937Z ##[group]Getting Git version info",
+    "2026-12-29T00:41:29.2596843Z ##[group]Initializing the repository",
+    "2026-12-29T00:41:29.2708027Z ##[group]Disabling automatic garbage collection",
+    "2026-12-29T00:41:29.2727030Z ##[group]Setting up auth",
+    "2026-12-29T00:41:29.3332799Z ##[group]Fetching the repository",
+    "2026-12-29T00:41:31.0027456Z ##[group]Determining the checkout info",
+    "2026-12-29T00:41:31.0071379Z ##[group]Checking out the ref",
+    "2026-12-29T00:41:31.1848153Z ##[group]Removing auth",
+    "2026-12-29T00:41:31.2317569Z ##[endgroup]",
+    "2026-12-29T00:41:31.2532417Z ##[group]Run actions/download-artifact@v4",
+    "2026-12-29T00:41:31.2538978Z ##[endgroup]",
+    "2026-12-29T00:41:37.4714964Z Download artifact has finished successfully",
+    "2026-12-29T00:41:37.4844647Z ##[group]Run set -- files --version \"$VERSION\" --channel \"$CHANNEL\"",
+    "2026-12-29T00:41:37.4870258Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}",
+    "2026-12-29T00:41:37.4871208Z ##[endgroup]",
+    "2026-12-29T00:44:11.2609791Z ##[error]Process completed with exit code 1.",
+    "2026-12-29T00:44:11.2703141Z Post job cleanup.",
+    "2026-12-29T00:44:11.3638183Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url",
+    "2026-12-29T00:44:11.3887805Z Cleaning up orphan processes",
+    "2026-12-29T00:44:11.4114046Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/che"
+  ]
+}

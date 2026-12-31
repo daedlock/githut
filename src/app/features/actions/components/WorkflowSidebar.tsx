@@ -1,139 +1,115 @@
 import { Link } from "@tanstack/react-router";
+import { ExternalLink } from "lucide-react";
+import type { ReactNode } from "react";
 import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
-import type { Workflow } from "@/app/features/actions/schemas";
+import { useRepo } from "@/app/hooks/useRepo";
 import { cn } from "@/app/lib/cn";
+import type { RunsSearch } from "../lib/runFilters";
+import type { Workflow } from "../schemas";
+import { QueryError } from "./Notice";
 
-export type WorkflowSidebarProps = {
-  owner: string;
-  repo: string;
-  workflows: Workflow[] | undefined;
-  isPending: boolean;
-  isError?: boolean;
-  /** Selected workflow id from URL search params, or `null` for "All workflows". */
-  selectedId: number | null;
-};
+/** What GitHut doesn't manage itself, and where GitHub does. */
+export function settingsLinks(owner: string, repo: string) {
+  const settings = `https://github.com/${owner}/${repo}/settings`;
+  return [
+    { label: "Runners", href: `${settings}/actions/runners` },
+    { label: "Secrets", href: `${settings}/secrets/actions` },
+    { label: "Variables", href: `${settings}/variables/actions` },
+    { label: "Actions settings", href: `${settings}/actions` },
+  ];
+}
 
-// ─── Workflows sidebar ─────────────────────────────────────────────────────
-//
-// Matches the current dashboard sidebar vocabulary: page-surface sidebar,
-// small section label with a rule, and muted selected rows. No mono-caps
-// section block and no brand rail — Actions should read like the rest of
-// the app's list/navigation surfaces.
+/** GitHub shows these pages to admins only. */
+export const useSettingsLinks = (owner: string, repo: string) =>
+  useRepo(owner, repo).data?.permissions?.admin ? settingsLinks(owner, repo) : [];
+
+export const sortWorkflows = (workflows: Workflow[]) =>
+  workflows.toSorted(
+    (a, b) =>
+      Number(a.state !== "active") - Number(b.state !== "active") || a.name.localeCompare(b.name),
+  );
+
+const row =
+  "flex h-8 items-center gap-2 rounded-md px-2 text-ui outline-none hover:bg-muted focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring";
 
 export function WorkflowSidebar({
   owner,
   repo,
   workflows,
-  isPending,
-  isError,
-  selectedId,
-}: WorkflowSidebarProps) {
-  const all = workflows ?? [];
-  const activeCount = all.filter((w) => w.state === "active").length;
-
-  // Active first (alpha), disabled grouped below.
-  const sorted = [...all].sort((a, b) => {
-    const aActive = a.state === "active" ? 0 : 1;
-    const bActive = b.state === "active" ? 0 : 1;
-    if (aActive !== bActive) return aActive - bActive;
-    return a.name.localeCompare(b.name);
-  });
-
-  return (
-    <aside aria-label="Workflows" className="flex flex-col gap-1.5">
-      <div className="flex items-center gap-2 px-2">
-        <span className="text-micro font-[475] text-(--color-fg-faint)">Workflows</span>
-        <span aria-hidden className="h-px flex-1 bg-border" />
-        {!isPending ? (
-          <span className="font-mono text-micro tabular-nums text-(--color-fg-faint)">
-            {activeCount}
-          </span>
-        ) : null}
-      </div>
-
-      <nav className="flex flex-col">
-        <WorkflowRow
-          owner={owner}
-          repo={repo}
-          label="All workflows"
-          search={{}}
-          isActive={selectedId === null}
-          disabled={false}
-        />
-
-        {isPending ? (
-          <SidebarSkeleton />
-        ) : (
-          sorted.map((w) => (
-            <WorkflowRow
-              key={w.id}
-              owner={owner}
-              repo={repo}
-              label={w.name}
-              search={{ workflow: w.id }}
-              isActive={selectedId === w.id}
-              disabled={w.state !== "active"}
-            />
-          ))
-        )}
-
-        {!isPending && !isError && sorted.length === 0 ? (
-          <p className="py-2 font-sans text-caption text-(--color-fg-faint)">No workflows yet.</p>
-        ) : null}
-      </nav>
-    </aside>
-  );
-}
-
-// ─── Row ───────────────────────────────────────────────────────────────────
-
-function WorkflowRow({
-  owner,
-  repo,
-  label,
+  error,
+  onRetry,
   search,
-  isActive,
-  disabled,
 }: {
   owner: string;
   repo: string;
-  label: string;
-  search: { workflow?: number };
-  isActive: boolean;
-  disabled: boolean;
+  workflows: Workflow[] | undefined;
+  error: unknown;
+  onRetry: () => void;
+  search: RunsSearch;
 }) {
-  return (
+  const links = useSettingsLinks(owner, repo);
+  const item = (label: string, to: RunsSearch, active: boolean, disabled = false) => (
     <Link
+      key={to.workflow ?? label}
       to="/$owner/$repo/actions"
       params={{ owner, repo }}
-      search={search}
+      search={to}
+      aria-current={active ? "page" : undefined}
+      title={label}
       className={cn(
-        "group flex h-7 items-center rounded-md px-2",
-        "text-ui font-sans outline-none transition-colors",
-        isActive
-          ? "bg-muted text-foreground font-[475]"
-          : disabled
-            ? "text-(--color-fg-faint) hover:bg-muted hover:text-muted-foreground"
-            : "text-muted-foreground hover:bg-muted hover:text-foreground",
-        "focus-visible:bg-muted focus-visible:text-foreground",
+        row,
+        active && "bg-accent font-medium hover:bg-accent",
+        disabled && "text-muted-foreground",
       )}
-      aria-current={isActive ? "page" : undefined}
-      title={disabled ? `${label} (disabled)` : label}
     >
-      <span className="truncate">{label}</span>
+      <span className="min-w-0 truncate">{label}</span>
+      {disabled ? <span className="ml-auto shrink-0 text-caption">Off</span> : null}
     </Link>
+  );
+  return (
+    <nav aria-label="Workflows" className="flex flex-col gap-6">
+      <Section title="Workflows">
+        {item("All workflows", {}, !search.workflow && !search.view)}
+        {workflows
+          ? sortWorkflows(workflows).map((w) =>
+              item(w.name, { workflow: w.id }, search.workflow === w.id, w.state !== "active"),
+            )
+          : null}
+        {error ? (
+          <QueryError title="Couldn't load the workflows." error={error} onRetry={onRetry} />
+        ) : workflows ? null : (
+          <SkeletonGroup label="Loading workflows" className="flex flex-col gap-4 px-2 py-2">
+            {[62, 78, 54, 72].map((w) => (
+              <Skeleton key={w} className="h-4" style={{ width: `${w}%` }} />
+            ))}
+          </SkeletonGroup>
+        )}
+      </Section>
+      <Section title="Manage">
+        {item("Caches", { view: "caches" }, search.view === "caches")}
+        {links.map((link) => (
+          <a
+            key={link.label}
+            href={link.href}
+            target="_blank"
+            rel="noreferrer"
+            title={`${link.label} on GitHub`}
+            className={cn(row, "text-muted-foreground")}
+          >
+            {link.label}
+            <ExternalLink className="ml-auto size-3 shrink-0" aria-label="Opens GitHub" />
+          </a>
+        ))}
+      </Section>
+    </nav>
   );
 }
 
-// ─── Bits ──────────────────────────────────────────────────────────────────
-
-function SidebarSkeleton() {
-  const widths = [62, 78, 54, 72, 68];
+function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <SkeletonGroup label="Loading workflows" className="flex flex-col gap-2 py-2 pl-2">
-      {widths.map((w) => (
-        <Skeleton key={w} className="h-3" style={{ width: `${w}%` }} />
-      ))}
-    </SkeletonGroup>
+    <section aria-label={title} className="flex flex-col gap-0.5">
+      <h2 className="px-2 pb-1 text-caption text-muted-foreground">{title}</h2>
+      {children}
+    </section>
   );
 }

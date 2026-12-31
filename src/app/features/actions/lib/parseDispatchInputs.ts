@@ -1,21 +1,11 @@
-import yaml from "yaml";
+import { parseDocument } from "yaml";
 
 // ─── parseDispatchInputs ───────────────────────────────────────────────────
 //
-// Reads a workflow YAML and, if it triggers on `workflow_dispatch`, returns
-// the typed input schema. Everything else about the workflow (jobs, other
-// triggers) is ignored — this module exists purely to drive the dispatch
-// dialog form.
+// Reads what starts a workflow: its triggers, its schedules and, when it can be
+// run by hand, the inputs that drive the "Run workflow" form.
 //
-// Handles the usual YAML shape variants for `on`:
-//   on: workflow_dispatch               → dispatchable, no inputs
-//   on: [push, workflow_dispatch]       → dispatchable, no inputs
-//   on:
-//     workflow_dispatch:                → dispatchable (null), no inputs
-//   on:
-//     workflow_dispatch:
-//       inputs:                         → dispatchable, typed inputs
-//         name: { ... }
+// `on` comes as a string, a list or a map, and `workflow_dispatch` may be null.
 
 export type DispatchInputType = "string" | "choice" | "boolean" | "environment" | "number";
 
@@ -23,108 +13,126 @@ export type DispatchInput = {
   key: string;
   type: DispatchInputType;
   description?: string;
+  /** As text, the way GitHub receives it. Booleans are "true" or "false". */
+  default?: string;
   required: boolean;
-  default?: string | boolean | number;
-  options?: string[]; // for `type: choice`
+  options?: string[];
 };
 
 export type WorkflowDispatchSchema = {
-  /** True if the workflow has `workflow_dispatch` as a trigger. */
   dispatchable: boolean;
   inputs: DispatchInput[];
+  triggers: string[];
+  /** Cron expressions, in UTC. */
+  schedules: string[];
+  /** The file is not a readable workflow, so nothing above can be trusted. */
+  error?: string;
 };
 
-export function parseDispatchInputs(raw: string): WorkflowDispatchSchema {
-  let parsed: unknown;
+export type DispatchValues = Record<string, string | boolean>;
+
+const TYPES: DispatchInputType[] = ["string", "choice", "boolean", "environment", "number"];
+
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+const scalar = (value: unknown): string | undefined =>
+  typeof value === "string" || typeof value === "number" || typeof value === "boolean"
+    ? String(value)
+    : undefined;
+
+export function parseDispatchInputs(source: string): WorkflowDispatchSchema {
+  const none = { dispatchable: false, inputs: [], triggers: [], schedules: [] };
+  let data: unknown;
   try {
-    parsed = yaml.parse(raw);
-  } catch {
-    return { dispatchable: false, inputs: [] };
+    // Workflows are untrusted input: bound alias expansion.
+    const doc = parseDocument(source);
+    if (doc.errors.length) return { ...none, error: doc.errors[0]!.message.split("\n")[0] };
+    data = doc.toJS({ maxAliasCount: 100 });
+  } catch (error) {
+    return {
+      ...none,
+      error: error instanceof Error ? error.message : "The file is not valid YAML.",
+    };
   }
-
-  if (!parsed || typeof parsed !== "object") {
-    return { dispatchable: false, inputs: [] };
-  }
-
-  const on = (parsed as { on?: unknown }).on;
-  const dispatchNode = extractDispatchNode(on);
-  if (dispatchNode === undefined) {
-    return { dispatchable: false, inputs: [] };
-  }
-
-  // Dispatchable but no inputs configured.
-  if (dispatchNode === null || typeof dispatchNode !== "object") {
-    return { dispatchable: true, inputs: [] };
-  }
-
-  const inputsNode = (dispatchNode as { inputs?: unknown }).inputs;
-  if (!inputsNode || typeof inputsNode !== "object") {
-    return { dispatchable: true, inputs: [] };
-  }
-
-  const inputs: DispatchInput[] = [];
-  for (const [key, node] of Object.entries(inputsNode as Record<string, unknown>)) {
-    inputs.push(coerceInput(key, node));
-  }
-  return { dispatchable: true, inputs };
-}
-
-// ─── Helpers ───────────────────────────────────────────────────────────────
-
-/**
- * Finds the `workflow_dispatch` entry across `on`'s three shapes. Returns
- *   `undefined` — not dispatchable
- *   `null`      — dispatchable, no config
- *   object      — dispatchable with config (may contain `inputs`)
- */
-function extractDispatchNode(on: unknown): unknown | undefined {
-  if (on === "workflow_dispatch") return null;
-  if (Array.isArray(on)) {
-    return on.includes("workflow_dispatch") ? null : undefined;
-  }
-  if (on && typeof on === "object") {
-    const record = on as Record<string, unknown>;
-    if ("workflow_dispatch" in record) return record.workflow_dispatch ?? null;
-  }
-  return undefined;
-}
-
-function coerceInput(key: string, node: unknown): DispatchInput {
-  if (!node || typeof node !== "object") {
-    return { key, type: "string", required: false };
-  }
-  const obj = node as {
-    description?: unknown;
-    required?: unknown;
-    default?: unknown;
-    type?: unknown;
-    options?: unknown;
-  };
-  const type = normalizeType(obj.type);
+  if (!record(data)) return { ...none, error: "The file has no workflow in it." };
+  const on = data.on;
+  const triggers =
+    typeof on === "string"
+      ? [on]
+      : Array.isArray(on)
+        ? on.filter((t): t is string => typeof t === "string")
+        : record(on)
+          ? Object.keys(on)
+          : [];
+  const events = record(on) ? on : {};
+  const dispatch = events.workflow_dispatch;
+  const inputs = record(dispatch) && record(dispatch.inputs) ? dispatch.inputs : {};
   return {
-    key,
-    type,
-    description: typeof obj.description === "string" ? obj.description : undefined,
-    required: obj.required === true,
-    default:
-      type === "boolean"
-        ? Boolean(obj.default)
-        : type === "number"
-          ? Number(obj.default ?? Number.NaN)
-          : typeof obj.default === "string"
-            ? obj.default
-            : typeof obj.default === "number" || typeof obj.default === "boolean"
-              ? obj.default
-              : undefined,
-    options:
-      Array.isArray(obj.options)
-        ? obj.options.filter((o): o is string => typeof o === "string")
-        : undefined,
+    dispatchable: triggers.includes("workflow_dispatch"),
+    triggers,
+    schedules: Array.isArray(events.schedule)
+      ? events.schedule.flatMap((s) => (record(s) && typeof s.cron === "string" ? [s.cron] : []))
+      : [],
+    inputs: Object.entries(inputs).map(([key, value]) => parseInput(key, value)),
   };
 }
 
-function normalizeType(t: unknown): DispatchInputType {
-  if (t === "choice" || t === "boolean" || t === "environment" || t === "number") return t;
-  // GitHub's default when `type` is omitted is string.
-  return "string";
+function parseInput(key: string, value: unknown): DispatchInput {
+  const raw = record(value) ? value : {};
+  const type = TYPES.find((t) => t === raw.type) ?? "string";
+  const input: DispatchInput = { key, type, required: raw.required === true };
+  const description = scalar(raw.description);
+  if (description) input.description = description;
+  const fallback = scalar(raw.default);
+  if (fallback !== undefined) input.default = fallback;
+  if (type === "choice")
+    input.options = Array.isArray(raw.options)
+      ? raw.options.map(scalar).filter((o): o is string => o !== undefined)
+      : [];
+  return input;
+}
+
+export function initialValues(inputs: DispatchInput[]): DispatchValues {
+  return Object.fromEntries(
+    inputs.map((input) => {
+      if (input.type === "boolean") return [input.key, input.default === "true"];
+      if (input.default !== undefined) return [input.key, input.default];
+      // GitHub's own form preselects the first option too.
+      return [input.key, input.type === "choice" ? (input.options?.[0] ?? "") : ""];
+    }),
+  );
+}
+
+/** What is wrong with each input, by key. */
+export function validateInputs(
+  inputs: DispatchInput[],
+  values: DispatchValues,
+): Record<string, string> {
+  const errors: Record<string, string> = {};
+  for (const input of inputs) {
+    if (input.type === "boolean") continue;
+    const value = String(values[input.key] ?? "").trim();
+    if (!value) {
+      if (input.required) errors[input.key] = "This input is required.";
+    } else if (input.type === "number" && !Number.isFinite(Number(value))) {
+      errors[input.key] = "Enter a number.";
+    } else if (input.type === "choice" && !input.options?.includes(value)) {
+      errors[input.key] = "Choose one of the options.";
+    }
+  }
+  return errors;
+}
+
+/** GitHub takes strings. An input left empty that has no default is left out. */
+export function serializeInputs(
+  inputs: DispatchInput[],
+  values: DispatchValues,
+): Record<string, string> {
+  return Object.fromEntries(
+    inputs
+      .map((input) => [input.key, String(values[input.key] ?? "")] as const)
+      .filter(([key, value]) => value !== "" || inputs.find((i) => i.key === key)?.default),
+  );
 }

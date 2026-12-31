@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Job } from "../schemas";
-import { buildWorkflowGraph, NODE_WIDTH, parseWorkflow } from "./workflowGraph";
+import { buildWorkflowGraph, GROUP_LIMIT, NODE_WIDTH, parseWorkflow } from "./workflowGraph";
 
 function job(id: number, name: string): Job {
   return {
@@ -113,5 +113,33 @@ describe("workflow dependency graph", () => {
     const graph = buildWorkflowGraph(definition, [job(1, "Test linux")]);
     expect(graph.nodes[0]!.jobs.length).toBe(1);
     expect(graph.nodes[1]!.jobs.length).toBe(0);
+  });
+
+  test("of two dynamic names, the one that says more wins", () => {
+    const definition = parseWorkflow(
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub expression, not JavaScript.
+      "jobs:\n  a:\n    name: build (${{ matrix.arch }})\n  b:\n    name: build (mac-${{ matrix.arch }})",
+    );
+    const graph = buildWorkflowGraph(definition, [
+      job(1, "build (mac-arm)"),
+      job(2, "build (x64)"),
+    ]);
+    expect(graph.nodes.map((node) => node.jobs.map((j) => j.id))).toEqual([[2], [1]]);
+  });
+
+  test("a large matrix is cut to its failed jobs first until it is opened", () => {
+    const definition = parseWorkflow(
+      "jobs:\n  test:\n    strategy:\n      matrix:\n        n: [1]",
+    );
+    const jobs = Array.from({ length: 30 }, (_, i) => ({
+      ...job(i, `test (${i})`),
+      status: i < 20 ? ("completed" as const) : ("queued" as const),
+      conclusion: i === 15 ? ("failure" as const) : null,
+    }));
+    const closed = buildWorkflowGraph(definition, jobs).nodes[0]!;
+    expect(closed).toMatchObject({ total: 30, done: 20 });
+    expect(closed.jobs.length).toBe(GROUP_LIMIT);
+    expect(closed.jobs[0]!.id).toBe(15);
+    expect(buildWorkflowGraph(definition, jobs, new Set(["test"])).nodes[0]!.jobs.length).toBe(30);
   });
 });
