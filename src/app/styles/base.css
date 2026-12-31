@@ -496,3 +496,11 @@ body {
     transform: scale(1);
   }
 }
+
+/* Spinners and pulses sit beside a label or an aria-label, so they can hold still. */
+@media (prefers-reduced-motion: reduce) {
+  .animate-spin,
+  .animate-pulse {
+    animation: none;
+  }
+}

@@ -1,4 +1,10 @@
+import { ChevronDown, CircleAlert } from "lucide-react";
 import { Button } from "@/app/components/ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/app/components/ui/collapsible";
 import { track } from "@/app/lib/analytics";
 
 function GitHubMark({ className }: { className?: string }) {
@@ -12,32 +18,46 @@ function GitHubMark({ className }: { className?: string }) {
   );
 }
 
+/** Each OAuth scope the worker asks for (OAUTH_SCOPES), and what needs it. */
+const PERMISSIONS = [
+  {
+    scope: "repo",
+    why: "Read and change code, issues and pull requests, in private repositories too. GitHub has no narrower permission that covers them.",
+  },
+  { scope: "project", why: "Read and change your GitHub Projects." },
+  { scope: "read:org", why: "Read which organizations and teams you belong to." },
+  { scope: "read:user", why: "Read your profile, to know who is signed in." },
+] as const;
+
 export type LoginCardProps = {
   errorMessage?: string;
+  /** The shared link that led here, opened after signing in. */
+  returnTo?: string;
   onLogin: () => void;
 };
 
-export function LoginCard({ errorMessage, onLogin }: LoginCardProps) {
+export function LoginCard({ errorMessage, returnTo, onLogin }: LoginCardProps) {
   return (
     <div className="flex flex-col gap-4">
-      <div className="mb-1">
-        <h1 className="text-title font-[600] tracking-tight text-foreground">Sign in</h1>
+      <div>
+        <h1 className="text-title font-semibold tracking-tight text-foreground">Sign in</h1>
         <p className="mt-1 text-body text-muted-foreground">
-          GitHub, but blazingly faster. Built for modern code review.
+          {returnTo ? (
+            <>
+              Sign in to open <span className="font-medium text-foreground">{returnTo}</span>.
+            </>
+          ) : (
+            "A fast workspace for your GitHub repositories, reviews and issues."
+          )}
         </p>
       </div>
 
-      {/* Error */}
       {errorMessage ? (
         <div
           role="alert"
-          className="rounded-md border px-3 py-2 font-mono text-ui"
-          style={{
-            borderColor: `color-mix(in oklab, var(--color-danger) 40%, var(--color-border))`,
-            backgroundColor: `color-mix(in oklab, var(--color-danger) 8%, var(--color-bg-subtle))`,
-            color: `var(--color-danger)`,
-          }}
+          className="flex gap-2 rounded-md bg-destructive/10 px-3 py-2 text-ui text-foreground"
         >
+          <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />
           {errorMessage}
         </div>
       ) : null}
@@ -54,9 +74,38 @@ export function LoginCard({ errorMessage, onLogin }: LoginCardProps) {
         Continue with GitHub
       </Button>
 
-      <p className="text-center text-caption text-[var(--color-fg-faint)]">
-        No passwords · No server-held tokens
-      </p>
+      <Collapsible className="flex flex-col gap-3">
+        <p className="text-ui text-muted-foreground">
+          Your access token stays in this browser. GitHut's server passes it to GitHub when needed
+          and never stores it.
+        </p>
+        <CollapsibleTrigger asChild>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="group -ml-2 self-start text-muted-foreground"
+          >
+            What GitHut asks for
+            <ChevronDown
+              data-icon="inline-end"
+              className="transition-transform group-data-[state=open]:rotate-180"
+            />
+          </Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <dl className="flex flex-col gap-2.5 text-ui">
+            {PERMISSIONS.map((p) => (
+              <div key={p.scope}>
+                <dt className="font-mono text-code text-foreground">{p.scope}</dt>
+                <dd className="text-muted-foreground">{p.why}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="mt-3 text-ui text-muted-foreground">
+            You can revoke access at any time in GitHub's settings under Applications.
+          </p>
+        </CollapsibleContent>
+      </Collapsible>
     </div>
   );
 }

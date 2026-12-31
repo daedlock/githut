@@ -5,6 +5,7 @@ import {
   applyViewerReactionToggle,
   confirmViewerReaction,
   issueViewerReactionsQueryOptions,
+  loadPartialReactions,
   prViewerReactionsQueryOptions,
   resolveMyReactionId,
   rollbackViewerReaction,
@@ -222,6 +223,57 @@ describe("Toggling a viewer reaction in the cache", () => {
     expect(Object.fromEntries(client.getQueryData<ViewerReactions>(issueKey)!.subject)).toEqual({
       "+1": 5,
     });
+  });
+});
+
+describe("Reacting during the first load", () => {
+  const key = viewerReactionKeys.issue("demo", "repo", 57);
+  const target = { kind: "subject", number: 57 } as const;
+  const state = () => client.getQueryState(key)!;
+  const toggle = () => {
+    applyViewerReactionToggle(client, key, target, "+1", false);
+    confirmViewerReaction(client, key, target, "+1", 5);
+  };
+
+  test("leaves an incomplete entry that is never fresh and loads the rest", () => {
+    toggle();
+    expect(state().dataUpdatedAt).toBe(0);
+    loadPartialReactions(client, key);
+    expect(state().isInvalidated).toBe(true);
+  });
+
+  test("waits for the last toggle in flight", () => {
+    toggle();
+    const pending = [1, 2].map(() =>
+      client.getMutationCache().build(
+        client,
+        { mutationKey: key, mutationFn: () => new Promise(() => {}) },
+        {
+          context: undefined,
+          data: undefined,
+          error: null,
+          failureCount: 0,
+          failureReason: null,
+          isPaused: false,
+          status: "pending",
+          variables: undefined,
+          submittedAt: 1,
+        },
+      ),
+    );
+    loadPartialReactions(client, key);
+    expect(state().isInvalidated).toBe(false);
+    client.getMutationCache().remove(pending[0]!);
+    loadPartialReactions(client, key);
+    expect(state().isInvalidated).toBe(true);
+  });
+
+  test("a complete entry stays fresh and isn't loaded again", () => {
+    client.setQueryData<ViewerReactions>(key, { subject: new Map(), comments: new Map() } as never);
+    toggle();
+    expect(state().dataUpdatedAt).toBeGreaterThan(0);
+    loadPartialReactions(client, key);
+    expect(state().isInvalidated).toBe(false);
   });
 });
 

@@ -11,7 +11,9 @@ import {
 } from "react";
 import { BreadcrumbRow } from "@/app/components/shell/BreadcrumbRow";
 import { DockingMenu } from "@/app/components/shell/DockingMenu";
+import { InboxStrip } from "@/app/components/shell/InboxStrip";
 import { IslandSwitcher } from "@/app/components/shell/IslandSwitcher";
+import { RepoNav } from "@/app/components/shell/RepoNav";
 import { SidebarToggle } from "@/app/components/shell/SidebarControls";
 import { TabStrip } from "@/app/components/shell/TabStrip";
 import { Button } from "@/app/components/ui/button";
@@ -261,6 +263,8 @@ const IslandFrame = memo(
           )}
         >
           <BreadcrumbRow island={island} focused={focused} />
+          <RepoNav island={island} focused={focused} />
+          <InboxStrip tab={selectedTab(island)} focused={focused} />
           <div className="relative min-h-0 flex-1">{renderPanes(island, shown)}</div>
         </div>
       </section>
@@ -305,7 +309,7 @@ const IslandHeader = memo(function IslandHeader({
       <TabStrip island={island} focused={focused} />
       {narrow && focused && <IslandSwitcher />}
       {/* The header holds only tabs and island actions; where you are, and
-          the way around the repo, is the breadcrumb row below. Narrow mode
+          the way around the repo, are the rows below. Narrow mode
           drops the island menu (splits need room for two islands) for the
           switcher. */}
       {maximized && !narrow && (

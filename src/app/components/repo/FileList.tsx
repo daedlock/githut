@@ -1,10 +1,20 @@
 import { Link } from "@tanstack/react-router";
-import { ChevronRight, FileText, Folder, GitCommitHorizontal } from "lucide-react";
+import {
+  ChevronRight,
+  CornerLeftUp,
+  FileSymlink,
+  FileText,
+  Folder,
+  FolderGit2,
+  GitCommitHorizontal,
+} from "lucide-react";
+import type { ComponentProps, ReactNode } from "react";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { useDirectoryCommits } from "@/app/hooks/useDirectoryCommits";
 import type { PathCommit } from "@/app/hooks/usePathCommit";
-import type { ContentEntry } from "@/app/hooks/useRepoContents";
+import { type ContentEntry, DIRECTORY_LIMIT } from "@/app/hooks/useRepoContents";
 import { cn } from "@/app/lib/cn";
+import { formatFullDate, formatRelativeTime } from "@/app/lib/time";
 
 const FILE_LIST_SKELETON_KEYS = [
   "row-1",
@@ -17,64 +27,87 @@ const FILE_LIST_SKELETON_KEYS = [
   "row-8",
 ] as const;
 
-function relativeTime(iso: string): string {
-  const diff = Date.now() - new Date(iso).getTime();
-  const secs = Math.floor(diff / 1000);
-  if (secs < 60) return "just now";
-  const mins = Math.floor(secs / 60);
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d ago`;
-  const months = Math.floor(days / 30);
-  if (months < 12) return `${months}mo ago`;
-  return `${Math.floor(months / 12)}y ago`;
+/** Links that keep the branch and drop everything about the file on show. */
+function CodeLink({
+  owner,
+  repo,
+  branch,
+  path,
+  view,
+  ...props
+}: Omit<ComponentProps<typeof Link>, "to" | "params" | "search"> & {
+  owner: string;
+  repo: string;
+  branch: string | undefined;
+  path: string;
+  view?: "blob";
+}) {
+  return (
+    <Link
+      to="/$owner/$repo/code"
+      params={{ owner, repo }}
+      search={{ branch, path: path || undefined, view }}
+      {...props}
+    />
+  );
 }
 
 export function Breadcrumb({
+  owner,
   repo,
   path,
   branch,
-  onNavigate,
 }: {
+  owner: string;
   repo: string;
   path: string;
-  branch: string;
-  onNavigate: (path: string) => void;
+  /** The `branch` search param; empty on the default branch. */
+  branch: string | undefined;
 }) {
   const parts = path ? path.split("/") : [];
+  const link =
+    "rounded-sm underline-offset-2 outline-none hover:underline focus-visible:ring-1 focus-visible:ring-ring";
 
   return (
-    <nav className="flex items-center gap-1 font-mono text-body min-w-0">
-      <button
-        type="button"
-        onClick={() => onNavigate("")}
-        className="truncate rounded-sm text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-1 focus-visible:ring-foreground/15"
-      >
-        {repo}
-      </button>
-      {parts.map((part, i) => {
-        const segPath = parts.slice(0, i + 1).join("/");
-        const isLast = i === parts.length - 1;
-        return (
-          <span key={segPath} className="flex items-center gap-1 min-w-0">
-            <ChevronRight className="size-3.5 text-[var(--color-fg-faint)] flex-shrink-0" />
-            {isLast ? (
-              <span className="text-foreground truncate">{part}</span>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onNavigate(segPath)}
-                className="truncate rounded-sm text-muted-foreground underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-1 focus-visible:ring-foreground/15"
-              >
-                {part}
-              </button>
-            )}
-          </span>
-        );
-      })}
-      <span className="ml-1 text-[var(--color-fg-faint)] text-ui flex-shrink-0">@ {branch}</span>
+    <nav aria-label="Path" className="min-w-0 font-mono text-body">
+      {/* Wraps between folders: every part of a deep path stays readable and reachable. */}
+      <ol className="flex flex-wrap items-center gap-x-1">
+        <li>
+          <CodeLink
+            owner={owner}
+            repo={repo}
+            branch={branch}
+            path=""
+            className={cn(link, parts.length ? "text-muted-foreground" : "text-foreground")}
+          >
+            {repo}
+          </CodeLink>
+        </li>
+        {parts.map((part, i) => {
+          const segPath = parts.slice(0, i + 1).join("/");
+          const isLast = i === parts.length - 1;
+          return (
+            <li key={segPath} className="flex min-w-0 items-center gap-1">
+              <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+              {isLast ? (
+                <span aria-current="page" className="min-w-0 break-all text-foreground">
+                  {part}
+                </span>
+              ) : (
+                <CodeLink
+                  owner={owner}
+                  repo={repo}
+                  branch={branch}
+                  path={segPath}
+                  className={cn(link, "break-all text-muted-foreground hover:text-foreground")}
+                >
+                  {part}
+                </CodeLink>
+              )}
+            </li>
+          );
+        })}
+      </ol>
     </nav>
   );
 }
@@ -88,17 +121,19 @@ export function FileList({
   path,
   commit,
   commitPending,
-  onNavigate,
+  actions,
 }: {
   owner: string;
   repo: string;
+  /** The `branch` search param; empty on the default branch. */
   refName?: string;
   entries: ContentEntry[] | undefined;
   isPending: boolean;
   path: string;
   commit: PathCommit | null | undefined;
   commitPending: boolean;
-  onNavigate?: (entry: ContentEntry) => void;
+  /** At the end of the commit strip. */
+  actions?: ReactNode;
 }) {
   const sorted = entries
     ? [...entries].sort((a, b) => {
@@ -119,7 +154,7 @@ export function FileList({
     <div className="overflow-hidden rounded-md border border-border">
       {/* commit strip */}
       <div className="flex items-center gap-2 border-b border-border bg-muted px-4 py-2">
-        <GitCommitHorizontal className="size-3.5 text-[var(--color-fg-faint)] flex-shrink-0" />
+        <GitCommitHorizontal className="size-3.5 text-muted-foreground shrink-0" />
         {commitPending ? (
           <span
             className="flex min-w-0 flex-1 h-[1lh] items-center text-ui"
@@ -134,18 +169,21 @@ export function FileList({
               to="/$owner/$repo/commit/$sha"
               params={{ owner, repo, sha: commit.sha }}
               title={commit.message}
-              className="flex-1 min-w-0 truncate rounded-sm text-ui text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-1 focus-visible:ring-foreground/15"
+              className="flex-1 min-w-0 truncate rounded-sm text-ui text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-1 focus-visible:ring-ring"
             >
               {commit.message}
             </Link>
-            <span className="ml-auto text-caption font-mono text-[var(--color-fg-faint)] flex-shrink-0 flex items-center gap-2">
-              <span>{commit.authorName}</span>
-              <span title={commit.date}>{relativeTime(commit.date)}</span>
+            <span className="ml-auto flex shrink-0 items-center gap-2 text-caption text-muted-foreground">
+              <span className="hidden max-w-40 truncate @min-[560px]/pane:inline">
+                {commit.authorName}
+              </span>
+              <span title={formatFullDate(commit.date)}>{formatRelativeTime(commit.date)}</span>
             </span>
           </>
         ) : (
-          <span className="text-ui text-[var(--color-fg-faint)]">No commits found</span>
+          <span className="flex-1 text-ui text-muted-foreground">No commits found</span>
         )}
+        {actions}
       </div>
 
       {isPending && (
@@ -161,53 +199,71 @@ export function FileList({
             <>
               {showParent && (
                 <ParentRow
-                  onNavigate={() =>
-                    onNavigate?.({
-                      type: "dir",
-                      name: "..",
-                      path: path.split("/").slice(0, -1).join("/"),
-                      sha: "",
-                      size: 0,
-                      html_url: null,
-                      download_url: null,
-                    })
-                  }
+                  owner={owner}
+                  repo={repo}
+                  branch={refName}
+                  path={path.split("/").slice(0, -1).join("/")}
                 />
               )}
               {sorted.map((entry) => (
                 <FileRow
-                  key={entry.sha || entry.path}
+                  key={entry.path}
                   owner={owner}
                   repo={repo}
                   entryCommit={commits?.[entry.path]}
                   entryCommitPending={commitsPending}
                   entry={entry}
-                  onNavigate={onNavigate}
+                  branch={refName}
                 />
               ))}
             </>
           )}
         </tbody>
       </table>
+      {entries?.length === DIRECTORY_LIMIT && (
+        <p className="border-t border-border px-4 py-2 text-caption text-muted-foreground">
+          GitHub lists at most {DIRECTORY_LIMIT.toLocaleString()} entries here, so some may be
+          missing.
+        </p>
+      )}
     </div>
   );
 }
 
-function ParentRow({ onNavigate }: { onNavigate: () => void }) {
+/** Covers its row, so the whole row is the link while the message keeps its own. */
+const ROW_LINK =
+  "min-w-0 truncate outline-none after:absolute after:inset-0 focus-visible:after:ring-1 focus-visible:after:ring-inset focus-visible:after:ring-ring";
+
+function ParentRow({
+  owner,
+  repo,
+  branch,
+  path,
+}: {
+  owner: string;
+  repo: string;
+  branch: string | undefined;
+  path: string;
+}) {
   return (
-    <tr
-      className="group cursor-pointer border-b border-border transition-colors duration-75 hover:bg-muted"
-      onClick={onNavigate}
-    >
+    <tr className="group relative border-b border-border transition-colors duration-75 hover:bg-muted">
       <td className="min-w-0 py-2 pl-4 pr-4">
         <div className="flex h-[1lh] min-w-0 items-center gap-2 text-body">
-          <Folder className="size-4 text-[var(--color-fg-faint)] flex-shrink-0" />
-          <span className="font-mono text-code text-muted-foreground group-hover:text-foreground transition-colors duration-75 truncate">
+          <CornerLeftUp className="size-4 shrink-0 text-muted-foreground" />
+          <CodeLink
+            owner={owner}
+            repo={repo}
+            branch={branch}
+            path={path}
+            data-keyboard-list-item
+            aria-label="Parent folder"
+            className={cn(ROW_LINK, "font-mono text-code text-muted-foreground")}
+          >
             ..
-          </span>
+          </CodeLink>
         </div>
       </td>
-      <td className="hidden px-4 py-2 @2xl/pane:table-cell @2xl/pane:w-[52%]" />
+      <td className="hidden px-4 py-2 @3xl/pane:table-cell @3xl/pane:w-[52%]" />
       <td className="w-[8.5rem] py-2 pr-4">
         <span className="block h-[1lh] text-body" />
       </td>
@@ -221,38 +277,50 @@ function FileRow({
   entryCommit,
   entryCommitPending,
   entry,
-  onNavigate,
+  branch,
 }: {
   owner: string;
   repo: string;
   entryCommit: PathCommit | null | undefined;
   entryCommitPending: boolean;
   entry: ContentEntry;
-  onNavigate?: (entry: ContentEntry) => void;
+  branch: string | undefined;
 }) {
   const isDir = entry.type === "dir";
 
   return (
-    <tr
-      className={cn(
-        "group border-b border-border transition-colors duration-75 last:border-0 hover:bg-muted",
-        onNavigate && "cursor-pointer",
-      )}
-      onClick={() => onNavigate?.(entry)}
-    >
+    <tr className="group relative border-b border-border transition-colors duration-75 last:border-0 hover:bg-muted">
       <td className="min-w-0 py-2 pl-4 pr-4">
         <div className="flex h-[1lh] min-w-0 items-center gap-2 text-body">
           {isDir ? (
-            <Folder className="size-4 text-[var(--color-fg-faint)] flex-shrink-0" />
+            <Folder className="size-4 shrink-0 text-muted-foreground" />
+          ) : entry.type === "submodule" ? (
+            <FolderGit2 className="size-4 shrink-0 text-muted-foreground" />
+          ) : entry.type === "symlink" ? (
+            <FileSymlink className="size-4 shrink-0 text-muted-foreground" />
           ) : (
-            <FileText className="size-4 text-[var(--color-fg-faint)] flex-shrink-0" />
+            <FileText className="size-4 shrink-0 text-muted-foreground" />
           )}
-          <span className="font-mono text-code text-foreground truncate" title={entry.name}>
+          <CodeLink
+            owner={owner}
+            repo={repo}
+            branch={branch}
+            path={entry.path}
+            view={isDir ? undefined : "blob"}
+            data-keyboard-list-item
+            title={entry.name}
+            className={cn(ROW_LINK, "font-mono text-code text-foreground")}
+          >
             {entry.name}
-          </span>
+          </CodeLink>
+          {entry.type === "submodule" && (
+            <span className="shrink-0 font-mono text-caption text-muted-foreground">
+              @ {entry.sha.slice(0, 7)}
+            </span>
+          )}
         </div>
       </td>
-      <td className="hidden px-4 py-2 @2xl/pane:table-cell @2xl/pane:w-[52%]">
+      <td className="hidden px-4 py-2 @3xl/pane:table-cell @3xl/pane:w-[52%]">
         {entryCommitPending ? (
           <span className="flex h-[1lh] items-center text-body">
             <Skeleton className="h-3.5 w-80 max-w-full" />
@@ -262,18 +330,17 @@ function FileRow({
             to="/$owner/$repo/commit/$sha"
             params={{ owner, repo, sha: entryCommit.sha }}
             title={entryCommit.message}
-            onClick={(e) => e.stopPropagation()}
             className={cn(
-              "block truncate rounded-sm text-body underline-offset-2 outline-none",
+              "relative z-10 block truncate rounded-sm text-body underline-offset-2 outline-none",
               "text-muted-foreground hover:text-foreground hover:underline",
-              "focus-visible:ring-1 focus-visible:ring-foreground/15",
+              "focus-visible:ring-1 focus-visible:ring-ring",
               "transition-colors duration-75",
             )}
           >
             {entryCommit.message}
           </Link>
         ) : (
-          <span className="block truncate text-body text-[var(--color-fg-faint)]">—</span>
+          <span className="block truncate text-body text-muted-foreground">—</span>
         )}
       </td>
       <td className="w-[8.5rem] py-2 pr-4 text-right">
@@ -284,7 +351,7 @@ function FileRow({
             <Skeleton className="h-3.5 w-16" />
           ) : (
             <span className="whitespace-nowrap font-mono text-caption text-muted-foreground">
-              {entryCommit ? relativeTime(entryCommit.date) : ""}
+              {entryCommit ? formatRelativeTime(entryCommit.date) : ""}
             </span>
           )}
         </span>
@@ -304,7 +371,7 @@ function SkeletonRow() {
           </span>
         </div>
       </td>
-      <td className="hidden px-4 py-2 @2xl/pane:table-cell @2xl/pane:w-[52%]">
+      <td className="hidden px-4 py-2 @3xl/pane:table-cell @3xl/pane:w-[52%]">
         <span className="flex min-w-0 h-[1lh] items-center text-body">
           <Skeleton className="h-3.5 w-80 max-w-full" />
         </span>

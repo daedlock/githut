@@ -38,7 +38,7 @@ import { cn } from "@/app/lib/cn";
 
 export type DisplayOption<T extends string> = { value: T; label: string; icon?: LucideIcon };
 
-const GROUPING_OPTIONS: DisplayOption<ListGrouping>[] = [
+export const GROUPING_OPTIONS: DisplayOption<ListGrouping>[] = [
   { value: "none", label: "No grouping", icon: List },
   { value: "status", label: "Status", icon: CircleDot },
   { value: "assignee", label: "Assignee", icon: UserRound },

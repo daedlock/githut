@@ -4,7 +4,7 @@ import { cn } from "@/app/lib/cn";
 
 function Textarea({ className, ...props }: React.ComponentProps<"textarea">) {
   const focusedStyles =
-    "focus-visible:border-[var(--color-control-border-active)] focus-visible:bg-[var(--color-control-bg-active)] focus-visible:ring-1 focus-visible:ring-[var(--color-control-ring)]";
+    "focus-visible:border-[var(--color-control-border-active)] focus-visible:bg-[var(--color-control-bg-active)] focus-visible:ring-1 focus-visible:ring-ring";
   return (
     <textarea
       data-slot="textarea"

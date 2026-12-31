@@ -210,7 +210,7 @@ export function ChangedFileTree({
       {/* Tree body */}
       <div className="p-1.5">
         {visibleFileCount === 0 ? (
-          <div className="px-2 py-6 text-center text-sm text-muted-foreground">
+          <div className="px-2 py-6 text-center text-ui text-muted-foreground">
             {trimmedQuery ? "No matches" : "No files"}
           </div>
         ) : (
@@ -299,7 +299,7 @@ function DirRow({
       onClick={onToggle}
       aria-expanded={isOpen}
       title={`${node.path} · ${fileLabel} · +${node.additions} −${node.deletions}`}
-      className="group flex w-full items-center gap-1.5 rounded-lg py-1 text-left outline-none transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:ring-1 focus-visible:ring-foreground/15"
+      className="group flex w-full items-center gap-1.5 rounded-lg py-1 text-left outline-none transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:ring-1 focus-visible:ring-ring"
       style={{ paddingLeft: `${depth * 16 + 8}px` }}
     >
       {isOpen ? (
@@ -308,7 +308,7 @@ function DirRow({
         <ChevronRight className="size-3 flex-shrink-0 text-muted-foreground" />
       )}
       <DirIcon className="size-3.5 flex-shrink-0 text-muted-foreground" />
-      <span className="min-w-0 flex-1 truncate text-sm text-foreground">{node.name}</span>
+      <span className="min-w-0 flex-1 truncate text-ui text-foreground">{node.name}</span>
       {hasChanges && (
         <FileStats
           additions={node.additions}
@@ -344,7 +344,7 @@ function FileRow({
       onClick={() => onClick?.(file.filename)}
       className={cn(
         "flex w-full items-center gap-1.5 rounded-lg py-1 text-left outline-none transition-colors",
-        "focus-visible:ring-1 focus-visible:ring-foreground/15",
+        "focus-visible:ring-1 focus-visible:ring-ring",
         isActive
           ? "bg-muted text-foreground font-medium"
           : "text-foreground/80 hover:bg-muted hover:text-foreground",
@@ -353,7 +353,7 @@ function FileRow({
       title={file.filename}
     >
       <FileIcon filename={file.filename} />
-      <span className="min-w-0 flex-1 truncate text-sm">{basename(file.filename)}</span>
+      <span className="min-w-0 flex-1 truncate text-ui">{basename(file.filename)}</span>
       <FileStats additions={file.additions} deletions={file.deletions} />
     </button>
   );

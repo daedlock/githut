@@ -1,9 +1,12 @@
 import { createFileRoute, redirect, useSearch } from "@tanstack/react-router";
+import { useState } from "react";
 import { z } from "zod";
 import { LoginCard } from "@/app/components/LoginCard";
 import { ThemeToggle } from "@/app/components/ThemeToggle";
 import { DotPattern } from "@/app/components/ui/dot-pattern";
 import { startLogin } from "@/app/lib/auth";
+import { peekReturnPath } from "@/app/lib/returnPath";
+import { getTabMeta } from "@/app/lib/tabMeta";
 import { useAuthStore } from "@/app/stores/auth";
 
 const LoginSearch = z.object({
@@ -11,11 +14,14 @@ const LoginSearch = z.object({
 });
 
 const ERROR_COPY: Record<string, string> = {
-  bad_state: "Login flow expired or tampered with. Try again.",
-  missing_params: "Missing OAuth response parameters.",
-  token_exchange_failed: "GitHub rejected the code exchange.",
-  no_token: "GitHub returned no access token.",
-  expired: "Session expired. Sign in again.",
+  access_denied:
+    "You didn't approve GitHut on GitHub, so nothing was shared. Try again when ready.",
+  bad_state: "This sign-in took too long or started in another window. Try again.",
+  missing_params: "GitHub didn't finish the sign-in. Try again.",
+  token_exchange_failed: "GitHub didn't accept the sign-in. Try again.",
+  bad_verification_code: "This sign-in link was already used or has expired. Try again.",
+  no_token: "GitHub didn't return an access token. Try again.",
+  expired: "Your GitHub sign-in expired or was revoked. Sign in again to continue.",
 };
 
 export const Route = createFileRoute("/login")({
@@ -28,10 +34,15 @@ export const Route = createFileRoute("/login")({
 
 function LoginPage() {
   const { error } = useSearch({ from: "/login" });
-  const errorMessage = error ? (ERROR_COPY[error] ?? error) : undefined;
+  // The code comes from the URL, so anything unknown gets a plain message
+  // instead of being shown.
+  const errorMessage = error
+    ? (ERROR_COPY[error] ?? "Signing in didn't work. Try again.")
+    : undefined;
+  const [returnTo] = useState(peekReturnPath);
 
   return (
-    <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-background px-4">
+    <div className="relative flex min-h-full flex-col items-center justify-center overflow-hidden bg-background px-4 py-12">
       <DotPattern
         width={20}
         height={20}
@@ -39,12 +50,10 @@ function LoginPage() {
         className="z-0 text-foreground/30 [mask-image:radial-gradient(ellipse_at_center,white,transparent_70%)]"
       />
 
-      {/* Theme toggle — fixed top-right */}
       <div className="absolute top-0 right-0 z-10 flex h-9 items-center px-3">
         <ThemeToggle />
       </div>
 
-      {/* Logo — sits on the page surface, above the card */}
       <div className="relative z-10 mb-6 flex flex-col items-center gap-3">
         <svg
           width={60}
@@ -73,10 +82,21 @@ function LoginPage() {
         </span>
       </div>
 
-      {/* Card — raised surface */}
-      <div className="relative z-10 w-full max-w-[320px] rounded-xl bg-muted p-6 border-1  shadow-md border-transparent dark:border-[rgba(255,255,255,.04)]">
-        <LoginCard onLogin={startLogin} errorMessage={errorMessage} />
+      <div className="relative z-10 w-full max-w-[360px] rounded-xl bg-muted p-6">
+        <LoginCard
+          onLogin={startLogin}
+          errorMessage={errorMessage}
+          returnTo={returnTo ? pageName(returnTo) : undefined}
+        />
       </div>
     </div>
   );
+}
+
+/** "PR #7 in octo/app" for the link waiting behind the login page. */
+function pageName(href: string): string {
+  const { label, sublabel } = getTabMeta(href.split(/[?#]/)[0]!);
+  return sublabel && sublabel.split("/")[1] !== label
+    ? `${label} in ${sublabel}`
+    : (sublabel ?? label);
 }

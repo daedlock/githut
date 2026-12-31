@@ -1,14 +1,15 @@
-import { Buildings, MapPin } from "@phosphor-icons/react";
-import {
-  CommentIcon,
-  GitPullRequestIcon,
-  IssueClosedIcon,
-  IssueOpenedIcon,
-  PeopleIcon,
-  RepoIcon,
-} from "@primer/octicons-react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import {
+  Building2,
+  CircleCheck,
+  CircleDot,
+  FolderGit2,
+  GitPullRequest,
+  MapPin,
+  MessageSquare,
+  Users,
+} from "lucide-react";
 import { Avatar } from "@/app/components/ui/avatar";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/app/components/ui/hover-card";
 import { Skeleton } from "@/app/components/ui/skeleton";
@@ -179,7 +180,7 @@ function UserCard({ login }: { login: string }) {
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-muted-foreground">
         {profile.company && (
           <span className="inline-flex min-w-0 items-center gap-1">
-            <Buildings className="size-3 shrink-0" />
+            <Building2 className="size-3 shrink-0" />
             <span className="max-w-30 truncate">{profile.company}</span>
           </span>
         )}
@@ -190,11 +191,11 @@ function UserCard({ login }: { login: string }) {
           </span>
         )}
         <span className="inline-flex items-center gap-1">
-          <PeopleIcon className="size-3" />
+          <Users className="size-3" />
           {profile.followers}
         </span>
         <span className="inline-flex items-center gap-1">
-          <RepoIcon className="size-3" />
+          <FolderGit2 className="size-3" />
           {profile.public_repos}
         </span>
       </div>
@@ -234,16 +235,16 @@ function IssueCard({ owner, repo, number }: { owner: string; repo: string; numbe
     <div className="flex flex-col gap-2 p-3">
       <div className="flex min-w-0 items-center gap-2 text-caption text-muted-foreground">
         {isPR ? (
-          <GitPullRequestIcon
+          <GitPullRequest
             className={cn(
               "size-3.5 shrink-0",
               isOpen ? "text-(--color-success)" : "text-(--color-pr-merged)",
             )}
           />
         ) : isOpen ? (
-          <IssueOpenedIcon className="size-3.5 shrink-0 text-(--color-success)" />
+          <CircleDot className="size-3.5 shrink-0 text-(--color-success)" />
         ) : (
-          <IssueClosedIcon className="size-3.5 shrink-0 text-(--color-pr-merged)" />
+          <CircleCheck className="size-3.5 shrink-0 text-(--color-pr-merged)" />
         )}
         <span className="min-w-0 flex-1 truncate font-mono">
           {owner}/{repo}#{number}
@@ -293,7 +294,7 @@ function IssueCard({ owner, repo, number }: { owner: string; repo: string; numbe
         </span>
         {issue.comments > 0 && (
           <span className="inline-flex items-center gap-1">
-            <CommentIcon className="size-3" />
+            <MessageSquare className="size-3" />
             {issue.comments}
           </span>
         )}

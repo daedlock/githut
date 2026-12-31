@@ -10,7 +10,7 @@ const buttonVariants = cva(
     "rounded-lg border border-transparent bg-clip-padding",
     "font-medium whitespace-nowrap select-none",
     "cursor-pointer outline-none transition-colors",
-    "focus-visible:ring-2 focus-visible:ring-ring/40",
+    "focus-visible:ring-2 focus-visible:ring-ring",
     "active:not-aria-[haspopup]:translate-y-px",
     "disabled:pointer-events-none disabled:opacity-50",
     "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",

@@ -89,9 +89,49 @@ export const ProfileRepoSchema = z.object({
   stargazers_count: z.number(),
   pushed_at: z.string().nullable(),
   fork: z.boolean(),
+  archived: z.boolean().optional(),
   owner: z.object({
     login: z.string(),
     avatar_url: z.string(),
     type: z.enum(["User", "Organization"]),
   }),
 });
+
+// ─── What only GraphQL knows ───────────────────────────────────────────────
+
+const PinnedRepoSchema = z.object({
+  databaseId: z.number(),
+  name: z.string(),
+  nameWithOwner: z.string(),
+  description: z.string().nullable(),
+  isPrivate: z.boolean(),
+  stargazerCount: z.number(),
+  pushedAt: z.string().nullable(),
+  primaryLanguage: z.object({ name: z.string() }).nullable(),
+  owner: z.object({ __typename: z.string(), login: z.string(), avatarUrl: z.string() }),
+});
+const count = z.object({ totalCount: z.number() });
+
+export const ProfileExtrasSchema = z.object({
+  viewerIsFollowing: z.boolean().optional(),
+  isViewer: z.boolean().optional(),
+  // A pin the viewer can't see comes back null, and a pinned gist as `{}`.
+  pinnedItems: z.object({ nodes: z.array(PinnedRepoSchema.nullable().catch(null)) }).nullish(),
+  membersWithRole: count.nullish(),
+  teams: z
+    .object({
+      totalCount: z.number(),
+      nodes: z.array(
+        z.object({
+          id: z.string(),
+          name: z.string(),
+          description: z.string().nullable(),
+          url: z.string(),
+          members: count,
+        }),
+      ),
+    })
+    .nullish(),
+});
+export type ProfileExtras = z.infer<typeof ProfileExtrasSchema>;
+export type OrgTeam = NonNullable<ProfileExtras["teams"]>["nodes"][number];

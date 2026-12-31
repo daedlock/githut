@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { AlertCircle, ArrowLeft, Files, GitCommitHorizontal } from "lucide-react";
-import { type ReactNode, useMemo } from "react";
+import { FileText, FolderGit2 } from "lucide-react";
+import { useMemo } from "react";
 import {
   ChangeStatsBadge,
   DiffLayout,
@@ -8,15 +8,29 @@ import {
   type FileStatus,
 } from "@/app/components/code";
 import { DiffLayoutSkeleton } from "@/app/components/code/DiffLayoutSkeleton";
-import { StatusMessage } from "@/app/components/StatusMessage";
+import { GithubMarkdown } from "@/app/components/GithubMarkdown";
+import { EmptyState, ErrorState } from "@/app/components/PageState";
+import { CheckMark, VerifiedMark } from "@/app/components/repo/CommitBadges";
+import { CommitComments } from "@/app/components/repo/CommitComments";
+import { Avatar } from "@/app/components/ui/avatar";
+import { Badge } from "@/app/components/ui/badge";
+import { Button } from "@/app/components/ui/button";
 import { Container } from "@/app/components/ui/Container";
 import { ShaChip } from "@/app/components/ui/ShaChip";
 import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
 import { ProfileLink } from "@/app/components/user/ProfileLink";
-import { type CommitFile, repoCommitQueryOptions, useRepoCommit } from "@/app/hooks/useRepoCommit";
-import { cn } from "@/app/lib/cn";
+import { useCommitBranches, useCommitPulls } from "@/app/hooks/useCommitContext";
+import { useRepo } from "@/app/hooks/useRepo";
+import {
+  type CommitDetail,
+  type CommitFile,
+  repoCommitQueryOptions,
+  useRepoCommit,
+} from "@/app/hooks/useRepoCommit";
+import { useCommitChecks } from "@/app/hooks/useRepoCommits";
 import { detectLang } from "@/app/lib/detectLang";
-import { formatRelativeTime } from "@/app/lib/time";
+import { errorStatus } from "@/app/lib/github/errors";
+import { formatFullDate, formatRelativeTime } from "@/app/lib/time";
 
 export const Route = createFileRoute("/$owner/$repo/commit/$sha")({
   // Fire-and-forget prefetch — component handles its own pending state.
@@ -30,7 +44,7 @@ export const Route = createFileRoute("/$owner/$repo/commit/$sha")({
 
 function CommitDetailPage() {
   const { owner, repo, sha } = Route.useParams();
-  const { data: commit, isPending, isError } = useRepoCommit(owner, repo, sha);
+  const { data: commit, isPending, error, refetch } = useRepoCommit(owner, repo, sha);
 
   const diffFiles = useMemo<DiffLayoutFile[]>(() => {
     if (!commit) return [];
@@ -45,39 +59,59 @@ function CommitDetailPage() {
     }));
   }, [commit]);
 
+  if (error && !commit) {
+    // GitHub answers 422 for a name that can't be a commit.
+    const missing = [404, 422].includes(errorStatus(error) ?? 0);
+    return (
+      <Container className="py-6">
+        {missing ? (
+          <EmptyState
+            icon={FileText}
+            title="No such commit"
+            description={`${sha.slice(0, 40)} isn't in ${owner}/${repo}. It may have been removed by a force push.`}
+            action={
+              <Button asChild size="sm" variant="secondary">
+                <Link to="/$owner/$repo/commits" params={{ owner, repo }}>
+                  All commits
+                </Link>
+              </Button>
+            }
+            className="py-16"
+          />
+        ) : (
+          <ErrorState
+            title="Couldn't load this commit"
+            error={error}
+            onRetry={() => void refetch()}
+            className="py-16"
+          />
+        )}
+      </Container>
+    );
+  }
+
   return (
     <div className="flex w-full flex-col">
-      <header className="w-full border-b border-border bg-[var(--color-bg-subtle)]/35">
-        <Container className="grid @4xl/pane:grid-cols-[320px_minmax(0,1fr)]">
-          <div className="border-b border-border px-4 py-4 @4xl/pane:border-r @4xl/pane:border-b-0">
-            <CommitBackLink owner={owner} repo={repo} />
-            {commit ? <CommitManifest commit={commit} owner={owner} repo={repo} /> : null}
-            {isPending && (
-              <div className="mt-4 space-y-3">
-                <Skeleton className="h-4 w-32" />
-                <Skeleton className="h-3 w-48" />
-                <Skeleton className="h-3 w-24" />
-              </div>
-            )}
-          </div>
-
-          <div className="min-w-0 px-5 py-5 @4xl/pane:px-7 @4xl/pane:py-6">
-            {isPending ? (
-              <CommitHeaderSkeleton />
-            ) : isError || !commit ? (
-              <div className="rounded-md border border-border bg-muted px-4 py-6 text-center">
-                <AlertCircle className="mx-auto mb-2 size-4 text-destructive" />
-                <p className="text-ui text-muted-foreground">Could not load this commit.</p>
-              </div>
-            ) : (
-              <CommitHeader commit={commit} />
-            )}
-          </div>
+      <header className="w-full border-b border-border">
+        <Container className="py-6">
+          {commit ? (
+            <CommitHeader commit={commit} owner={owner} repo={repo} />
+          ) : (
+            <CommitHeaderSkeleton />
+          )}
         </Container>
       </header>
 
       {isPending && <DiffLayoutSkeleton />}
 
+      {commit?.filesTruncated && (
+        <Container className="pt-4">
+          <p className="text-ui text-muted-foreground">
+            GitHub lists the first 3,000 files of a commit. This one changed more; check it out to
+            see the rest.
+          </p>
+        </Container>
+      )}
       {commit && diffFiles.length > 0 && (
         <DiffLayout
           files={diffFiles}
@@ -86,13 +120,27 @@ function CommitDetailPage() {
           repo={repo}
           headRef={commit.sha}
           baseRef={commit.parents[0]?.sha}
+          headSha={commit.sha}
+          baseSha={commit.parents[0]?.sha}
+        />
+      )}
+      {commit && diffFiles.length === 0 && (
+        <EmptyState
+          icon={FileText}
+          title="No files changed"
+          description={
+            commit.parents.length > 1
+              ? "This merge brought in its parents as they were."
+              : "This commit is empty."
+          }
+          className="py-12"
         />
       )}
 
-      {commit && diffFiles.length === 0 && (
-        <div className="border-t border-border px-4 py-8 @xl/pane:px-6">
-          <StatusMessage>No file changes in this commit.</StatusMessage>
-        </div>
+      {commit && (
+        <Container className="border-t border-border py-8">
+          <CommitComments owner={owner} repo={repo} sha={commit.sha} />
+        </Container>
       )}
     </div>
   );
@@ -102,165 +150,173 @@ function CommitDetailPage() {
 
 function CommitHeader({
   commit,
-}: {
-  commit: NonNullable<ReturnType<typeof useRepoCommit>["data"]>;
-}) {
-  const { title, paragraphs, trailers } = parseCommitMessage(commit.commit.message);
-  const keyedParagraphs = withOccurrenceKeys(paragraphs);
-  const displayAuthor = commit.author?.login ?? commit.commit.author.name;
-  const authorLogin = commit.author?.login;
-  const avatar = commit.author?.avatar_url;
-
-  return (
-    <section className="max-w-5xl">
-      <p className="mb-2 font-mono text-micro uppercase tracking-[0.16em] text-(--color-fg-faint)">
-        Commit summary
-      </p>
-      <h1 className="text-heading font-semibold leading-tight tracking-tight text-(--color-fg)">
-        {title}
-      </h1>
-
-      <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-ui text-(--color-fg-muted)">
-        {avatar ? (
-          <img
-            src={avatar}
-            alt=""
-            className="size-5 flex-shrink-0 rounded-full border border-border"
-          />
-        ) : null}
-        {authorLogin ? (
-          <ProfileLink login={authorLogin} className="font-medium text-(--color-fg)">
-            {displayAuthor}
-          </ProfileLink>
-        ) : (
-          <span className="font-medium text-(--color-fg)">{displayAuthor}</span>
-        )}
-        <span>committed {formatRelativeTime(commit.commit.author.date)}</span>
-      </div>
-
-      {paragraphs.length > 0 || trailers.length > 0 ? (
-        <div className="mt-5 max-w-[82ch] border-t border-border pt-4">
-          <div className="flex flex-col gap-3 text-body leading-6 text-(--color-fg-muted)">
-            {keyedParagraphs.map((paragraph) => (
-              <p key={paragraph.key} className="whitespace-pre-wrap">
-                {paragraph.value}
-              </p>
-            ))}
-          </div>
-
-          {trailers.length > 0 ? (
-            <dl className="mt-4 flex flex-col gap-1.5 border-l-2 border-(--color-border-strong) pl-3">
-              {trailers.map((trailer) => (
-                <div key={`${trailer.label}:${trailer.value}`} className="flex flex-wrap gap-x-2">
-                  <dt className="font-mono text-caption text-(--color-fg-faint)">
-                    {trailer.label}
-                  </dt>
-                  <dd className="font-mono text-caption text-(--color-fg-muted)">
-                    {trailer.value}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          ) : null}
-        </div>
-      ) : null}
-    </section>
-  );
-}
-
-function CommitBackLink({ owner, repo }: { owner: string; repo: string }) {
-  return (
-    <Link
-      to="/$owner/$repo/commits"
-      params={{ owner, repo }}
-      className={cn(
-        "inline-flex items-center gap-1 rounded-sm px-1 py-0.5 -ml-1",
-        "text-caption text-(--color-fg-muted) outline-none transition-colors",
-        "hover:text-(--color-fg)",
-        "focus-visible:ring-1 focus-visible:ring-(--color-focus)",
-      )}
-    >
-      <ArrowLeft className="size-3" strokeWidth={2.25} />
-      <span>All commits</span>
-    </Link>
-  );
-}
-
-function CommitManifest({
-  commit,
   owner,
   repo,
 }: {
-  commit: NonNullable<ReturnType<typeof useRepoCommit>["data"]>;
+  commit: CommitDetail;
   owner: string;
   repo: string;
 }) {
+  const { title, paragraphs, trailers } = parseCommitMessage(commit.commit.message);
+  const defaultBranch = useRepo(owner, repo).data?.default_branch;
+  const checks = useCommitChecks(owner, repo, [commit.sha])[commit.sha];
+  const { data: pulls } = useCommitPulls(owner, repo, commit.sha);
+  const { data: branches } = useCommitBranches(owner, repo, commit.sha, defaultBranch);
+  const author = commit.commit.author;
+  const committer = commit.commit.committer;
+  const committerName = commit.committer?.login ?? committer.name;
+  // Web edits and merges are committed by GitHub itself; that isn't a second person.
+  const otherCommitter =
+    committerName !== (commit.author?.login ?? author.name) && committerName !== "web-flow";
   const additions =
     commit.stats?.additions ?? commit.files.reduce((sum, file) => sum + file.additions, 0);
   const deletions =
     commit.stats?.deletions ?? commit.files.reduce((sum, file) => sum + file.deletions, 0);
 
   return (
-    <div className="mt-7 flex flex-col gap-5">
-      <ManifestFact icon={<GitCommitHorizontal className="size-3.5" />} label="Commit">
-        <ShaChip sha={commit.sha} variant="compact" className="h-6" />
-      </ManifestFact>
+    <div className="flex min-w-0 flex-col gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <h1 className="min-w-0 flex-1 basis-72 text-heading font-semibold leading-tight break-words">
+          {title}
+        </h1>
+        <Button asChild size="sm" variant="secondary">
+          <Link to="/$owner/$repo/code" params={{ owner, repo }} search={{ branch: commit.sha }}>
+            <FolderGit2 data-icon="inline-start" />
+            Browse files
+          </Link>
+        </Button>
+      </div>
 
-      <ManifestFact icon={<Files className="size-3.5" />} label="Changed">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-ui font-medium text-(--color-fg)">
-            {commit.files.length} {commit.files.length === 1 ? "file" : "files"}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-ui text-muted-foreground">
+        <span className="flex min-w-0 items-center gap-2">
+          <Avatar
+            login={commit.author?.login ?? author.name}
+            avatarUrl={commit.author?.avatar_url}
+            size="sm"
+          />
+          <Person login={commit.author?.login} name={author.name} />
+          <span title={formatFullDate(author.date)}>
+            committed {formatRelativeTime(author.date)}
           </span>
-          <ChangeStatsBadge additions={additions} deletions={deletions} />
-        </div>
-      </ManifestFact>
+        </span>
+        {otherCommitter && (
+          <span>
+            applied by <Person login={commit.committer?.login} name={committer.name} />{" "}
+            <span title={formatFullDate(committer.date)}>{formatRelativeTime(committer.date)}</span>
+          </span>
+        )}
+        {commit.commit.verification?.verified && <VerifiedMark withLabel />}
+        {checks && (
+          <Link
+            to="/$owner/$repo/actions"
+            params={{ owner, repo }}
+            className="rounded-sm outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <CheckMark state={checks} withLabel />
+          </Link>
+        )}
+      </div>
 
-      {commit.parents.length > 0 ? (
-        <ManifestFact label={commit.parents.length > 1 ? "Parents" : "Parent"}>
-          <div className="flex flex-wrap items-center gap-2">
+      {(paragraphs.length > 0 || trailers.length > 0) && (
+        <div className="flex max-w-[82ch] flex-col gap-3 text-body text-muted-foreground">
+          {paragraphs.length > 0 && (
+            <GithubMarkdown repoContext={{ owner, repo }}>{paragraphs.join("\n\n")}</GithubMarkdown>
+          )}
+          {trailers.length > 0 && (
+            <dl className="flex flex-col gap-1.5 border-l-2 border-border pl-3">
+              {trailers.map((trailer, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: labels repeat, and the order never changes.
+                <div key={`${trailer.label}${i}`} className="flex flex-wrap gap-x-2 text-caption">
+                  <dt>{trailer.label}</dt>
+                  <dd className="min-w-0 break-words text-foreground">{trailer.value}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-ui text-muted-foreground">
+        <ShaChip sha={commit.sha} variant="compact" />
+        {commit.parents.length > 0 && (
+          <span className="flex flex-wrap items-center gap-2">
+            {commit.parents.length > 1 ? `${commit.parents.length} parents` : "Parent"}
             {commit.parents.map((parent) => (
               <Link
                 key={parent.sha}
                 to="/$owner/$repo/commit/$sha"
                 params={{ owner, repo, sha: parent.sha }}
-                className={cn(
-                  "rounded-sm font-mono text-caption tabular-nums text-(--color-fg-muted)",
-                  "underline decoration-(--color-border-strong) underline-offset-[3px] outline-none transition-colors",
-                  "hover:text-(--color-fg) hover:decoration-(--color-fg-muted)",
-                  "focus-visible:ring-1 focus-visible:ring-(--color-focus)",
-                )}
+                className="rounded-sm font-mono text-caption text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-1 focus-visible:ring-ring"
               >
                 {parent.sha.slice(0, 7)}
               </Link>
             ))}
-          </div>
-        </ManifestFact>
-      ) : null}
-    </div>
-  );
-}
-
-function ManifestFact({
-  icon,
-  label,
-  children,
-}: {
-  icon?: ReactNode;
-  label: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex items-center gap-1.5 font-mono text-micro uppercase tracking-[0.14em] text-(--color-fg-faint)">
-        {icon}
-        <span>{label}</span>
+          </span>
+        )}
+        <span className="flex items-center gap-2">
+          <span className="tabular-nums">
+            {commit.files.length.toLocaleString()}
+            {commit.filesTruncated && "+"} {commit.files.length === 1 ? "file" : "files"}
+          </span>
+          <ChangeStatsBadge additions={additions} deletions={deletions} />
+        </span>
+        {branches && defaultBranch && (
+          <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+            {branches.onDefault ? "In" : `Not in ${defaultBranch}`}
+            {[
+              ...(branches.onDefault ? [defaultBranch] : []),
+              ...branches.heads.filter((name) => name !== defaultBranch),
+            ].map((name) => (
+              <Badge key={name} asChild variant="outline" className="max-w-full font-mono">
+                <Link
+                  to="/$owner/$repo/code"
+                  params={{ owner, repo }}
+                  search={{ branch: name === defaultBranch ? undefined : name }}
+                >
+                  <span className="truncate">{name}</span>
+                </Link>
+              </Badge>
+            ))}
+          </span>
+        )}
       </div>
-      <div>{children}</div>
+      {!!pulls?.length && (
+        <ul className="flex flex-col gap-1 text-ui">
+          {pulls.map((pull) => {
+            const [pullOwner = owner, pullRepo = repo] = pull.base.repo.full_name.split("/");
+            return (
+              <li key={`${pull.base.repo.full_name}#${pull.number}`} className="flex min-w-0 gap-2">
+                <span className="shrink-0 text-muted-foreground">
+                  {pull.merged_at ? "Merged in" : "Part of"}
+                </span>
+                <Link
+                  to="/$owner/$repo/pull/$number"
+                  params={{ owner: pullOwner, repo: pullRepo, number: pull.number }}
+                  className="min-w-0 truncate rounded-sm underline-offset-2 outline-none hover:underline focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  <span className="font-mono text-caption text-muted-foreground">
+                    #{pull.number}
+                  </span>{" "}
+                  {pull.title}
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </div>
   );
 }
 
-// ─── Files list ─────────────────────────────────────────────────────────────
+function Person({ login, name }: { login: string | undefined; name: string }) {
+  return login ? (
+    <ProfileLink login={login} className="font-medium text-foreground">
+      {login}
+    </ProfileLink>
+  ) : (
+    <span className="font-medium text-foreground">{name}</span>
+  );
+}
 
 // GitHub's file status includes "unchanged" and "changed" values FileDiff's
 // status variants don't render distinctly — map both onto "modified" so the
@@ -269,8 +325,6 @@ function normalizeStatus(status: CommitFile["status"]): FileStatus {
   if (status === "unchanged" || status === "changed") return "modified";
   return status;
 }
-
-// ─── Skeleton ───────────────────────────────────────────────────────────────
 
 function CommitHeaderSkeleton() {
   return (
@@ -321,15 +375,6 @@ export function parseCommitMessage(message: string): {
   const paragraphs = bodyBlocks.map(normalizeCommitParagraph);
 
   return { title, paragraphs, trailers };
-}
-
-function withOccurrenceKeys(values: string[]): Array<{ key: string; value: string }> {
-  const occurrences = new Map<string, number>();
-  return values.map((value) => {
-    const occurrence = occurrences.get(value) ?? 0;
-    occurrences.set(value, occurrence + 1);
-    return { key: `${value}\u0000${occurrence}`, value };
-  });
 }
 
 function normalizeCommitParagraph(paragraph: string): string {

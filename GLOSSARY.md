@@ -67,7 +67,7 @@ A notification you have cleared from the Inbox; it is archived, not deleted.
 _Avoid_: Dismissed, resolved, archived
 
 **Your work**:
-Pull requests that need you: those where your review is requested, then your own open ones.
+Everything open that involves you: review requests, assigned issues and pull requests, your own open pull requests, mentions, and what you viewed recently.
 _Avoid_: My PRs, assigned
 
 **Favorite**:

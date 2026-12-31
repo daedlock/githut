@@ -1,5 +1,4 @@
-import { AlertCircle, GitMerge } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
 import { Button } from "@/app/components/ui/button";
 import {
   Dialog,
@@ -9,204 +8,203 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/app/components/ui/dialog";
+import { Field, FieldLabel } from "@/app/components/ui/field";
 import { Input } from "@/app/components/ui/input";
+import { RadioGroup, RadioGroupItem } from "@/app/components/ui/radio-group";
 import { Textarea } from "@/app/components/ui/textarea";
+import { useMergeDefaults } from "@/app/features/pulls/actions";
 import type { MergeMethod } from "@/app/features/pulls/hooks";
+import { type MergeText, mergeText } from "@/app/features/pulls/lib/mergeText";
 import type { PullRequest } from "@/app/features/pulls/schemas";
 import { cn } from "@/app/lib/cn";
 import { useCanMutate } from "@/app/lib/connectivity";
+import { describeError } from "@/app/lib/github/errors";
 
-// ─── PrMergeDialog ─────────────────────────────────────────────────────────
-//
-// Merge / auto-merge confirmation modal. GitHub offers three strategies;
-// callers pass the repo-allowed subset so disabled merge methods never show.
-// Commit title/body customization is kept for merge commits, matching the
-// existing in-app behavior.
-
-export type PrMergeDialogProps = {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  pr: PullRequest;
-  onConfirm: (vars: { method: MergeMethod; commitTitle?: string; commitMessage?: string }) => void;
-  isPending?: boolean;
-  intent?: "merge" | "auto-merge" | "admin-merge";
-  allowedMethods?: MergeMethod[];
-  errorMessage?: string;
-};
-
-const DEFAULT_ALLOWED_METHODS: MergeMethod[] = ["merge", "squash", "rebase"];
-
-const METHODS: Array<{
-  id: MergeMethod;
-  label: string;
-  hint: string;
-}> = [
+const METHODS: { id: MergeMethod; label: string; hint: string; action: string }[] = [
   {
     id: "merge",
-    label: "Create a merge commit",
-    hint: "All commits from this branch will be added to the base branch via a merge commit.",
+    label: "Merge commit",
+    hint: "Keeps every commit and adds one that joins the branches.",
+    action: "Merge",
   },
   {
     id: "squash",
-    label: "Squash and merge",
-    hint: "The commits from this branch will be combined into one commit in the base branch.",
+    label: "Squash",
+    hint: "Combines all commits into one.",
+    action: "Squash and merge",
   },
   {
     id: "rebase",
-    label: "Rebase and merge",
-    hint: "The commits from this branch will be rebased and added to the base branch.",
+    label: "Rebase",
+    hint: "Adds each commit on top of the base, without a merge commit.",
+    action: "Rebase and merge",
   },
 ];
 
+export type MergeIntent = "merge" | "auto-merge" | "bypass";
+
+/** Picks the merge method and the commit text, then confirms. */
 export function PrMergeDialog({
   open,
   onOpenChange,
+  owner,
+  repo,
   pr,
-  onConfirm,
+  intent,
+  allowedMethods,
+  unmet,
   isPending,
-  intent = "merge",
-  allowedMethods = DEFAULT_ALLOWED_METHODS,
-  errorMessage,
-}: PrMergeDialogProps) {
+  error,
+  onConfirm,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  owner: string;
+  repo: string;
+  pr: PullRequest;
+  intent: MergeIntent;
+  allowedMethods: MergeMethod[];
+  /** Requirements a bypass would skip, by name. */
+  unmet: string[];
+  isPending: boolean;
+  error: unknown;
+  onConfirm: (vars: { method: MergeMethod; commitTitle?: string; commitMessage?: string }) => void;
+}) {
   const { canMutate, reason } = useCanMutate();
-  const availableMethods = useMemo(
-    () => METHODS.filter((m) => allowedMethods.includes(m.id)),
-    [allowedMethods],
-  );
-  const [method, setMethod] = useState<MergeMethod>(availableMethods[0]?.id ?? "merge");
-  const [title, setTitle] = useState(`${pr.title} (#${pr.number})`);
-  const [message, setMessage] = useState(pr.body?.trim() ?? "");
-  const isAutoMerge = intent === "auto-merge";
-  const isAdminMerge = intent === "admin-merge";
+  const defaults = useMergeDefaults(owner, repo, pr.number, open);
+  const [picked, setPicked] = useState<MergeMethod>();
+  // Only what was typed. The rest follows GitHub's text, which can change
+  // while this is open (a new commit, an edited description).
+  const [edits, setEdits] = useState<Partial<Record<"merge" | "squash", Partial<MergeText>>>>({});
 
-  useEffect(() => {
-    const next = availableMethods[0]?.id ?? "merge";
-    if (!allowedMethods.includes(method)) setMethod(next);
-  }, [allowedMethods, availableMethods, method]);
+  const methods = METHODS.filter((m) => allowedMethods.includes(m.id));
+  const method =
+    methods.find((m) => m.id === picked) ??
+    methods.find((m) => m.id === defaults.data?.method) ??
+    methods[0];
+  if (!method) return null;
 
-  const titleId = `merge-title-${pr.number}`;
-  const messageId = `merge-message-${pr.number}`;
+  const textMethod = method.id === "rebase" ? null : method.id;
+  const text = textMethod && mergeText(edits[textMethod], defaults.data?.text[textMethod]);
+  const edit = (change: Partial<MergeText>) =>
+    textMethod &&
+    setEdits((prev) => ({ ...prev, [textMethod]: { ...prev[textMethod], ...change } }));
 
-  useEffect(() => {
-    setTitle(`${pr.title} (#${pr.number})`);
-    setMessage(pr.body?.trim() ?? "");
-  }, [pr.body, pr.number, pr.title]);
-
+  const base = <span className="font-mono text-foreground">{pr.base.ref}</span>;
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl">
+    <Dialog open={open} onOpenChange={(next) => !isPending && onOpenChange(next)}>
+      <DialogContent className="sm:max-w-[560px]">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <GitMerge className="size-4 text-[var(--color-pr-merged)]" />
-            {isAutoMerge
-              ? "Enable auto-merge"
-              : isAdminMerge
-                ? "Bypass requirements and merge"
+          <DialogTitle>
+            {intent === "auto-merge"
+              ? "Merge when ready"
+              : intent === "bypass"
+                ? "Bypass rules and merge"
                 : "Merge pull request"}
           </DialogTitle>
           <DialogDescription>
-            {isAutoMerge
-              ? "GitHub will merge this pull request once all required checks and reviews pass."
-              : isAdminMerge
-                ? "This will bypass unmet checks or repository rules if your GitHub account has bypass access, close the pull request, and write the branch into"
-                : "Merging will close this pull request and write the branch into"}{" "}
-            <span className="font-mono">{pr.base.ref}</span>.
+            {intent === "auto-merge" ? (
+              <>GitHub merges this into {base} once every requirement is met.</>
+            ) : intent === "bypass" ? (
+              <>
+                This merges into {base} without waiting for:{" "}
+                {unmet.length ? unmet.join(", ").toLowerCase() : "GitHub's conflict check"}. GitHub
+                refuses if your account can't bypass.
+              </>
+            ) : (
+              <>
+                Merges <span className="font-mono text-foreground">{pr.head.ref}</span> into {base}.
+              </>
+            )}
           </DialogDescription>
         </DialogHeader>
 
-        {isAdminMerge && (
-          <div className="rounded-md border border-[color-mix(in_oklab,var(--color-warning)_40%,var(--color-border))] bg-[color-mix(in_oklab,var(--color-warning)_8%,var(--color-bg-subtle))] px-3 py-2 text-caption text-foreground">
-            This overrides unmet branch protection or repository rules on GitHub. Only proceed if
-            you intend to bypass the remaining requirements.
-          </div>
-        )}
-
-        {errorMessage && (
-          <div
-            className="flex items-start gap-2 rounded-md border border-[color-mix(in_oklab,var(--color-danger)_40%,var(--color-border))] bg-[color-mix(in_oklab,var(--color-danger)_8%,var(--color-bg-subtle))] px-3 py-2 text-caption text-foreground"
-            role="alert"
+        {methods.length > 1 && (
+          <RadioGroup
+            value={method.id}
+            onValueChange={(value) => setPicked(value as MergeMethod)}
+            aria-label="Merge method"
+            className="gap-0 overflow-hidden rounded-lg border border-border"
           >
-            <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-[var(--color-danger)]" />
-            <span>{errorMessage}</span>
-          </div>
+            {methods.map((m) => (
+              <label
+                key={m.id}
+                htmlFor={`merge-method-${m.id}`}
+                className={cn(
+                  "flex cursor-pointer items-start gap-2.5 border-border px-3 py-2 transition-colors not-first:border-t",
+                  m.id === method.id ? "bg-accent" : "hover:bg-muted",
+                )}
+              >
+                <RadioGroupItem id={`merge-method-${m.id}`} value={m.id} className="mt-0.5" />
+                <span className="flex min-w-0 flex-col">
+                  <span className="text-ui font-medium text-foreground">{m.label}</span>
+                  <span className="text-caption text-muted-foreground">{m.hint}</span>
+                </span>
+              </label>
+            ))}
+          </RadioGroup>
         )}
 
-        <div className="flex flex-col gap-2">
-          {availableMethods.map((m) => (
-            <label
-              key={m.id}
-              className={cn(
-                "flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2",
-                "outline-none transition-colors",
-                method === m.id
-                  ? "border-primary bg-[var(--color-bg-sunken)]"
-                  : "border-border hover:bg-[var(--color-bg-sunken)]",
-              )}
-            >
-              <input
-                type="radio"
-                name="merge-method"
-                value={m.id}
-                checked={method === m.id}
-                onChange={() => setMethod(m.id)}
-                className="mt-1 accent-[var(--color-brand)]"
-              />
-              <div className="min-w-0 flex-1">
-                <div className="text-body font-medium text-foreground">{m.label}</div>
-                <div className="text-caption text-muted-foreground">{m.hint}</div>
-              </div>
-            </label>
-          ))}
-        </div>
-
-        {method === "merge" && (
-          <div className="flex flex-col gap-2">
-            <label htmlFor={titleId} className="text-caption font-medium text-foreground">
-              Commit title
+        {text && (
+          <>
+            <Field>
+              <FieldLabel htmlFor="merge-title">Commit title</FieldLabel>
               <Input
-                id={titleId}
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                className="mt-1"
+                id="merge-title"
+                value={text.title ?? ""}
+                placeholder={defaults.isPending ? "Loading" : `${pr.title} (#${pr.number})`}
+                onChange={(e) => edit({ title: e.target.value })}
               />
-            </label>
-            <label htmlFor={messageId} className="text-caption font-medium text-foreground">
-              Commit message
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="merge-message">Commit message</FieldLabel>
               <Textarea
-                id={messageId}
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
-                rows={4}
-                className="mt-1 max-h-48 overflow-y-auto font-mono text-caption"
+                id="merge-message"
+                value={text.body ?? ""}
+                placeholder={
+                  defaults.isPending
+                    ? "Loading"
+                    : text.body === undefined
+                      ? "GitHub writes one if you leave this empty"
+                      : "Optional"
+                }
+                onChange={(e) => edit({ body: e.target.value })}
+                rows={5}
+                className="max-h-60 overflow-y-auto font-mono text-code"
               />
-            </label>
-          </div>
+            </Field>
+          </>
+        )}
+
+        {error != null && (
+          <p role="alert" className="text-ui text-destructive">
+            {describeError(error)}
+          </p>
         )}
 
         <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={isPending}>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isPending}>
             Cancel
           </Button>
           <Button
+            variant={intent === "bypass" ? "destructive" : "default"}
+            disabled={isPending || !canMutate || (textMethod !== null && defaults.isPending)}
+            title={reason}
             onClick={() =>
               onConfirm({
-                method,
-                commitTitle: method === "merge" ? title : undefined,
-                commitMessage: method === "merge" ? message : undefined,
+                method: method.id,
+                // An empty title makes GitHub write its own, as it does on its site.
+                commitTitle: text?.title?.trim() || undefined,
+                // Undefined does the same here; an empty message would stay empty.
+                commitMessage: text?.body,
               })
             }
-            disabled={isPending || !canMutate}
-            title={reason}
           >
-            {isPending
-              ? isAutoMerge
-                ? "Enabling…"
-                : "Merging…"
-              : isAutoMerge
-                ? "Enable auto-merge"
-                : isAdminMerge
-                  ? `Bypass and ${method}`
-                  : `Confirm ${method}`}
+            {intent === "auto-merge"
+              ? "Merge when ready"
+              : intent === "bypass"
+                ? `Bypass and ${method.action.toLowerCase()}`
+                : method.action}
           </Button>
         </DialogFooter>
       </DialogContent>

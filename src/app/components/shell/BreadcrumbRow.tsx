@@ -1,14 +1,13 @@
-import {
-  CodeIcon,
-  GitCommitIcon,
-  GitPullRequestIcon,
-  IssueOpenedIcon,
-  PlayIcon,
-  ProjectIcon,
-} from "@primer/octicons-react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { CheckCircle2, ChevronDown, CircleDot, CircleSlash, GitBranch } from "lucide-react";
-import { type MouseEvent, memo, type ReactNode } from "react";
+import {
+  CheckCircle2,
+  ChevronDown,
+  CircleDot,
+  CircleSlash,
+  FolderKanban,
+  GitBranch,
+} from "lucide-react";
+import { type MouseEvent, memo, type ReactNode, useState } from "react";
 
 import { OpenInGithubLink } from "@/app/components/OpenInGithubLink";
 import { RepoMark } from "@/app/components/shell/RepoMark";
@@ -20,15 +19,20 @@ import {
   type PickerStatus,
   SiblingPicker,
 } from "@/app/components/shell/SiblingPicker";
-import { TONE_CLASS, useTabDisplay } from "@/app/components/shell/TabStrip";
+import {
+  TONE_CLASS,
+  useCachedProjectItemLabel,
+  useTabDisplay,
+} from "@/app/components/shell/TabStrip";
 import { Button } from "@/app/components/ui/button";
 import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
-import { issueKeys, repoIssuesQueryOptions } from "@/app/features/issues/hooks";
+import { issueDetailQueryOptions, repoIssuesQueryOptions } from "@/app/features/issues/hooks";
 import { PrStateIcon } from "@/app/features/pulls/components/PrStatePill";
-import { pullsKeys, pullsQueryOptions } from "@/app/features/pulls/hooks";
+import { prDetailQueryOptions, pullsQueryOptions } from "@/app/features/pulls/hooks";
 import { useYourRepositories } from "@/app/hooks/sidebarRepositories";
+import { useDebouncedValue } from "@/app/hooks/useDebouncedValue";
 import { useRepo } from "@/app/hooks/useRepo";
-import { repoBranchesQueryOptions } from "@/app/hooks/useRepoBranches";
+import { useRefSearch } from "@/app/hooks/useRepoRefs";
 import {
   type Breadcrumbs,
   branchOf,
@@ -36,13 +40,12 @@ import {
   type CrumbItem,
   type NumberedItem,
   repoSwitchHref,
-  sectionHref,
   siblingItemHref,
   withBranch,
 } from "@/app/lib/breadcrumbs";
 import { cn } from "@/app/lib/cn";
 import { navigateTab, openInNewTab, openToSide } from "@/app/lib/tabActions";
-import { getTabMeta, type RepoSection } from "@/app/lib/tabMeta";
+import { getTabMeta } from "@/app/lib/tabMeta";
 import { useAuthStore } from "@/app/stores/auth";
 import { hrefPathname, type Island, selectedTab, type Tab } from "@/app/workspace/model";
 
@@ -50,22 +53,13 @@ import { hrefPathname, type Island, selectedTab, type Tab } from "@/app/workspac
 //
 // The island's "you are here" line, under its tabs:
 //
-//   [mark] owner / repo ⌄ › Section ⌄ › #n Title ⌄        ⎇ branch ⌄  ↗
+//   [mark] owner / repo ⌄ › #n Title ⌄    ⎇ branch ⌄  ↗
 //
-// Crumbs are links that navigate the island's selected tab (⇧-click new tab
+// The repo's sections are the row below (RepoNav). Crumbs are links that navigate the island's selected tab (⇧-click new tab
 // and ⌥-click to the side come from TabShortcuts, like any in-app link).
 // Each chevron lists the crumb's siblings (SiblingPicker). The branch chip
 // shows on branch-aware pages only. Unfocused islands dim the row; narrow
 // islands (container ≤480px) drop the owner, the item title and the branch.
-
-const SECTIONS: readonly { id: RepoSection; label: string; icon: typeof CodeIcon }[] = [
-  { id: "code", label: "Code", icon: CodeIcon },
-  { id: "commits", label: "Commits", icon: GitCommitIcon },
-  { id: "pulls", label: "Pull requests", icon: GitPullRequestIcon },
-  { id: "issues", label: "Issues", icon: IssueOpenedIcon },
-  { id: "projects", label: "Projects", icon: ProjectIcon },
-  { id: "actions", label: "Actions", icon: PlayIcon },
-];
 
 export const BreadcrumbRow = memo(function BreadcrumbRow({
   island,
@@ -119,7 +113,6 @@ type Open = (href: string, mode: OpenMode) => void;
 
 function RepoTrail({ tab, crumbs, open }: { tab: Tab; crumbs: Breadcrumbs; open: Open }) {
   const [owner, name] = crumbs.repo.split("/") as [string, string];
-  const section = SECTIONS.find((s) => s.id === crumbs.section)!;
   const { item } = crumbs;
 
   return (
@@ -133,28 +126,6 @@ function RepoTrail({ tab, crumbs, open }: { tab: Tab; crumbs: Breadcrumbs; open:
           </span>
         </Crumb>
         <RepoPicker tab={tab} repo={crumbs.repo} open={open} />
-      </CrumbGroup>
-      <Separator />
-      <CrumbGroup>
-        <Crumb href={crumbs.sectionHref} current={!item} open={open}>
-          <span className="truncate">{section.label}</span>
-        </Crumb>
-        <SiblingPicker
-          label="Switch section"
-          placeholder="Go to section…"
-          items={SECTIONS.map((s) => ({
-            href: sectionHref(crumbs.repo, s.id),
-            text: s.label,
-            current: s.id === crumbs.section,
-            content: (
-              <>
-                <s.icon aria-hidden size={16} className="text-muted-foreground" />
-                <PickerLabel>{s.label}</PickerLabel>
-              </>
-            ),
-          }))}
-          onPick={open}
-        />
       </CrumbGroup>
       {item && (
         <>
@@ -174,6 +145,14 @@ function RepoTrail({ tab, crumbs, open }: { tab: Tab; crumbs: Breadcrumbs; open:
 /** A project page: `Projects › Hushbox`, the project's title from the tab label. */
 function ProjectCrumbs({ tab, open }: { tab: Tab; open: Open }) {
   const display = useTabDisplay(tab.href, tab.id);
+  // An open item (Linear-style page) adds itself to the trail; the project
+  // crumb then leads back to the view.
+  const itemLabel = useCachedProjectItemLabel(tab.href);
+  const viewHref = (() => {
+    const url = new URL(tab.href, "http://local");
+    url.searchParams.delete("item");
+    return `${url.pathname}${url.search}`;
+  })();
   return (
     <>
       <CrumbGroup>
@@ -184,19 +163,34 @@ function ProjectCrumbs({ tab, open }: { tab: Tab; open: Open }) {
             e.preventDefault();
             open("/projects", e.shiftKey ? "tab" : e.altKey ? "side" : "here");
           }}
-          className="flex h-6 items-center gap-1.5 rounded-md px-1.5 outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-foreground/15"
+          className="flex h-6 items-center gap-1.5 rounded-md px-1.5 outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
         >
-          <ProjectIcon aria-hidden className="size-3.5 shrink-0" />
+          <FolderKanban aria-hidden className="size-3.5 shrink-0" />
           Projects
         </a>
       </CrumbGroup>
       <Separator />
-      <span
-        aria-current="page"
-        className="flex h-6 min-w-0 items-center px-1.5 font-medium text-foreground"
-      >
-        <span className="truncate">{display.label}</span>
-      </span>
+      {itemLabel ? (
+        <>
+          <Crumb href={viewHref} current={false} open={open}>
+            <span className="truncate">{display.label}</span>
+          </Crumb>
+          <Separator />
+          <span
+            aria-current="page"
+            className="flex h-6 min-w-0 items-center px-1.5 font-medium text-foreground"
+          >
+            <span className="truncate">{itemLabel}</span>
+          </span>
+        </>
+      ) : (
+        <span
+          aria-current="page"
+          className="flex h-6 min-w-0 items-center px-1.5 font-medium text-foreground"
+        >
+          <span className="truncate">{display.label}</span>
+        </span>
+      )}
     </>
   );
 }
@@ -245,12 +239,17 @@ function Separator() {
 function Crumb({
   href,
   current,
+  label,
   open,
+  className,
   children,
 }: {
   href: string;
   current: boolean;
+  /** Names the link when its text can be hidden. */
+  label?: string;
   open: Open;
+  className?: string;
   children: ReactNode;
 }) {
   const onClick = (e: MouseEvent<HTMLAnchorElement>) => {
@@ -261,11 +260,13 @@ function Crumb({
   return (
     <a
       href={href}
+      aria-label={label}
       aria-current={current ? "page" : undefined}
       onClick={onClick}
       className={cn(
         "flex h-6 min-w-0 items-center gap-1.5 rounded-md pr-1 pl-1.5 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
         current && "font-medium text-foreground",
+        className,
       )}
     >
       {children}
@@ -317,13 +318,18 @@ function ItemCrumb({ tab, repo, item }: { tab: Tab; repo: string; item: CrumbIte
  */
 function TitlePlaceholder({ repo, item }: { repo: string; item: NumberedItem }) {
   const [owner, name] = repo.split("/") as [string, string];
-  const detail = useQuery({
-    queryKey:
-      item.kind === "pull"
-        ? pullsKeys.detail(owner, name, item.number)
-        : issueKeys.detail(owner, name, item.number),
+  // Options with their queryFn: a refetch may run through this observer.
+  const pull = useQuery({
+    ...prDetailQueryOptions(owner, name, item.number),
     enabled: false,
+    subscribed: item.kind === "pull",
   });
+  const issue = useQuery({
+    ...issueDetailQueryOptions(owner, name, item.number),
+    enabled: false,
+    subscribed: item.kind === "issue",
+  });
+  const detail = item.kind === "pull" ? pull : issue;
   if (detail.isError || detail.fetchStatus === "paused") return null;
   return (
     <SkeletonGroup label="Loading title" className="@max-[480px]:hidden">
@@ -379,7 +385,11 @@ function BranchItems(p: {
   actions: boolean;
   render: Render;
 }) {
-  return p.render(useBranchItems(p.tab, p.repo, p.defaultBranch, p.shown, p.actions));
+  // GitHub does the searching, so every branch is within reach.
+  const [search, setSearch] = useState("");
+  const query = useDebouncedValue(search.trim(), 200);
+  const data = useBranchItems(p.tab, p.repo, p.defaultBranch, p.shown, p.actions, query);
+  return p.render({ ...data, onSearch: setSearch });
 }
 
 /**
@@ -616,13 +626,14 @@ function useBranchItems(
   defaultBranch: string | undefined,
   shown: string | null | undefined,
   actions: boolean,
+  search: string,
 ): PickerData {
   const [owner, name] = repo.split("/") as [string, string];
-  const signedIn = useAuthStore((s) => !!s.token);
-  const query = useQuery({ ...repoBranchesQueryOptions(owner, name), enabled: signedIn });
-  const names = [...new Set([defaultBranch, ...(query.data ?? []).map((b) => b.name)])].filter(
-    (n): n is string => !!n,
-  );
+  const query = useRefSearch(owner, name, "branch", search);
+  const found = query.data?.names ?? [];
+  // The default and current branches are listed even when they sort past the first page.
+  const lead = search ? [] : [defaultBranch, shown];
+  const names = [...new Set([...lead, ...found])].filter((n): n is string => !!n);
   const items: PickerItem[] = names.map((n) => ({
     href: withBranch(tab.href, n === defaultBranch && !actions ? null : n),
     text: n,
@@ -634,7 +645,7 @@ function useBranchItems(
       </>
     ),
   }));
-  if (actions) {
+  if (actions && !search) {
     items.unshift({
       href: withBranch(tab.href, null),
       text: "All branches",
@@ -644,7 +655,8 @@ function useBranchItems(
   }
   return {
     items: query.data ? items : [],
-    status: statusOf(query, query.data?.length ?? 0),
+    status: statusOf(query, found.length),
     onRetry: () => void query.refetch(),
+    more: Math.max(0, (query.data?.total ?? 0) - found.length),
   };
 }

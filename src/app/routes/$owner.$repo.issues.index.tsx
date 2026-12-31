@@ -1,29 +1,25 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { RepoIssuesPage } from "@/app/features/issues/RepoIssuesPage";
+import { createFileRoute } from "@tanstack/react-router";
+import { IssueListPage } from "@/app/features/issues/IssueListPage";
+import { prefetchIssueList } from "@/app/features/issues/list";
+import { issueSearchSchema, resolveListFilters } from "@/app/features/issues/search";
 
 export const Route = createFileRoute("/$owner/$repo/issues/")({
-  component: IssuesListRoute,
+  validateSearch: issueSearchSchema,
+  loaderDeps: ({ search }) => search,
+  loader: ({ context, params, deps }) => {
+    void prefetchIssueList(
+      context.queryClient,
+      params.owner,
+      params.repo,
+      resolveListFilters(deps),
+    );
+  },
+  component: IssueListRoute,
 });
 
-function IssuesListRoute() {
+function IssueListRoute() {
   const { owner, repo } = Route.useParams();
-  const navigate = useNavigate({ from: Route.fullPath });
-
   return (
-    <RepoIssuesPage
-      owner={owner}
-      repo={repo}
-      onBackToList={() => navigate({ to: "/$owner/$repo/issues", params: { owner, repo } })}
-      onIssueCreated={(number) =>
-        navigate({ to: "/$owner/$repo/issues/$number", params: { owner, repo, number } })
-      }
-      onIssueIsPullRequest={(number) =>
-        navigate({
-          to: "/$owner/$repo/pull/$number",
-          params: { owner, repo, number },
-          replace: true,
-        })
-      }
-    />
+    <IssueListPage key={`${owner}/${repo}`} owner={owner} repo={repo} search={Route.useSearch()} />
   );
 }

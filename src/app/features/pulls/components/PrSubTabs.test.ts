@@ -14,10 +14,10 @@ describe("pull request subnavigation", () => {
     ).toBe("checks");
   });
 
-  test("does not mark a detail tab active for the separate review workspace", () => {
-    expect(
-      getActivePrSubTab("/getnickai/nickai-app/pr/586", "getnickai", "nickai-app", 586),
-    ).toBeNull();
+  test("marks Files changed active on the diff page, and nothing for another pull request", () => {
+    expect(getActivePrSubTab("/getnickai/nickai-app/pr/586", "getnickai", "nickai-app", 586)).toBe(
+      "files",
+    );
     expect(
       getActivePrSubTab("/getnickai/nickai-app/pull/587", "getnickai", "nickai-app", 586),
     ).toBeNull();

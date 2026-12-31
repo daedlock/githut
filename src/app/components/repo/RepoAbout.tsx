@@ -1,26 +1,37 @@
+import { Link } from "@tanstack/react-router";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  BookOpen,
+  Building2,
   ExternalLink,
+  Eye,
+  GitBranch,
   GitFork,
   Globe,
   Info,
   Languages as LanguagesIcon,
+  LayoutTemplate,
+  Lock,
+  type LucideIcon,
   Scale,
   Tag,
   Users,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { LanguageBar } from "@/app/components/repo/LanguageBar";
+import { releasePath } from "@/app/components/repo/repoPaths";
 import { Avatar } from "@/app/components/ui/avatar";
 import { Badge } from "@/app/components/ui/badge";
 import { Card } from "@/app/components/ui/card";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { ProfileLink } from "@/app/components/user/ProfileLink";
 import type { Repo } from "@/app/hooks/useRepo";
-import type { Contributor } from "@/app/hooks/useRepoContributors";
+import { type Contributor, useContributorCount } from "@/app/hooks/useRepoContributors";
 import type { LanguageShare } from "@/app/hooks/useRepoLanguages";
-import type { Release } from "@/app/hooks/useRepoReleases";
+import { useRefCounts } from "@/app/hooks/useRepoRefs";
+import { useLatestRelease, useRepoReleases } from "@/app/hooks/useRepoReleases";
 import { cn } from "@/app/lib/cn";
+import { formatRelativeTime } from "@/app/lib/time";
 
 const SECTION_SPRING = { type: "spring" as const, stiffness: 540, damping: 30, mass: 0.5 };
 
@@ -28,23 +39,19 @@ export function RepoAbout({
   repo,
   languages,
   languagesPending,
-  releases,
-  releasesPending,
   contributors,
   contributorsPending,
 }: {
   repo: Repo | undefined;
   languages: LanguageShare[] | undefined;
   languagesPending: boolean;
-  releases: Release[] | undefined;
-  releasesPending: boolean;
   contributors: Contributor[] | undefined;
   contributorsPending: boolean;
 }) {
   return (
     <aside className="flex flex-col gap-3">
       <AboutCard repo={repo} />
-      <ReleasesCard releases={releases} pending={releasesPending} repo={repo} />
+      {repo && <ReleasesCard owner={repo.owner.login} repo={repo.name} />}
       <ContributorsCard contributors={contributors} pending={contributorsPending} repo={repo} />
       <LanguagesCard languages={languages} pending={languagesPending} />
     </aside>
@@ -63,7 +70,9 @@ function AboutCard({ repo }: { repo: Repo | undefined }) {
         {repo ? (
           <>
             {repo.description && (
-              <p className="text-caption leading-snug text-foreground">{repo.description}</p>
+              <p className="text-caption leading-snug break-words text-foreground">
+                {repo.description}
+              </p>
             )}
 
             {repo.homepage && (
@@ -73,50 +82,66 @@ function AboutCard({ repo }: { repo: Repo | undefined }) {
                 rel="noopener noreferrer"
                 className="inline-flex min-w-0 items-center gap-1.5 text-caption text-muted-foreground transition-colors hover:text-foreground"
               >
-                <Globe className="size-3 flex-shrink-0" />
+                <Globe className="size-3 shrink-0" />
                 <span className="truncate">{repo.homepage.replace(/^https?:\/\//, "")}</span>
-                <ExternalLink className="size-2.5 flex-shrink-0 opacity-60" />
+                <ExternalLink className="size-2.5 shrink-0 opacity-60" />
               </a>
             )}
 
             {repo.topics.length > 0 && (
               <div className="flex flex-wrap gap-1">
                 {repo.topics.map((t) => (
-                  <Badge
-                    key={t}
-                    variant="secondary"
-                    className="font-mono text-micro tracking-tight"
-                  >
-                    {t}
+                  <Badge key={t} asChild variant="secondary" className="text-micro">
+                    <a
+                      href={`https://github.com/topics/${encodeURIComponent(t)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {t}
+                    </a>
                   </Badge>
                 ))}
               </div>
             )}
 
             {parent && (
-              <a
-                href={parent.html_url}
-                target="_blank"
-                rel="noopener noreferrer"
+              <Link
+                to="/$owner/$repo/code"
+                params={{ owner: parent.owner.login, repo: parent.name }}
                 className="group/forkrow flex min-w-0 items-center gap-1.5 text-caption text-muted-foreground hover:text-foreground transition-colors"
               >
-                <GitFork className="size-3 flex-shrink-0 text-[var(--color-fg-faint)]" />
-                <span className="flex-shrink-0">forked from</span>
+                <GitFork className="size-3 shrink-0 text-muted-foreground" />
+                <span className="shrink-0">forked from</span>
                 <span className="truncate text-foreground/85 group-hover/forkrow:underline underline-offset-2">
                   {parent.full_name}
                 </span>
-              </a>
+              </Link>
             )}
 
             {repo.license && (
               <div className="flex items-center gap-1.5 text-caption text-muted-foreground">
-                <Scale className="size-3 flex-shrink-0 text-[var(--color-fg-faint)]" />
+                <Scale className="size-3 shrink-0 text-muted-foreground" />
                 <span className="text-foreground/85">
                   {repo.license.spdx_id ?? repo.license.name}
                 </span>
                 <span>license</span>
               </div>
             )}
+
+            {repo.template_repository && (
+              <div className="flex min-w-0 items-center gap-1.5 text-caption text-muted-foreground">
+                <LayoutTemplate className="size-3 shrink-0" />
+                <span className="shrink-0">made from</span>
+                <Link
+                  to={`/${repo.template_repository.full_name}/code` as string}
+                  className="truncate text-foreground/85 underline-offset-2 hover:underline"
+                >
+                  {repo.template_repository.full_name}
+                </Link>
+              </div>
+            )}
+
+            <RepoFacts repo={repo} />
           </>
         ) : (
           <div className="flex flex-col gap-2">
@@ -130,87 +155,124 @@ function AboutCard({ repo }: { repo: Repo | undefined }) {
   );
 }
 
+const VISIBILITY: Record<string, { icon: LucideIcon; label: string }> = {
+  public: { icon: BookOpen, label: "Public" },
+  private: { icon: Lock, label: "Private" },
+  internal: { icon: Building2, label: "Internal" },
+};
+
+function RepoFacts({ repo }: { repo: Repo }) {
+  const owner = repo.owner.login;
+  const counts = useRefCounts(owner, repo.name);
+  const visibility = VISIBILITY[repo.visibility ?? (repo.private ? "private" : "public")];
+  const Icon = visibility?.icon ?? BookOpen;
+  const link = "underline-offset-2 hover:text-foreground hover:underline";
+  return (
+    <ul className="flex flex-col gap-1.5 text-caption text-muted-foreground *:flex *:items-center *:gap-1.5">
+      <li>
+        <Icon className="size-3 shrink-0" />
+        {visibility?.label}
+        {repo.archived && ", archived"}
+        {repo.is_template && ", template"}
+      </li>
+      {repo.subscribers_count !== undefined && (
+        <li>
+          <Eye className="size-3 shrink-0" />
+          {plural(repo.subscribers_count, "watcher")}
+        </li>
+      )}
+      <li>
+        <GitFork className="size-3 shrink-0" />
+        <a
+          href={`${repo.html_url}/forks`}
+          target="_blank"
+          rel="noreferrer"
+          className={link}
+          title="Open on GitHub"
+        >
+          {plural(repo.forks_count, "fork")}
+        </a>
+      </li>
+      {counts.data && (
+        <li>
+          <GitBranch className="size-3 shrink-0" />
+          <span>
+            <Link to="/$owner/$repo/branches" params={{ owner, repo: repo.name }} className={link}>
+              {plural(counts.data.branches, "branch", "branches")}
+            </Link>
+            {", "}
+            <Link to="/$owner/$repo/tags" params={{ owner, repo: repo.name }} className={link}>
+              {plural(counts.data.tags, "tag")}
+            </Link>
+          </span>
+        </li>
+      )}
+    </ul>
+  );
+}
+
+function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count.toLocaleString()} ${count === 1 ? one : many}`;
+}
+
 // ─── Releases ─────────────────────────────────────────────────────────────
 
-function ReleasesCard({
-  releases,
-  pending,
-  repo,
-}: {
-  releases: Release[] | undefined;
-  pending: boolean;
-  repo: Repo | undefined;
-}) {
-  if (!pending && (!releases || releases.length === 0)) return null;
+function ReleasesCard({ owner, repo }: { owner: string; repo: string }) {
+  const latest = useLatestRelease(owner, repo);
+  const recent = useRepoReleases(owner, repo);
+  const counts = useRefCounts(owner, repo);
+  const total = counts.data?.releases ?? 0;
 
-  const latest = releases?.[0];
-  const rest = releases?.slice(1, 4) ?? [];
+  if (counts.isPending)
+    return (
+      <Card variant="muted" className="flex flex-col p-3">
+        <SectionHeader icon={<Tag className="size-3" />} title="Releases" />
+        <div className="mt-2 flex flex-col gap-1.5">
+          <Skeleton className="h-3.5 w-3/5" />
+          <Skeleton className="h-3 w-2/5" />
+        </div>
+      </Card>
+    );
+  if (!total) return null;
+
+  const current = latest.data;
+  // Drafts sit first in GitHub's list, but nobody else can see them.
+  const rest = (recent.data ?? []).filter((r) => !r.draft && r.id !== current?.id).slice(0, 3);
+  const row =
+    "-mx-1 flex min-w-0 items-baseline justify-between gap-2 rounded-md px-1 py-0.5 text-caption outline-none transition-colors hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring";
 
   return (
     <Card variant="muted" className="flex flex-col p-3">
       <SectionHeader
         icon={<Tag className="size-3" />}
         title="Releases"
-        meta={releases ? releases.length.toString() : undefined}
-        href={repo ? `https://github.com/${repo.full_name}/releases` : undefined}
+        meta={total.toLocaleString()}
+        to={`/${owner}/${repo}/releases`}
       />
-
-      <div className="mt-2">
-        {pending && !releases ? (
-          <div className="flex flex-col gap-1.5">
-            <Skeleton className="h-3.5 w-3/5" />
-            <Skeleton className="h-3 w-2/5" />
-          </div>
-        ) : latest ? (
-          <div className="flex flex-col gap-1.5">
-            <a
-              href={latest.html_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="group/release -mx-1 flex flex-col gap-0.5 rounded-md px-1 py-0.5 transition-colors hover:bg-[color-mix(in_oklab,var(--color-bg-sunken)_70%,transparent)]"
+      <ul className="mt-2 flex flex-col gap-0.5">
+        {[...(current ? [current] : []), ...rest].map((release) => (
+          <li key={release.id}>
+            <Link
+              to={releasePath(owner, repo, release.tag_name) as string}
+              className={row}
+              title={release.name ?? release.tag_name}
             >
-              <div className="flex min-w-0 items-center gap-1.5">
-                <span className="inline-flex size-1.5 flex-shrink-0 rounded-full bg-[var(--color-success)]" />
-                <span className="truncate font-mono text-caption text-foreground group-hover/release:underline underline-offset-2">
-                  {latest.tag_name}
-                </span>
-                <span className="ml-auto flex-shrink-0 text-caption font-medium text-[var(--color-success)]">
-                  Latest
-                </span>
-              </div>
-              {latest.published_at && (
-                <span className="text-caption text-muted-foreground">
-                  {relativeTime(latest.published_at)}
+              <span className="truncate font-mono text-foreground">{release.tag_name}</span>
+              {release.id === current?.id && (
+                <span className="shrink-0 font-medium text-success">Latest</span>
+              )}
+              {release.prerelease && (
+                <span className="shrink-0 text-muted-foreground">Pre-release</span>
+              )}
+              {release.published_at && (
+                <span className="ml-auto shrink-0 text-muted-foreground">
+                  {formatRelativeTime(release.published_at)}
                 </span>
               )}
-            </a>
-
-            {rest.length > 0 && (
-              <ul className="flex flex-col">
-                {rest.map((r) => (
-                  <li key={r.id}>
-                    <a
-                      href={r.html_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="group/r -mx-1 flex items-baseline justify-between gap-2 rounded-md px-1 py-0.5 transition-colors hover:bg-[color-mix(in_oklab,var(--color-bg-sunken)_70%,transparent)]"
-                    >
-                      <span className="truncate font-mono text-caption text-foreground/80 group-hover/r:underline underline-offset-2">
-                        {r.tag_name}
-                      </span>
-                      {r.published_at && (
-                        <span className="flex-shrink-0 text-caption text-muted-foreground">
-                          {relativeTime(r.published_at)}
-                        </span>
-                      )}
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        ) : null}
-      </div>
+            </Link>
+          </li>
+        ))}
+      </ul>
     </Card>
   );
 }
@@ -232,6 +294,7 @@ function ContributorsCard({
   repo: Repo | undefined;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const { data: count } = useContributorCount(repo?.owner.login ?? "", repo?.name ?? "");
 
   const [animateChanges, setAnimateChanges] = useState(false);
 
@@ -267,11 +330,7 @@ function ContributorsCard({
       <SectionHeader
         icon={<Users className="size-3" />}
         title="Contributors"
-        meta={
-          contributors
-            ? `${contributors.length}${contributors.length === 30 ? "+" : ""}`
-            : undefined
-        }
+        meta={count?.toLocaleString()}
         href={repo ? `https://github.com/${repo.full_name}/graphs/contributors` : undefined}
       />
 
@@ -323,7 +382,7 @@ function ContributorsCard({
                         ) : (
                           <span
                             title={`${c.contributions} commits (anonymous)`}
-                            className="flex size-6 items-center justify-center rounded-full bg-[var(--color-bg-sunken)] font-mono text-micro text-muted-foreground ring-2 ring-(--color-bg-subtle)"
+                            className="flex size-6 items-center justify-center rounded-full bg-accent font-mono text-micro text-muted-foreground ring-2 ring-(--color-bg-subtle)"
                           >
                             ?
                           </span>
@@ -343,11 +402,11 @@ function ContributorsCard({
                         transition={animateChanges ? SECTION_SPRING : { duration: 0 }}
                         className={cn(
                           "relative flex size-6 items-center justify-center rounded-full",
-                          "bg-(--color-bg-sunken) text-foreground/85",
+                          "bg-accent text-foreground/85",
                           "ring-2 ring-(--color-bg-subtle)",
-                          "font-mono text-[10px] font-medium tabular-nums",
-                          "hover:bg-(--color-bg-sunken)/70 hover:text-foreground hover:scale-110 hover:z-10",
-                          "transition-all outline-none focus-visible:ring-(--color-focus)",
+                          "font-mono text-micro font-medium tabular-nums",
+                          "hover:bg-accent/70 hover:text-foreground hover:scale-110 hover:z-10",
+                          "transition-all outline-none focus-visible:ring-ring",
                         )}
                         aria-label={`Show ${remaining} more contributors`}
                       >
@@ -366,7 +425,7 @@ function ContributorsCard({
                 className={cn(
                   "self-start text-caption font-medium text-muted-foreground",
                   "transition-colors hover:text-foreground",
-                  "outline-none focus-visible:ring-1 focus-visible:ring-(--color-focus) rounded-sm",
+                  "outline-none focus-visible:ring-1 focus-visible:ring-ring rounded-sm",
                 )}
               >
                 Show less
@@ -421,11 +480,13 @@ function SectionHeader({
   title,
   meta,
   href,
+  to,
 }: {
   icon: React.ReactNode;
   title: string;
   meta?: string;
   href?: string;
+  to?: string;
 }) {
   const inner = (
     <>
@@ -434,32 +495,26 @@ function SectionHeader({
       {meta && <span className="text-caption tabular-nums text-muted-foreground">{meta}</span>}
     </>
   );
+  if (to)
+    return (
+      <Link
+        to={to}
+        className="flex items-center gap-1.5 rounded-sm outline-none transition-colors hover:[&_*]:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+      >
+        {inner}
+      </Link>
+    );
   if (href) {
     return (
       <a
         href={href}
         target="_blank"
         rel="noopener noreferrer"
-        className="group/sec flex items-center gap-1.5 outline-none transition-colors hover:[&_*]:text-foreground focus-visible:rounded-sm focus-visible:ring-1 focus-visible:ring-[var(--color-focus)]"
+        className="group/sec flex items-center gap-1.5 outline-none transition-colors hover:[&_*]:text-foreground focus-visible:rounded-sm focus-visible:ring-1 focus-visible:ring-ring"
       >
         {inner}
       </a>
     );
   }
   return <div className="flex items-center gap-1.5">{inner}</div>;
-}
-
-function relativeTime(iso: string): string {
-  const diff = Date.now() - new Date(iso).getTime();
-  const secs = Math.floor(diff / 1000);
-  if (secs < 60) return "just now";
-  const mins = Math.floor(secs / 60);
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d ago`;
-  const months = Math.floor(days / 30);
-  if (months < 12) return `${months}mo ago`;
-  return `${Math.floor(months / 12)}y ago`;
 }

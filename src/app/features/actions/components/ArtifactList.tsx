@@ -1,94 +1,135 @@
-import { Archive, Download } from "lucide-react";
+import { Archive, Download, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { toast } from "sonner";
 import { Button } from "@/app/components/ui/button";
-import type { Artifact } from "@/app/features/actions/schemas";
+import { ConfirmDialog } from "@/app/components/ui/confirm-dialog";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/app/components/ui/tooltip";
 import { cn } from "@/app/lib/cn";
-import { formatRelativeTime } from "@/app/lib/time";
+import { formatFullDate, formatRelativeTime } from "@/app/lib/time";
+import { useActionsAccess } from "../hooks";
+import { downloadArtifact } from "../lib/download";
+import { formatBytes, formatUntil } from "../lib/format";
+import { useDeleteArtifact } from "../mutations";
+import type { Artifact, WorkflowRun } from "../schemas";
 
-export type ArtifactListProps = {
+export function ArtifactList({
+  owner,
+  repo,
+  run,
+  artifacts,
+}: {
+  owner: string;
+  repo: string;
+  run: WorkflowRun;
   artifacts: Artifact[];
-  runUrl: string;
-};
-
-/**
- * GitHub handles authenticated artifact downloads. Expired artifacts remain
- * visible so the run retains its history without offering a broken download.
- */
-export function ArtifactList({ artifacts, runUrl }: ArtifactListProps) {
-  if (artifacts.length === 0) return null;
+}) {
+  const { canWrite } = useActionsAccess(owner, repo);
+  const remove = useDeleteArtifact(owner, repo, run.id);
+  const [deleting, setDeleting] = useState<Artifact | null>(null);
   return (
-    <div className="flex flex-col">
-      {artifacts.map((a) => (
-        <ArtifactRow key={a.id} artifact={a} runUrl={runUrl} />
-      ))}
-    </div>
+    <>
+      <ul className="flex flex-col gap-1">
+        {artifacts.map((artifact) => (
+          <ArtifactRow
+            key={artifact.id}
+            owner={owner}
+            repo={repo}
+            run={run}
+            artifact={artifact}
+            onDelete={canWrite ? () => setDeleting(artifact) : undefined}
+          />
+        ))}
+      </ul>
+      {deleting ? (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setDeleting(null);
+          }}
+          title={`Delete ${deleting.name}?`}
+          description="This removes the artifact from GitHub for everyone. It can't be undone."
+          confirmLabel="Delete artifact"
+          destructive
+          onConfirm={async () => {
+            await remove.mutateAsync(deleting.id);
+            toast.success(`${deleting.name} deleted`);
+          }}
+        />
+      ) : null}
+    </>
   );
 }
 
-function ArtifactRow({ artifact, runUrl }: { artifact: Artifact; runUrl: string }) {
-  const expired = artifact.expired;
+function ArtifactRow({
+  owner,
+  repo,
+  run,
+  artifact,
+  onDelete,
+}: {
+  owner: string;
+  repo: string;
+  run: WorkflowRun;
+  artifact: Artifact;
+  onDelete?: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const until = artifact.expires_at ? formatUntil(artifact.expires_at) : null;
+  const expired = artifact.expired || (!!artifact.expires_at && !until);
   return (
-    <div className={cn("group flex items-center gap-3 rounded-lg px-3 py-2.5")}>
-      <Archive
-        className={cn(
-          "size-4 shrink-0",
-          expired ? "text-(--color-fg-faint)" : "text-(--color-fg-muted)",
-        )}
-        aria-hidden
-      />
-      <div className="min-w-0 flex-1">
-        <p
-          className={cn(
-            "truncate font-mono text-ui",
-            expired ? "text-(--color-fg-faint)" : "text-foreground",
-          )}
-        >
+    <li className="flex items-start gap-3 rounded-lg px-4 py-2.5 hover:bg-muted">
+      <Archive className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <p className={cn("text-ui wrap-anywhere", expired && "text-muted-foreground")}>
           {artifact.name}
         </p>
-        <p className="mt-0.5 text-caption text-muted-foreground">
-          <span className="font-mono tabular-nums">{formatBytes(artifact.size_in_bytes)}</span>
+        <p className="flex flex-wrap gap-x-3 text-caption text-muted-foreground">
+          <span className="tabular-nums">{formatBytes(artifact.size_in_bytes)}</span>
           {artifact.created_at ? (
-            <>
-              <span className="mx-1.5 text-(--color-fg-faint)" aria-hidden>
-                ·
-              </span>
-              <span>created {formatRelativeTime(artifact.created_at)}</span>
-            </>
+            <span title={formatFullDate(artifact.created_at)}>
+              {formatRelativeTime(artifact.created_at)}
+            </span>
           ) : null}
           {expired ? (
-            <>
-              <span className="mx-1.5 text-(--color-fg-faint)" aria-hidden>
-                ·
-              </span>
-              <span className="font-mono uppercase tracking-widest text-(--color-fg-faint)">
-                expired
-              </span>
-            </>
+            <span>Expired, so it can't be downloaded</span>
+          ) : until && artifact.expires_at ? (
+            <span title={formatFullDate(artifact.expires_at)}>Expires {until}</span>
           ) : null}
         </p>
       </div>
-
-      {expired ? (
-        <span className="text-caption text-muted-foreground">Expired</span>
-      ) : (
-        <Button asChild variant="outline" size="xs">
-          <a
-            href={`${runUrl}/artifacts/${artifact.id}`}
-            target="_blank"
-            rel="noreferrer"
-            title="Download artifact on GitHub"
+      <div className="flex shrink-0 items-center gap-1">
+        {expired ? null : (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            aria-label={`Download ${artifact.name}`}
+            onClick={async () => {
+              setBusy(true);
+              await downloadArtifact(owner, repo, artifact, run.html_url);
+              setBusy(false);
+            }}
           >
-            <Download data-icon="inline-start" aria-hidden />
-            Download
-          </a>
-        </Button>
-      )}
-    </div>
+            <Download data-icon="inline-start" />
+            {busy ? "Downloading…" : "Download"}
+          </Button>
+        )}
+        {onDelete && !artifact.expired ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`Delete ${artifact.name}`}
+                onClick={onDelete}
+              >
+                <Trash2 />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Delete artifact</TooltipContent>
+          </Tooltip>
+        ) : null}
+      </div>
+    </li>
   );
-}
-
-function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 ** 2) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`;
-  return `${(n / 1024 ** 3).toFixed(2)} GB`;
 }

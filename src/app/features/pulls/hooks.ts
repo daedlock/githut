@@ -4,15 +4,18 @@ export type { PullsFilters, PullsSort, PullsState } from "./search";
 
 import {
   infiniteQueryOptions,
+  keepPreviousData,
+  type QueryClient,
   queryOptions,
   useInfiniteQuery,
   useMutation,
-  useQueries,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { useMemo } from "react";
+import { toast } from "sonner";
 import { z } from "zod";
+import { graphqlWrite } from "@/app/features/pulls/lib/graphqlWrite";
 import {
   encodeBranchPath,
   hasLiveChecks,
@@ -22,10 +25,6 @@ import {
   summarizeBranchRulesets,
   type ViewerPermission,
 } from "@/app/features/pulls/lib/mergeReadiness";
-import {
-  type ReviewDecision as AggregatedReviewDecision,
-  aggregateReviews,
-} from "@/app/features/pulls/lib/reviewDecision";
 import {
   type IssueCommentOnPr,
   IssueCommentOnPrSchema,
@@ -40,7 +39,6 @@ import {
   type TimelineEvent,
   TimelineEventSchema,
 } from "@/app/features/pulls/schemas";
-import { finishReview } from "@/app/features/pulls/stores/review";
 import {
   bumpReaction,
   type ReactionToggleVars,
@@ -50,7 +48,9 @@ import {
 } from "@/app/features/reactions/viewerReactions";
 import { useLiveInterval } from "@/app/lib/freshness";
 import { evictETagsForRepo, getGitHubClient } from "@/app/lib/github/client";
-import type { StorageOwner } from "@/app/stores/accountStorage";
+import { describeError } from "@/app/lib/github/errors";
+import { searchRepoIssues } from "@/app/lib/github/issueSearch";
+import { fetchAllPages } from "@/app/lib/github/paginate";
 import { useAuthStore } from "@/app/stores/auth";
 import { clearSentDraft, type SentDraft } from "@/app/stores/drafts";
 
@@ -134,22 +134,35 @@ export const pullsKeys = {
     [...pullsKeys.all, "checks", owner, repo, sha] as const,
   checkRollup: (owner: string, repo: string, number: number) =>
     [...pullsKeys.all, "check-rollup", owner, repo, number] as const,
+  // Not under `lists`: bulk edits patch everything there as pages of rows.
+  rowMeta: (owner: string, repo: string) => [...pullsKeys.all, "row-meta", owner, repo] as const,
   mergeStatus: (owner: string, repo: string, number: number) =>
     [...pullsKeys.all, "merge-status", owner, repo, number] as const,
   reviewComments: (owner: string, repo: string, number: number) =>
     [...pullsKeys.all, "review-comments", owner, repo, number] as const,
+  extras: (owner: string, repo: string, number: number) =>
+    [...pullsKeys.all, "extras", owner, repo, number] as const,
   threadResolution: (owner: string, repo: string, number: number) =>
     [...pullsKeys.all, "thread-resolution", owner, repo, number] as const,
-  branchRefs: (owner: string, repo: string, number: number) =>
-    [...pullsKeys.all, "branch-refs", owner, repo, number] as const,
 };
+
+/** Everything the list page shows. Call after a write that can move or restyle a row. */
+export function invalidatePrLists(queryClient: QueryClient, owner: string, repo: string) {
+  return Promise.all(
+    [
+      pullsKeys.lists(owner, repo),
+      pullsKeys.counts(owner, repo),
+      pullsKeys.rowMeta(owner, repo),
+    ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+  );
+}
 
 // ─── Filters ───────────────────────────────────────────────────────────────
 
 function normalizeFilters(f: PullsFilters): string {
   const entries = Object.entries(f)
     .filter(([, v]) => {
-      if (v === undefined || v === "all") return false;
+      if (v === undefined || v === "") return false;
       if (Array.isArray(v) && v.length === 0) return false;
       return true;
     })
@@ -176,6 +189,8 @@ function sortParams(sort: PullsSort | undefined) {
 // ─── Infinite list ─────────────────────────────────────────────────────────
 
 const PULLS_PER_PAGE = 30;
+/** GitHub's search stops here, whatever the true count. */
+export const PULLS_SEARCH_LIMIT = 1000;
 
 export const pullsQueryOptions = (owner: string, repo: string, filters: PullsFilters = {}) =>
   infiniteQueryOptions({
@@ -183,18 +198,21 @@ export const pullsQueryOptions = (owner: string, repo: string, filters: PullsFil
     staleTime: 30_000,
     initialPageParam: 1,
     getNextPageParam: (lastPage: PrListItem[], _all, lastParam) =>
-      lastPage.length < PULLS_PER_PAGE ? undefined : (lastParam as number) + 1,
+      lastPage.length < PULLS_PER_PAGE || (lastParam + 1) * PULLS_PER_PAGE > PULLS_SEARCH_LIMIT
+        ? undefined
+        : lastParam + 1,
     queryFn: async ({ pageParam }): Promise<PrListItem[]> => {
-      const client = getGitHubClient();
       const { sort, order } = sortParams(filters.sort);
-      const res = await client.request("GET /search/issues", {
-        q: buildSearchQuery(owner, repo, filters),
-        sort,
-        order,
-        per_page: PULLS_PER_PAGE,
-        page: pageParam as number,
-      });
-      return PrSearchResponseSchema.parse(res.data).items;
+      const data = await searchRepoIssues(
+        owner,
+        repo,
+        (name) => {
+          const [canonicalOwner = owner, canonicalRepo = repo] = name.split("/");
+          return buildSearchQuery(canonicalOwner, canonicalRepo, filters, { advanced: true });
+        },
+        { sort, order, per_page: PULLS_PER_PAGE, page: pageParam as number },
+      );
+      return PrSearchResponseSchema.parse(data).items;
     },
   });
 
@@ -204,6 +222,8 @@ export function usePulls(owner: string, repo: string, filters: PullsFilters = {}
   return useInfiniteQuery({
     ...pullsQueryOptions(owner, repo, filters),
     enabled: !!token && !!owner && !!repo,
+    // Keep the rows on screen while a new search or filter loads.
+    placeholderData: keepPreviousData,
     // Refetching an infinite query re-reads every loaded page from the Search
     // API (30 requests a minute). Only the first page polls; a list scrolled
     // further refreshes on focus and after writes instead.
@@ -213,38 +233,56 @@ export function usePulls(owner: string, repo: string, filters: PullsFilters = {}
 
 // ─── State-tab counts ──────────────────────────────────────────────────────
 //
-// Two tiny searches so the "Open / Closed" tabs can show GitHub-parity
-// counters. Cached aggressively; each response is < 100 bytes so the
-// ETag handshake dominates cost.
+// One GraphQL request counts every tab for the current search. It also gives
+// the list its true total, which a page of loaded rows can't.
 
-export const pullsCountsQueryOptions = (owner: string, repo: string) =>
-  queryOptions({
-    queryKey: pullsKeys.counts(owner, repo),
+/** `closed` leaves merged pull requests out. `merged` can be missing after a bulk edit. */
+export type PullsCounts = { open: number; closed: number; merged?: number };
+
+const PULLS_COUNTS_QUERY = `
+  query($open: String!, $merged: String!, $closed: String!) {
+    open: search(type: ISSUE_ADVANCED, first: 1, query: $open) { issueCount }
+    merged: search(type: ISSUE_ADVANCED, first: 1, query: $merged) { issueCount }
+    closed: search(type: ISSUE_ADVANCED, first: 1, query: $closed) { issueCount }
+  }
+`;
+
+export const pullsCountsQueryOptions = (
+  owner: string,
+  repo: string,
+  filters: PullsFilters = {},
+) => {
+  const { state: _state, sort: _sort, ...scope } = filters;
+  const scopeKey = normalizeFilters(scope);
+  const query = (state: PullsFilters["state"]) =>
+    buildSearchQuery(owner, repo, { ...scope, state }, { advanced: true });
+  return queryOptions({
+    queryKey:
+      scopeKey === "default"
+        ? pullsKeys.counts(owner, repo)
+        : ([...pullsKeys.counts(owner, repo), scopeKey] as const),
     staleTime: 60_000,
-    queryFn: async (): Promise<{ open: number; closed: number }> => {
-      const client = getGitHubClient();
-      const [open, closed] = await Promise.all([
-        client.request("GET /search/issues", {
-          q: `repo:${owner}/${repo} is:pr is:open`,
-          per_page: 1,
-        }),
-        client.request("GET /search/issues", {
-          q: `repo:${owner}/${repo} is:pr is:closed`,
-          per_page: 1,
-        }),
-      ]);
+    queryFn: async (): Promise<PullsCounts> => {
+      const data = (await getGitHubClient().graphql(PULLS_COUNTS_QUERY, {
+        open: query("open"),
+        merged: query("merged"),
+        closed: query("closed"),
+      })) as Record<"open" | "merged" | "closed", { issueCount: number }>;
       return {
-        open: (open.data as { total_count: number }).total_count,
-        closed: (closed.data as { total_count: number }).total_count,
+        open: data.open.issueCount,
+        merged: data.merged.issueCount,
+        closed: data.closed.issueCount,
       };
     },
   });
+};
 
-export function usePullsCounts(owner: string, repo: string) {
+export function usePullsCounts(owner: string, repo: string, filters: PullsFilters = {}) {
   const token = useAuthStore((s) => s.token);
   return useQuery({
-    ...pullsCountsQueryOptions(owner, repo),
+    ...pullsCountsQueryOptions(owner, repo, filters),
     enabled: !!token && !!owner && !!repo,
+    placeholderData: (previous) => previous,
   });
 }
 
@@ -365,29 +403,6 @@ export function useFullPr(owner: string, repo: string, number: number) {
 
 const PrReviewsResponseSchema = z.array(ReviewSchema);
 
-type PaginatedResponse = {
-  data: unknown;
-  headers: { link?: string };
-};
-
-function hasNextPage(link: string | undefined): boolean {
-  return typeof link === "string" && /rel="next"/.test(link);
-}
-
-async function fetchAllPages<T>(
-  fetchPage: (page: number) => Promise<PaginatedResponse>,
-  parsePage: (data: unknown) => T[],
-): Promise<T[]> {
-  const out: T[] = [];
-  let page = 1;
-  while (true) {
-    const res = await fetchPage(page);
-    out.push(...parsePage(res.data));
-    if (!hasNextPage(res.headers.link)) return out;
-    page++;
-  }
-}
-
 export const prCommentsQueryOptions = (owner: string, repo: string, number: number) =>
   queryOptions({
     queryKey: pullsKeys.comments(owner, repo, number),
@@ -457,29 +472,6 @@ export function usePrReviews(owner: string, repo: string, number: number) {
     enabled: !!token && !!owner && !!repo && Number.isFinite(number),
     refetchInterval: () => live("changing"),
   });
-}
-
-export function usePrReviewDecisions(
-  owner: string,
-  repo: string,
-  numbers: number[],
-): Map<number, AggregatedReviewDecision> {
-  const token = useAuthStore((s) => s.token);
-  const uniqueNumbers = Array.from(new Set(numbers)).filter(Number.isFinite);
-  const results = useQueries({
-    queries: uniqueNumbers.map((number) => ({
-      ...prReviewsQueryOptions(owner, repo, number),
-      enabled: !!token && !!owner && !!repo && Number.isFinite(number),
-    })),
-  });
-
-  const decisions = new Map<number, AggregatedReviewDecision>();
-  results.forEach((result, index) => {
-    const number = uniqueNumbers[index];
-    if (number === undefined || !result.data) return;
-    decisions.set(number, aggregateReviews(result.data));
-  });
-  return decisions;
 }
 
 export const prTimelineQueryOptions = (owner: string, repo: string, number: number) =>
@@ -587,7 +579,7 @@ export function usePostPrComment(
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: pullsKeys.detail(owner, repo, number) }),
         queryClient.invalidateQueries({ queryKey: pullsKeys.timeline(owner, repo, number) }),
-        queryClient.invalidateQueries({ queryKey: pullsKeys.lists(owner, repo) }),
+        invalidatePrLists(queryClient, owner, repo),
       ]);
     },
   });
@@ -642,7 +634,7 @@ const MaybeGitHubUser = z
   })
   .nullable();
 
-const PrCommitSchema = z.object({
+export const PrCommitSchema = z.object({
   sha: z.string(),
   html_url: z.string(),
   commit: z.object({
@@ -728,10 +720,28 @@ const CheckRunSchema = z.object({
     .object({
       title: z.string().nullable().optional(),
       summary: z.string().nullable().optional(),
+      text: z.string().nullable().optional(),
+      annotations_count: z.number().optional(),
     })
     .optional(),
+  check_suite: z.object({ id: z.number() }).nullable().optional(),
 });
-export type CheckRun = z.infer<typeof CheckRunSchema>;
+export type CheckRun = z.infer<typeof CheckRunSchema> & {
+  /** The GitHub Actions run behind this check; absent for other apps. */
+  workflow?: { id: number; runId: number; name: string; event: string };
+};
+
+const HeadRunsSchema = z.object({
+  workflow_runs: z.array(
+    z.object({
+      id: z.number(),
+      name: z.string().nullable(),
+      event: z.string(),
+      check_suite_id: z.number().optional(),
+      workflow_id: z.number(),
+    }),
+  ),
+});
 
 const CheckRunsResponseSchema = z.object({
   total_count: z.number(),
@@ -767,7 +777,7 @@ export const prChecksQueryOptions = (owner: string, repo: string, sha: string) =
     staleTime: 10_000,
     queryFn: async (): Promise<PrChecksData> => {
       const client = getGitHubClient();
-      const [checkRuns, statusRes] = await Promise.all([
+      const [checkRuns, statusPages, workflowRuns] = await Promise.all([
         fetchAllPages(
           (page) =>
             client.request("GET /repos/{owner}/{repo}/commits/{ref}/check-runs", {
@@ -780,15 +790,52 @@ export const prChecksQueryOptions = (owner: string, repo: string, sha: string) =
             }),
           (data) => CheckRunsResponseSchema.parse(data).check_runs,
         ),
-        client.request("GET /repos/{owner}/{repo}/commits/{ref}/status", {
-          owner,
-          repo,
-          ref: sha,
-        }),
+        fetchAllPages(
+          (page) =>
+            client.request("GET /repos/{owner}/{repo}/commits/{ref}/status", {
+              owner,
+              repo,
+              ref: sha,
+              per_page: 100,
+              page,
+            }),
+          (data) => [CombinedStatusSchema.parse(data)],
+        ),
+        // Names the workflow behind each check. Checks still read without it.
+        fetchAllPages(
+          (page) =>
+            client.request("GET /repos/{owner}/{repo}/actions/runs", {
+              owner,
+              repo,
+              head_sha: sha,
+              per_page: 100,
+              page,
+            }),
+          (data) => HeadRunsSchema.parse(data).workflow_runs,
+        ).catch(() => []),
       ]);
+      const bySuite = new Map(workflowRuns.map((run) => [run.check_suite_id, run]));
+      const first = statusPages[0];
       return {
-        checkRuns,
-        combined: CombinedStatusSchema.parse(statusRes.data),
+        checkRuns: checkRuns.map((check) => {
+          const run = check.check_suite && bySuite.get(check.check_suite.id);
+          return run
+            ? {
+                ...check,
+                workflow: {
+                  id: run.workflow_id,
+                  runId: run.id,
+                  name: run.name ?? "Workflow",
+                  event: run.event,
+                },
+              }
+            : check;
+        }),
+        combined: {
+          state: first?.state ?? "pending",
+          total_count: first?.total_count ?? 0,
+          statuses: statusPages.flatMap((page) => page.statuses),
+        },
       };
     },
   });
@@ -804,234 +851,9 @@ export function usePrChecks(owner: string, repo: string, sha: string | undefined
   });
 }
 
-// ─── Check rollup (list-row CI status) ─────────────────────────────────────
-//
-// The PR-list rows come from the Search API, which never carries a head
-// SHA — so we can't reuse the REST checks endpoints (keyed on SHA) there.
-// Instead we ask GraphQL for the rolled-up status of each PR's last commit
-// (`statusCheckRollup`) plus its individual contexts — both modern CheckRuns
-// (GitHub Actions / third-party) and legacy StatusContexts — so the row can
-// show GitHub's green-check / red-X / amber signal *and* a hover-card listing
-// every step. Batched across the visible list via `useQueries` so each PR
-// caches independently and survives infinite scroll — mirrors
-// `usePrReviewDecisions`.
-
-export type CheckRollupState = "success" | "failure" | "pending";
-
-/** Normalized per-check lifecycle, mapped to a `StatusPill` variant in views. */
-export type CheckContextStatus =
-  | "success"
-  | "failure"
-  | "pending"
-  | "neutral"
-  | "skipped"
-  | "cancelled";
-
-/** One row in the checks hover-card — a CheckRun or a legacy StatusContext. */
-export type CheckRollupContext = {
-  name: string;
-  status: CheckContextStatus;
-  description: string | null;
-  url: string | null;
-};
-
-export type PrCheckRollup = {
-  state: CheckRollupState;
-  contexts: CheckRollupContext[];
-};
-
-type RawCheckRunNode = {
-  __typename: "CheckRun";
-  name?: string | null;
-  status?: string | null;
-  conclusion?: string | null;
-  detailsUrl?: string | null;
-};
-
-type RawStatusContextNode = {
-  __typename: "StatusContext";
-  context?: string | null;
-  state?: string | null;
-  description?: string | null;
-  targetUrl?: string | null;
-};
-
-type CheckRollupQueryResponse = {
-  repository?: {
-    pullRequest?: {
-      commits?: {
-        nodes?: Array<{
-          commit?: {
-            statusCheckRollup?: {
-              state?: string | null;
-              contexts?: { nodes?: Array<RawCheckRunNode | RawStatusContextNode> } | null;
-            } | null;
-          } | null;
-        }>;
-      } | null;
-    } | null;
-  } | null;
-};
-
-const PR_CHECK_ROLLUP_QUERY = `
-  query($owner: String!, $repo: String!, $number: Int!) {
-    repository(owner: $owner, name: $repo) {
-      pullRequest(number: $number) {
-        commits(last: 1) {
-          nodes {
-            commit {
-              statusCheckRollup {
-                state
-                contexts(first: 100) {
-                  nodes {
-                    __typename
-                    ... on CheckRun {
-                      name
-                      status
-                      conclusion
-                      detailsUrl
-                    }
-                    ... on StatusContext {
-                      context
-                      state
-                      description
-                      targetUrl
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-`;
-
-// GraphQL rollup enum → our UI tri-state. Anything else (incl. no checks
-// configured → null) returns null so the row shows no icon, matching GitHub.
-function toCheckRollupState(state: string | null | undefined): CheckRollupState | null {
-  switch (state) {
-    case "SUCCESS":
-      return "success";
-    case "FAILURE":
-    case "ERROR":
-      return "failure";
-    case "PENDING":
-    case "EXPECTED":
-      return "pending";
-    default:
-      return null;
-  }
-}
-
-// A modern CheckRun: running until `COMPLETED`, then keyed off its conclusion.
-function checkRunStatus(
-  status: string | null | undefined,
-  conclusion: string | null | undefined,
-): CheckContextStatus {
-  if (status !== "COMPLETED") return "pending";
-  switch (conclusion) {
-    case "SUCCESS":
-      return "success";
-    case "FAILURE":
-    case "TIMED_OUT":
-    case "STARTUP_FAILURE":
-    case "ACTION_REQUIRED":
-      return "failure";
-    case "SKIPPED":
-      return "skipped";
-    case "CANCELLED":
-    case "STALE":
-      return "cancelled";
-    default:
-      return "neutral";
-  }
-}
-
-// A legacy StatusContext (Travis-era providers): a flat state enum.
-function statusContextStatus(state: string | null | undefined): CheckContextStatus {
-  switch (state) {
-    case "SUCCESS":
-      return "success";
-    case "FAILURE":
-    case "ERROR":
-      return "failure";
-    case "PENDING":
-    case "EXPECTED":
-      return "pending";
-    default:
-      return "neutral";
-  }
-}
-
-function toRollupContext(node: RawCheckRunNode | RawStatusContextNode): CheckRollupContext | null {
-  if (node.__typename === "CheckRun") {
-    return {
-      name: node.name ?? "Check",
-      status: checkRunStatus(node.status, node.conclusion),
-      description: null,
-      url: node.detailsUrl ?? null,
-    };
-  }
-  if (node.__typename === "StatusContext") {
-    return {
-      name: node.context ?? "Status",
-      status: statusContextStatus(node.state),
-      description: node.description ?? null,
-      url: node.targetUrl ?? null,
-    };
-  }
-  return null;
-}
-
-export const prCheckRollupQueryOptions = (owner: string, repo: string, number: number) =>
-  queryOptions({
-    queryKey: pullsKeys.checkRollup(owner, repo, number),
-    staleTime: 15_000,
-    queryFn: async (): Promise<PrCheckRollup | null> => {
-      const client = getGitHubClient();
-      const res = (await client.graphql(PR_CHECK_ROLLUP_QUERY, {
-        owner,
-        repo,
-        number,
-      })) as CheckRollupQueryResponse;
-      const rollup = res.repository?.pullRequest?.commits?.nodes?.[0]?.commit?.statusCheckRollup;
-      const state = toCheckRollupState(rollup?.state);
-      if (!state) return null;
-      const contexts = (rollup?.contexts?.nodes ?? [])
-        .map(toRollupContext)
-        .filter((c): c is CheckRollupContext => c !== null);
-      return { state, contexts };
-    },
-  });
-
-export function usePrCheckRollups(
-  owner: string,
-  repo: string,
-  numbers: number[],
-): Map<number, PrCheckRollup> {
-  const token = useAuthStore((s) => s.token);
-  const live = useLiveInterval("graphql");
-  const uniqueNumbers = Array.from(new Set(numbers)).filter(Number.isFinite);
-  const results = useQueries({
-    queries: uniqueNumbers.map((number) => ({
-      ...prCheckRollupQueryOptions(owner, repo, number),
-      enabled: !!token && !!owner && !!repo && Number.isFinite(number),
-      // One GraphQL request per row: rows with running checks refresh about
-      // once a minute at most, terminal rows only on focus and after writes.
-      refetchInterval: (q: { state: { data?: PrCheckRollup | null } }) =>
-        live(q.state.data?.state === "pending" && "changing", 60_000),
-    })),
-  });
-
-  const rollups = new Map<number, PrCheckRollup>();
-  results.forEach((result, index) => {
-    const number = uniqueNumbers[index];
-    if (number === undefined || !result.data) return;
-    rollups.set(number, result.data);
-  });
-  return rollups;
+/** Reports a write that failed after its optimistic change was rolled back. */
+export function toastFailure(title: string, error: unknown) {
+  toast.error(title, { description: describeError(error) });
 }
 
 // ─── PR lifecycle actions ──────────────────────────────────────────────────
@@ -1063,6 +885,10 @@ export type PrMergeStatusData = {
   viewerCanDeleteHeadRef: boolean;
   viewerCanUpdateBranch: boolean;
   viewerCannotUpdateReasons: string[];
+  /** This base branch merges through a queue. */
+  mergeQueueEnabled: boolean;
+  /** Set while the pull request waits in the queue. */
+  mergeQueueEntry: { position: number; state: string } | null;
   headRefExists: boolean;
   headRefOid: string | null;
   baseRefOid: string | null;
@@ -1103,7 +929,9 @@ type PrMergeStatusQueryResponse = {
       viewerCanDisableAutoMerge?: boolean;
       viewerCanMergeAsAdmin?: boolean;
       viewerCanDeleteHeadRef?: boolean;
-      viewerCanUpdate?: boolean;
+      viewerCanUpdateBranch?: boolean;
+      isMergeQueueEnabled?: boolean;
+      mergeQueueEntry?: { position?: number; state?: string } | null;
       viewerCannotUpdateReasons?: string[];
       headRef?: { id?: string } | null;
       headRefOid?: string | null;
@@ -1160,7 +988,9 @@ const PR_MERGE_STATUS_QUERY = `
         viewerCanDisableAutoMerge
         viewerCanMergeAsAdmin
         viewerCanDeleteHeadRef
-        viewerCanUpdate
+        viewerCanUpdateBranch
+        isMergeQueueEnabled
+        mergeQueueEntry { position state }
         viewerCannotUpdateReasons
         headRef { id }
         headRefOid
@@ -1348,8 +1178,15 @@ export const prMergeStatusQueryOptions = (
         viewerCanDisableAutoMerge: pull.viewerCanDisableAutoMerge ?? false,
         viewerCanMergeAsAdmin: pull.viewerCanMergeAsAdmin ?? false,
         viewerCanDeleteHeadRef: pull.viewerCanDeleteHeadRef ?? false,
-        viewerCanUpdateBranch: pull.viewerCanUpdate ?? false,
+        viewerCanUpdateBranch: pull.viewerCanUpdateBranch ?? false,
         viewerCannotUpdateReasons: pull.viewerCannotUpdateReasons ?? [],
+        mergeQueueEnabled: pull.isMergeQueueEnabled ?? false,
+        mergeQueueEntry: pull.mergeQueueEntry
+          ? {
+              position: pull.mergeQueueEntry.position ?? 0,
+              state: pull.mergeQueueEntry.state ?? "QUEUED",
+            }
+          : null,
         headRefExists: !!pull.headRef,
         headRefOid: pull.headRefOid ?? null,
         baseRefOid: pull.baseRefOid ?? null,
@@ -1447,11 +1284,29 @@ export function useMergePr(owner: string, repo: string, number: number) {
         queryClient.invalidateQueries({ queryKey: pullsKeys.detail(owner, repo, number) }),
         queryClient.invalidateQueries({ queryKey: pullsKeys.mergeStatus(owner, repo, number) }),
         queryClient.invalidateQueries({ queryKey: pullsKeys.timeline(owner, repo, number) }),
-        queryClient.invalidateQueries({ queryKey: pullsKeys.counts(owner, repo) }),
-        queryClient.invalidateQueries({ queryKey: pullsKeys.lists(owner, repo) }),
+        invalidatePrLists(queryClient, owner, repo),
       ]);
+      catchUpPr(queryClient, owner, repo, number);
     },
   });
+}
+
+/**
+ * GitHub answers a merge or a new commit before its own pages know about it: the
+ * timeline misses the commit and the branch can't be deleted yet. Look again.
+ */
+export function catchUpPr(queryClient: QueryClient, owner: string, repo: string, number: number) {
+  for (const delay of [2_000, 6_000]) {
+    setTimeout(() => {
+      for (const queryKey of [
+        pullsKeys.detail(owner, repo, number),
+        pullsKeys.mergeStatus(owner, repo, number),
+        pullsKeys.commits(owner, repo, number),
+        pullsKeys.timeline(owner, repo, number),
+      ])
+        void queryClient.invalidateQueries({ queryKey });
+    }, delay);
+  }
 }
 
 export function useSetPrAutoMerge(owner: string, repo: string, number: number) {
@@ -1460,13 +1315,13 @@ export function useSetPrAutoMerge(owner: string, repo: string, number: number) {
     mutationFn: async (vars: {
       pullRequestId: string;
       enabled: boolean;
+      expectedHeadOid?: string;
       method?: MergeMethod;
       commitTitle?: string;
       commitMessage?: string;
     }) => {
-      const client = getGitHubClient();
       if (!vars.enabled) {
-        return client.graphql(
+        return graphqlWrite(
           `mutation($id: ID!) {
             disablePullRequestAutoMerge(input: { pullRequestId: $id }) {
               pullRequest { id }
@@ -1475,13 +1330,14 @@ export function useSetPrAutoMerge(owner: string, repo: string, number: number) {
           { id: vars.pullRequestId },
         );
       }
-      return client.graphql(
-        `mutation($id: ID!, $method: PullRequestMergeMethod!, $headline: String, $body: String) {
+      return graphqlWrite(
+        `mutation($id: ID!, $method: PullRequestMergeMethod!, $headline: String, $body: String, $head: GitObjectID) {
           enablePullRequestAutoMerge(input: {
             pullRequestId: $id,
             mergeMethod: $method,
             commitHeadline: $headline,
-            commitBody: $body
+            commitBody: $body,
+            expectedHeadOid: $head
           }) {
             pullRequest { id }
           }
@@ -1491,8 +1347,13 @@ export function useSetPrAutoMerge(owner: string, repo: string, number: number) {
           method: toGraphqlMergeMethod(vars.method ?? "merge"),
           headline: vars.commitTitle,
           body: vars.commitMessage,
+          head: vars.expectedHeadOid,
         },
       );
+    },
+    onError: (error, vars) => {
+      // Turning it on happens in a dialog, which shows its own error.
+      if (!vars.enabled) toastFailure("Couldn't turn off auto-merge", error);
     },
     onSuccess: async () => {
       evictETagsForRepo(owner, repo);
@@ -1508,20 +1369,28 @@ export function useSetPrAutoMerge(owner: string, repo: string, number: number) {
 export function useUpdatePrBranch(owner: string, repo: string, number: number) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ expectedHeadSha }: { expectedHeadSha?: string }) => {
-      const client = getGitHubClient();
-      const res = await client.request(
-        "PUT /repos/{owner}/{repo}/pulls/{pull_number}/update-branch",
-        {
-          owner,
-          repo,
-          pull_number: number,
-          expected_head_sha: expectedHeadSha,
-        },
+    mutationFn: async ({
+      pullRequestId,
+      expectedHeadSha,
+      method,
+    }: {
+      pullRequestId: string;
+      expectedHeadSha: string;
+      method: "merge" | "rebase";
+    }) => {
+      // REST can only merge the base in; GraphQL can rebase as well.
+      await graphqlWrite(
+        `mutation($id: ID!, $head: GitObjectID, $method: PullRequestBranchUpdateMethod) {
+          updatePullRequestBranch(input: {
+            pullRequestId: $id, expectedHeadOid: $head, updateMethod: $method
+          }) { pullRequest { id } }
+        }`,
+        { id: pullRequestId, head: expectedHeadSha, method: method.toUpperCase() },
       );
-      return res.data as { message?: string; url?: string };
     },
+    onError: (error) => toastFailure("Couldn't update the branch", error),
     onSuccess: async () => {
+      evictETagsForRepo(owner, repo);
       resetMergeabilityPoll(owner, repo, number);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: pullsKeys.detail(owner, repo, number) }),
@@ -1551,6 +1420,7 @@ export function useDeletePrHeadRef(owner: string, repo: string, number: number) 
         ref: `heads/${pr.head.ref}`,
       });
     },
+    onError: (error) => toastFailure("Couldn't delete the branch", error),
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: pullsKeys.detail(owner, repo, number) }),
@@ -1561,20 +1431,25 @@ export function useDeletePrHeadRef(owner: string, repo: string, number: number) 
   });
 }
 
+/** Puts a deleted head branch back at the pull request's last commit. */
+export async function restoreHeadBranch(
+  client: Pick<ReturnType<typeof getGitHubClient>, "request">,
+  { head }: Pick<PullRequest, "head">,
+) {
+  const headRepo = splitFullName(head.repo?.full_name);
+  if (!headRepo) throw new Error("The branch's repository was deleted.");
+  await client.request("POST /repos/{owner}/{repo}/git/refs", {
+    ...headRepo,
+    ref: `refs/heads/${head.ref}`,
+    sha: head.sha,
+  });
+}
+
 export function useRestorePrHeadRef(owner: string, repo: string, number: number) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ pullRequestId }: { pullRequestId: string }) => {
-      const client = getGitHubClient();
-      return client.graphql(
-        `mutation($id: ID!) {
-          restorePullRequestHeadRef(input: { pullRequestId: $id }) {
-            pullRequest { id }
-          }
-        }`,
-        { id: pullRequestId },
-      );
-    },
+    mutationFn: ({ pr }: { pr: PullRequest }) => restoreHeadBranch(getGitHubClient(), pr),
+    onError: (error) => toastFailure("Couldn't restore the branch", error),
     onSuccess: async () => {
       evictETagsForRepo(owner, repo);
       await Promise.all([
@@ -1612,7 +1487,13 @@ export function useTogglePrState(owner: string, repo: string, number: number) {
       }
       return { key, prev };
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (error, vars, ctx) => {
+      toastFailure(
+        vars.state === "open"
+          ? "Couldn't reopen the pull request"
+          : "Couldn't close the pull request",
+        error,
+      );
       if (ctx?.prev) queryClient.setQueryData(ctx.key, ctx.prev);
     },
     onSuccess: async (updated) => {
@@ -1621,71 +1502,18 @@ export function useTogglePrState(owner: string, repo: string, number: number) {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: pullsKeys.mergeStatus(owner, repo, number) }),
         queryClient.invalidateQueries({ queryKey: pullsKeys.timeline(owner, repo, number) }),
-        queryClient.invalidateQueries({ queryKey: pullsKeys.counts(owner, repo) }),
-        queryClient.invalidateQueries({ queryKey: pullsKeys.lists(owner, repo) }),
+        invalidatePrLists(queryClient, owner, repo),
       ]);
     },
   });
 }
-
-// ─── Submit a review (top-level approve / request-changes / comment) ──────
-//
-// Posts a fresh review with a body and an event. The inline comments
-// flow (P5) uses the same endpoint with a `comments` array payload.
 
 export type ReviewEvent = "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
-
-export function useSubmitPrReview(owner: string, repo: string, number: number) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async ({
-      event,
-      body,
-      comments,
-    }: {
-      event: ReviewEvent;
-      /** Who submitted: their pending comments and drafts are cleared on success. */
-      owner?: StorageOwner;
-      body?: string;
-      comments?: Array<{
-        path: string;
-        line: number;
-        side: "LEFT" | "RIGHT";
-        body: string;
-      }>;
-    }) => {
-      const client = getGitHubClient();
-      const res = await client.request("POST /repos/{owner}/{repo}/pulls/{pull_number}/reviews", {
-        owner,
-        repo,
-        pull_number: number,
-        event,
-        body: body?.trim() || undefined,
-        comments: comments?.length ? comments : undefined,
-      });
-      return ReviewSchema.parse(res.data);
-    },
-    onSuccess: async (_review, vars) => {
-      // Hook-level, so the pending review is cleared even if the tab closed
-      // (or the window switched accounts) while the request was in flight.
-      if (vars.owner) finishReview(vars.owner, owner, repo, number);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: pullsKeys.reviews(owner, repo, number) }),
-        queryClient.invalidateQueries({ queryKey: pullsKeys.mergeStatus(owner, repo, number) }),
-        queryClient.invalidateQueries({ queryKey: pullsKeys.timeline(owner, repo, number) }),
-        queryClient.invalidateQueries({ queryKey: pullsKeys.detail(owner, repo, number) }),
-        queryClient.invalidateQueries({ queryKey: pullsKeys.reviewComments(owner, repo, number) }),
-        queryClient.invalidateQueries({ queryKey: pullsKeys.lists(owner, repo) }),
-      ]);
-    },
-  });
-}
 
 export function useSetPrDraft(owner: string, repo: string, number: number) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async ({ draft, nodeId }: { draft: boolean; nodeId: string }) => {
-      const client = getGitHubClient();
       const mutation = draft
         ? `mutation($id: ID!) {
             convertPullRequestToDraft(input: { pullRequestId: $id }) {
@@ -1697,7 +1525,7 @@ export function useSetPrDraft(owner: string, repo: string, number: number) {
               pullRequest { id isDraft }
             }
           }`;
-      return client.graphql(mutation, { id: nodeId });
+      return graphqlWrite(mutation, { id: nodeId });
     },
     onMutate: async ({ draft }) => {
       const key = pullsKeys.detail(owner, repo, number);
@@ -1708,7 +1536,11 @@ export function useSetPrDraft(owner: string, repo: string, number: number) {
       }
       return { key, prev };
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (error, vars, ctx) => {
+      toastFailure(
+        vars.draft ? "Couldn't convert to draft" : "Couldn't mark as ready for review",
+        error,
+      );
       if (ctx?.prev) queryClient.setQueryData(ctx.key, ctx.prev);
     },
     onSuccess: async () => {
@@ -1717,7 +1549,7 @@ export function useSetPrDraft(owner: string, repo: string, number: number) {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: pullsKeys.detail(owner, repo, number) }),
         queryClient.invalidateQueries({ queryKey: pullsKeys.mergeStatus(owner, repo, number) }),
-        queryClient.invalidateQueries({ queryKey: pullsKeys.lists(owner, repo) }),
+        invalidatePrLists(queryClient, owner, repo),
       ]);
     },
   });
@@ -1736,9 +1568,12 @@ export const prReviewCommentsQueryOptions = (owner: string, repo: string, number
   queryOptions({
     queryKey: pullsKeys.reviewComments(owner, repo, number),
     staleTime: 15_000,
-    queryFn: async (): Promise<ReviewComment[]> => {
+    queryFn: async ({ client: queryClient }): Promise<ReviewComment[]> => {
       const client = getGitHubClient();
-      return fetchAllPages(
+      // Read before asking, so a push meanwhile never makes these look current.
+      const head = queryClient.getQueryData<PullRequest>(pullsKeys.detail(owner, repo, number))
+        ?.head.sha;
+      const comments = await fetchAllPages(
         (page) =>
           client.request("GET /repos/{owner}/{repo}/pulls/{pull_number}/comments", {
             owner,
@@ -1749,6 +1584,7 @@ export const prReviewCommentsQueryOptions = (owner: string, repo: string, number
           }),
         (data) => ReviewCommentsResponseSchema.parse(data),
       );
+      return comments.map((comment) => ({ ...comment, fetched_for: head }));
     },
   });
 
@@ -1884,7 +1720,14 @@ export function useToggleReviewCommentReaction(
 // GitHub REST doesn't expose thread resolution state. We fetch it via
 // GraphQL and return a Map<rootCommentDatabaseId, { threadNodeId, isResolved }>.
 
-export type ThreadResolutionMap = Map<number, { threadNodeId: string; isResolved: boolean }>;
+export type ThreadResolution = {
+  threadNodeId: string;
+  isResolved: boolean;
+  /** The code it was left on has changed since. */
+  isOutdated: boolean;
+  resolvedBy: string | null;
+};
+export type ThreadResolutionMap = Map<number, ThreadResolution>;
 
 const THREAD_RESOLUTION_QUERY = `
   query($owner: String!, $repo: String!, $number: Int!, $after: String) {
@@ -1895,6 +1738,8 @@ const THREAD_RESOLUTION_QUERY = `
           nodes {
             id
             isResolved
+            isOutdated
+            resolvedBy { login }
             comments(first: 1) {
               nodes { databaseId }
             }
@@ -1913,6 +1758,8 @@ type ThreadResolutionQueryResponse = {
         nodes?: Array<{
           id: string;
           isResolved: boolean;
+          isOutdated: boolean;
+          resolvedBy: { login: string } | null;
           comments: { nodes: Array<{ databaseId: number }> };
         }>;
       };
@@ -1944,7 +1791,12 @@ export function useThreadResolution(owner: string, repo: string, number: number)
         for (const thread of threads?.nodes ?? []) {
           const rootId = thread.comments.nodes[0]?.databaseId;
           if (rootId != null) {
-            map.set(rootId, { threadNodeId: thread.id, isResolved: thread.isResolved });
+            map.set(rootId, {
+              threadNodeId: thread.id,
+              isResolved: thread.isResolved,
+              isOutdated: thread.isOutdated,
+              resolvedBy: thread.resolvedBy?.login ?? null,
+            });
           }
         }
         after = threads?.pageInfo?.hasNextPage ? threads.pageInfo.endCursor : null;
@@ -1959,11 +1811,10 @@ export function useResolveThread(owner: string, repo: string, number: number) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async ({ threadNodeId, resolve }: { threadNodeId: string; resolve: boolean }) => {
-      const client = getGitHubClient();
       const mutation = resolve
         ? `mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { id isResolved } } }`
         : `mutation($id: ID!) { unresolveReviewThread(input: { threadId: $id }) { thread { id isResolved } } }`;
-      return client.graphql(mutation, { id: threadNodeId });
+      return graphqlWrite(mutation, { id: threadNodeId });
     },
     onMutate: async ({ threadNodeId, resolve }) => {
       const key = pullsKeys.threadResolution(owner, repo, number);
@@ -1980,7 +1831,11 @@ export function useResolveThread(owner: string, repo: string, number: number) {
       }
       return { key, prev };
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (error, vars, ctx) => {
+      toastFailure(
+        vars.resolve ? "Couldn't resolve the conversation" : "Couldn't reopen the conversation",
+        error,
+      );
       if (ctx?.prev) queryClient.setQueryData(ctx.key, ctx.prev);
     },
     onSuccess: async () => {
@@ -2035,26 +1890,28 @@ export function useTogglePrCommentReaction(
 
 // ─── Edit / delete: PR body, conversation comments, reviews, inline comments
 
+/** Edits the title, base branch or description. Callers show their own failure. */
 export function useUpdatePr(owner: string, repo: string, number: number) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ body }: { body: string }) => {
+    mutationFn: async (vars: { title?: string; body?: string; base?: string }) => {
       const client = getGitHubClient();
       const res = await client.request("PATCH /repos/{owner}/{repo}/pulls/{pull_number}", {
         owner,
         repo,
         pull_number: number,
-        body,
+        ...vars,
       });
       return PullRequestSchema.parse(res.data);
     },
-    onMutate: async ({ body }) => {
+    onMutate: async ({ title, body }) => {
       const key = pullsKeys.detail(owner, repo, number);
       const prev = queryClient.getQueryData<PullRequest>(key);
       if (prev) {
         queryClient.setQueryData<PullRequest>(key, {
           ...prev,
-          body,
+          ...(title !== undefined && { title }),
+          ...(body !== undefined && { body }),
           updated_at: new Date().toISOString(),
         });
       }
@@ -2064,8 +1921,25 @@ export function useUpdatePr(owner: string, repo: string, number: number) {
     onError: (_err, _vars, ctx) => {
       if (ctx?.prev) queryClient.setQueryData(ctx.key, ctx.prev);
     },
-    onSuccess: (updated) => {
+    onSuccess: (updated, vars) => {
       queryClient.setQueryData(pullsKeys.detail(owner, repo, number), updated);
+      // The description can link issues; a new base changes the whole comparison.
+      const stale: (readonly unknown[])[] = [
+        pullsKeys.timeline(owner, repo, number),
+        pullsKeys.extras(owner, repo, number),
+      ];
+      if (vars.base !== undefined) {
+        resetMergeabilityPoll(owner, repo, number);
+        stale.push(
+          pullsKeys.mergeStatus(owner, repo, number),
+          pullsKeys.files(owner, repo, number),
+          pullsKeys.commits(owner, repo, number),
+        );
+      }
+      // The answer is already showing, so the editor needn't wait for these.
+      for (const queryKey of stale) void queryClient.invalidateQueries({ queryKey });
+      if (vars.title !== undefined || vars.base !== undefined)
+        void invalidatePrLists(queryClient, owner, repo);
     },
   });
 }
@@ -2227,76 +2101,4 @@ export function useDeleteReviewComment(owner: string, repo: string, number: numb
       if (ctx?.prev) queryClient.setQueryData(ctx.key, ctx.prev);
     },
   });
-}
-
-// ─── Branch refs (list-row stacking) ──────────────────────────────────────
-//
-// The Search API doesn't return head/base branch names. We fetch them per-PR
-// via a tiny GraphQL query so `buildPrTree` can detect stacked PRs (where
-// one PR's base branch matches another PR's head branch). Batched across the
-// visible list via `useQueries` — same pattern as `usePrCheckRollups`.
-
-export type PrBranchRefs = {
-  headRefName: string;
-  baseRefName: string;
-};
-
-type BranchRefsQueryResponse = {
-  repository?: {
-    pullRequest?: {
-      headRefName?: string | null;
-      baseRefName?: string | null;
-    } | null;
-  } | null;
-};
-
-const PR_BRANCH_REFS_QUERY = `
-  query($owner: String!, $repo: String!, $number: Int!) {
-    repository(owner: $owner, name: $repo) {
-      pullRequest(number: $number) {
-        headRefName
-        baseRefName
-      }
-    }
-  }
-`;
-
-export const prBranchRefsQueryOptions = (owner: string, repo: string, number: number) =>
-  queryOptions({
-    queryKey: pullsKeys.branchRefs(owner, repo, number),
-    staleTime: 60_000,
-    queryFn: async (): Promise<PrBranchRefs | null> => {
-      const client = getGitHubClient();
-      const res = (await client.graphql(PR_BRANCH_REFS_QUERY, {
-        owner,
-        repo,
-        number,
-      })) as BranchRefsQueryResponse;
-      const pr = res.repository?.pullRequest;
-      if (!pr?.headRefName || !pr?.baseRefName) return null;
-      return { headRefName: pr.headRefName, baseRefName: pr.baseRefName };
-    },
-  });
-
-export function usePrBranchRefs(
-  owner: string,
-  repo: string,
-  numbers: number[],
-): Map<number, PrBranchRefs> {
-  const token = useAuthStore((s) => s.token);
-  const uniqueNumbers = Array.from(new Set(numbers)).filter(Number.isFinite);
-  const results = useQueries({
-    queries: uniqueNumbers.map((number) => ({
-      ...prBranchRefsQueryOptions(owner, repo, number),
-      enabled: !!token && !!owner && !!repo && Number.isFinite(number),
-    })),
-  });
-
-  const refs = new Map<number, PrBranchRefs>();
-  results.forEach((result, index) => {
-    const number = uniqueNumbers[index];
-    if (number === undefined || !result.data) return;
-    refs.set(number, result.data);
-  });
-  return refs;
 }

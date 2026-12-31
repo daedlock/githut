@@ -1,40 +1,32 @@
 import { Link } from "@tanstack/react-router";
 import { ArrowLeft, ArrowRight, ChevronRight, Loader2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Popover, PopoverContent, PopoverTrigger } from "@/app/components/ui/popover";
+import { StatusIcon } from "@/app/components/ui/StatusPill";
+import { Skeleton } from "@/app/components/ui/skeleton";
 import { useJob, useJobLogs } from "@/app/features/actions/hooks";
 import { parseLog } from "@/app/features/actions/lib/parseLog";
 import { splitLogByStep } from "@/app/features/actions/lib/splitLogByStep";
 import { toUiStatus } from "@/app/features/actions/lib/statusMap";
 import type { Step } from "@/app/features/actions/schemas";
-import { StatusIcon } from "@/app/components/ui/StatusPill";
-import { Popover, PopoverContent, PopoverTrigger } from "@/app/components/ui/popover";
-import { Skeleton } from "@/app/components/ui/skeleton";
 import { cn } from "@/app/lib/cn";
-
-function extractIds(url: string): { runId: number; jobId: number } | null {
-  const m = url.match(/\/actions\/runs\/(\d+)\/job\/(\d+)/);
-  if (m) return { runId: Number(m[1]), jobId: Number(m[2]) };
-  const runOnly = url.match(/\/actions\/runs\/(\d+)/);
-  if (runOnly) return { runId: Number(runOnly[1]), jobId: 0 };
-  return null;
-}
+import { describeError } from "@/app/lib/github/errors";
 
 export function CheckRunPeek({
   owner,
   repo,
-  checkUrl,
+  runId,
+  jobId,
   checkName,
   children,
 }: {
   owner: string;
   repo: string;
-  checkUrl: string;
+  runId: number;
+  jobId: number;
   checkName: string;
   children: React.ReactNode;
 }) {
-  const ids = extractIds(checkUrl);
-  if (!ids) return <>{children}</>;
-
   return (
     <Popover>
       <PopoverTrigger asChild>{children}</PopoverTrigger>
@@ -45,7 +37,7 @@ export function CheckRunPeek({
         className="overflow-hidden p-0 transition-[width] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)]"
         style={{ width: "var(--peek-w, 280px)" }}
       >
-        <PeekBody owner={owner} repo={repo} runId={ids.runId} jobId={ids.jobId} checkName={checkName} />
+        <PeekBody owner={owner} repo={repo} runId={runId} jobId={jobId} checkName={checkName} />
       </PopoverContent>
     </Popover>
   );
@@ -86,6 +78,7 @@ function PeekBody({
         {view.kind === "logs" && (
           <button
             type="button"
+            aria-label="Back to steps"
             onClick={() => setView({ kind: "steps" })}
             className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors duration-75 hover:bg-muted hover:text-foreground"
           >
@@ -97,36 +90,45 @@ function PeekBody({
         ) : (
           <Skeleton className="size-4 rounded-full" />
         )}
-        <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+        <span className="min-w-0 flex-1 truncate text-caption font-medium text-foreground">
           {view.kind === "logs" ? view.step.name : checkName}
         </span>
       </div>
 
-      <div className="border-t border-[var(--color-border)]">
+      <div className="border-t border-border">
         {view.kind === "steps" ? (
           <StepsPane
             job={job}
+            error={jobQuery.error}
             isLive={isLive}
             onStepClick={(step) => setView({ kind: "logs", step })}
           />
         ) : (
-          <LogsPane owner={owner} repo={repo} jobId={jobId} job={job} step={view.step} isLive={isLive} />
+          <LogsPane
+            owner={owner}
+            repo={repo}
+            jobId={jobId}
+            job={job}
+            step={view.step}
+            isLive={isLive}
+          />
         )}
       </div>
 
       {/* Footer */}
-      <div className="border-t border-[var(--color-border)] px-3 py-2">
+      <div className="border-t border-border px-3 py-2">
         <Link
           to="/$owner/$repo/actions/runs/$runId"
           params={{ owner, repo, runId: String(runId) }}
+          search={{ job: jobId }}
           className={cn(
             "group/link inline-flex w-full items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5",
-            "text-xs font-medium text-foreground",
-            "bg-[var(--color-bg-sunken)] transition-all duration-100 ease-[cubic-bezier(0.16,1,0.3,1)]",
+            "text-caption font-medium text-foreground",
+            "bg-(--color-bg-sunken) transition-all duration-100 ease-[cubic-bezier(0.16,1,0.3,1)]",
             "hover:bg-muted active:translate-y-px",
           )}
         >
-          View full run
+          Open the full log
           <ArrowRight className="size-3 transition-transform duration-100 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover/link:translate-x-0.5" />
         </Link>
       </div>
@@ -138,17 +140,26 @@ function PeekBody({
 
 function StepsPane({
   job,
+  error,
   isLive,
   onStepClick,
 }: {
   job: ReturnType<typeof useJob>["data"];
+  error: unknown;
   isLive: boolean;
   onStepClick: (step: Step) => void;
 }) {
+  if (!job && error)
+    return (
+      <p className="px-3 py-4 text-center text-caption text-muted-foreground">
+        {describeError(error)}
+      </p>
+    );
   if (!job) {
     return (
       <div className="flex flex-col gap-0.5 px-3 py-1.5">
         {Array.from({ length: 4 }).map((_, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: identical placeholder rows
           <div key={i} className="flex items-center gap-2 py-1">
             <Skeleton className="size-3 rounded-full" />
             <Skeleton className="h-2.5" style={{ width: `${45 + ((i * 23) % 40)}%` }} />
@@ -160,7 +171,7 @@ function StepsPane({
 
   if (job.steps.length === 0) {
     return (
-      <div className="px-3 py-4 text-center text-xs text-muted-foreground">
+      <div className="px-3 py-4 text-center text-caption text-muted-foreground">
         {isLive ? "Waiting for steps…" : "No steps"}
       </div>
     );
@@ -179,21 +190,19 @@ function StepsPane({
             onClick={() => onStepClick(step)}
             className={cn(
               "flex w-full items-center gap-2 px-3 py-1.5 text-left transition-colors duration-75",
-              clickable
-                ? "hover:bg-muted/50 cursor-default"
-                : "opacity-50 cursor-not-allowed",
+              clickable ? "hover:bg-muted/50 cursor-default" : "opacity-50 cursor-not-allowed",
             )}
           >
             <StatusIcon variant={ui.kind} size={3} />
-            <span className="min-w-0 flex-1 truncate text-xs text-foreground">
+            <span className="min-w-0 flex-1 truncate text-caption text-foreground">
               {step.name}
             </span>
             {step.completed_at && step.started_at && (
-              <span className="shrink-0 font-mono text-micro text-[var(--color-fg-faint)]">
+              <span className="shrink-0 font-mono text-micro text-(--color-fg-faint)">
                 {fmtDuration(step.started_at, step.completed_at)}
               </span>
             )}
-            {clickable && <ChevronRight className="size-3 shrink-0 text-[var(--color-fg-faint)]" />}
+            {clickable && <ChevronRight className="size-3 shrink-0 text-(--color-fg-faint)" />}
           </button>
         );
       })}
@@ -228,6 +237,7 @@ function LogsPane({
     return byStep.get(step.number) ?? [];
   }, [logsQuery.data, job, step.number]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: new lines are what should scroll the log down
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
@@ -238,24 +248,22 @@ function LogsPane({
     return (
       <div className="flex items-center justify-center gap-2 py-8">
         <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
-        <span className="text-xs text-muted-foreground">Loading logs…</span>
+        <span className="text-caption text-muted-foreground">Loading logs…</span>
       </div>
     );
   }
 
   if (logsQuery.isError) {
     return (
-      <div className="px-3 py-6 text-center text-xs text-muted-foreground">
-        Could not load logs
+      <div className="px-3 py-6 text-center text-caption text-muted-foreground">
+        {describeError(logsQuery.error)}
       </div>
     );
   }
 
   if (lines.length === 0) {
     return (
-      <div className="px-3 py-6 text-center text-xs text-muted-foreground">
-        No output
-      </div>
+      <div className="px-3 py-6 text-center text-caption text-muted-foreground">No output</div>
     );
   }
 
@@ -263,8 +271,8 @@ function LogsPane({
     <pre
       ref={scrollRef}
       className={cn(
-        "max-h-[300px] overflow-auto bg-[var(--color-code-bg)] px-3 py-2",
-        "font-mono text-[11px] leading-[18px] text-foreground",
+        "max-h-[300px] overflow-auto bg-(--color-code-bg) px-3 py-2",
+        "font-mono text-micro leading-[18px] text-foreground",
         "select-text",
       )}
     >
@@ -274,11 +282,12 @@ function LogsPane({
         const isWarn = line.level === "warning";
         return (
           <div
+            // biome-ignore lint/suspicious/noArrayIndexKey: log lines are only ever appended
             key={i}
             className={cn(
               "whitespace-pre-wrap break-all",
-              isFail && "text-[var(--color-danger)]",
-              isWarn && "text-[var(--color-warning)]",
+              isFail && "text-(--color-danger)",
+              isWarn && "text-(--color-warning)",
             )}
           >
             {text}

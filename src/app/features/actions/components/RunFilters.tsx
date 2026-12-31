@@ -1,120 +1,103 @@
-import { Search, X } from "lucide-react";
+import { X } from "lucide-react";
 import { Button } from "@/app/components/ui/button";
-import { RUN_STATUSES, type RunsFilters } from "../hooks";
+import { StatusIcon } from "@/app/components/ui/StatusPill";
+import { useMe } from "@/app/hooks/useMe";
+import { useRepoContributors } from "@/app/hooks/useRepoContributors";
+import {
+  EVENT_NAMES,
+  eventLabel,
+  hasFilters,
+  type RunsSearch,
+  STATUS_LABELS,
+} from "../lib/runFilters";
+import { toUiStatus } from "../lib/statusMap";
+import { BranchPicker, Picker } from "./Picker";
 
-type StatusFilter = NonNullable<RunsFilters["status"]> | "all";
-export type RunFiltersProps = {
-  status?: StatusFilter;
-  branch?: string;
-  event?: string;
-  actor?: string;
-  onStatusChange: (next: StatusFilter) => void;
-  onFiltersChange: (filters: Pick<RunsFilters, "branch" | "event" | "actor">) => void;
-  onClear: (field: "branch" | "event" | "actor") => void;
-};
+const LIVE = new Set(["in_progress", "queued", "waiting", "pending", "requested"]);
+const STATUS_OPTIONS = Object.entries(STATUS_LABELS)
+  // These three only repeat others under a name nobody looks for.
+  .filter(([value]) => !["pending", "requested", "stale"].includes(value))
+  .map(([value, label]) => ({
+    value,
+    label,
+    icon:
+      value === "completed" ? (
+        <span className="size-4" />
+      ) : (
+        <StatusIcon
+          variant={
+            (LIVE.has(value) ? toUiStatus(value, null) : toUiStatus("completed", value)).kind
+          }
+        />
+      ),
+  }));
 
 export function RunFilters({
-  status = "all",
-  branch,
-  event,
-  actor,
-  onStatusChange,
-  onFiltersChange,
-  onClear,
-}: RunFiltersProps) {
+  owner,
+  repo,
+  search,
+  onChange,
+}: {
+  owner: string;
+  repo: string;
+  search: RunsSearch;
+  onChange: (filters: Partial<RunsSearch>) => void;
+}) {
+  const me = useMe().data?.login;
+  const contributors = useRepoContributors(owner, repo);
+  const people = [
+    ...new Set(
+      [me, ...(contributors.data ?? []).map((c) => c.login)].filter((l) => l !== undefined),
+    ),
+  ];
   return (
-    <div className="w-full space-y-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <label className="flex items-center gap-2 text-caption text-muted-foreground">
-          Status
-          <select
-            aria-label="Filter by status"
-            value={status}
-            onChange={(e) => onStatusChange(e.target.value as StatusFilter)}
-            className="h-8 rounded-md border border-input bg-background px-2 text-ui text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <option value="all">All statuses</option>
-            {RUN_STATUSES.map((value) => (
-              <option key={value} value={value}>
-                {value === "in_progress"
-                  ? "In progress"
-                  : value.charAt(0).toUpperCase() + value.slice(1).replaceAll("_", " ")}
-              </option>
-            ))}
-          </select>
-        </label>
-        <form
-          key={`${branch}-${event}-${actor}`}
-          className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const data = new FormData(e.currentTarget);
-            onFiltersChange({
-              branch: String(data.get("branch") ?? "").trim() || undefined,
-              event: String(data.get("event") ?? "").trim() || undefined,
-              actor: String(data.get("actor") ?? "").trim() || undefined,
-            });
-          }}
+    <div className="flex items-center gap-1 overflow-x-auto rounded-lg bg-muted p-2">
+      <Picker
+        label="Status"
+        value={search.status}
+        options={STATUS_OPTIONS}
+        onChange={(status) => onChange({ status: status as RunsSearch["status"] })}
+        anyLabel="Any status"
+      />
+      <BranchPicker
+        owner={owner}
+        repo={repo}
+        value={search.branch}
+        onChange={(branch) => onChange({ branch })}
+      />
+      <Picker
+        label="Event"
+        value={search.event}
+        options={EVENT_NAMES.map((name) => ({ value: name, label: eventLabel(name), hint: name }))}
+        onChange={(event) => onChange({ event })}
+        anyLabel="Any event"
+        custom={(name) => `Use "${name}"`}
+      />
+      <Picker
+        label="Actor"
+        value={search.actor}
+        options={people.map((login) => ({
+          value: login,
+          label: login,
+          hint: login === me ? "You" : undefined,
+        }))}
+        onChange={(actor) => onChange({ actor })}
+        anyLabel="Anyone"
+        custom={(login) => `Use "${login}"`}
+        loading={contributors.isPending}
+      />
+      {hasFilters(search) ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="ml-auto shrink-0"
+          onClick={() =>
+            onChange({ status: undefined, branch: undefined, event: undefined, actor: undefined })
+          }
         >
-          <input
-            name="branch"
-            aria-label="Filter by branch"
-            placeholder="Branch"
-            defaultValue={branch}
-            className="h-8 w-28 min-w-24 flex-1 rounded-md border border-input bg-background px-2 text-ui"
-          />
-          <input
-            name="event"
-            aria-label="Filter by event"
-            placeholder="Event"
-            defaultValue={event}
-            list="action-events"
-            className="h-8 w-28 min-w-24 flex-1 rounded-md border border-input bg-background px-2 text-ui"
-          />
-          <datalist id="action-events">
-            {[
-              "push",
-              "pull_request",
-              "workflow_dispatch",
-              "schedule",
-              "workflow_run",
-              "release",
-            ].map((value) => (
-              <option key={value} value={value} />
-            ))}
-          </datalist>
-          <input
-            name="actor"
-            aria-label="Filter by actor"
-            placeholder="Actor"
-            defaultValue={actor}
-            className="h-8 w-28 min-w-24 flex-1 rounded-md border border-input bg-background px-2 text-ui"
-          />
-          <Button type="submit" size="sm" variant="outline">
-            <Search />
-            Filter
-          </Button>
-        </form>
-      </div>
-      {branch || event || actor ? (
-        <div className="flex flex-wrap gap-2">
-          {(["branch", "event", "actor"] as const).map((field) => {
-            const value = { branch, event, actor }[field];
-            return value ? (
-              <button
-                key={field}
-                type="button"
-                onClick={() => onClear(field)}
-                aria-label={`Clear ${field} filter`}
-                className="inline-flex max-w-full items-center gap-2 rounded-md bg-accent px-2 py-1 text-caption"
-              >
-                <span className="text-muted-foreground">{field}</span>
-                <span className="truncate">{value}</span>
-                <X className="size-3 shrink-0" />
-              </button>
-            ) : null;
-          })}
-        </div>
+          <X data-icon="inline-start" />
+          Clear
+        </Button>
       ) : null}
     </div>
   );

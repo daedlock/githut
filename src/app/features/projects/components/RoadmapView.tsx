@@ -4,7 +4,7 @@
  * or follow 1:1 and settle (Quarter), a hover ghost to schedule, keyboard
  * nudging, and zoom anchored on a date that never moves.
  */
-import { Flag } from "lucide-react";
+import { CalendarPlus, Flag, ZoomIn, ZoomOut } from "lucide-react";
 import {
   memo,
   type PointerEvent as ReactPointerEvent,
@@ -17,17 +17,24 @@ import {
   useState,
 } from "react";
 import { Button } from "@/app/components/ui/button";
-import { Calendar } from "@/app/components/ui/calendar";
-import { Popover, PopoverAnchor, PopoverContent } from "@/app/components/ui/popover";
+import {
+  Popover,
+  PopoverAnchor,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/app/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/app/components/ui/tooltip";
+import { TipButton } from "@/app/features/pulls/components/TipButton";
 import { GroupHeader } from "@/app/features/repo/components/GroupedList";
 import { useKeybindings } from "@/app/hooks/useKeybindings";
 import { cn } from "@/app/lib/cn";
 import { DURATION, EASE_CSS } from "@/app/lib/motion";
 import type { Item } from "../data/types";
+import { localDay } from "../model/filter";
 import type { ItemGroup } from "../model/grouping";
 import { iterationRange, optionColorVar } from "../model/schema";
 import type { ProjectViewState, Zoom } from "../useProjectView";
+import { DateRangePicker } from "./DateRangePicker";
 import { fmtDate } from "./fields";
 import { GroupLead } from "./GroupLead";
 import { itemIdentifier, ProjectStatusIcon } from "./glyphs";
@@ -41,7 +48,8 @@ const ROW = 40;
 
 const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const dayMs = (iso: string) => Date.parse(`${iso.slice(0, 10)}T00:00:00Z`);
-const todayMs = () => dayMs(new Date().toISOString());
+/** Today where the reader is, not in UTC. */
+const todayMs = () => dayMs(localDay());
 const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 function monthStarts(range: { start: number; days: number }, px: number) {
@@ -66,6 +74,8 @@ function monthStarts(range: { start: number; days: number }, px: number) {
 interface Span {
   start: number;
   end: number; // inclusive day
+  /** The date the item doesn't have; the bar is one day long without it. */
+  missing?: "start" | "end";
 }
 
 export interface RoadmapViewProps {
@@ -79,7 +89,11 @@ export interface RoadmapViewProps {
   panelItemId: string | null;
   collapsed: ReadonlySet<string>;
   onCollapse: (keys: string[], collapsed: boolean) => void;
-  onSchedule: (item: Item, start: string | null, target: string | null) => void;
+  onSchedule: (
+    item: Item,
+    start: string | null,
+    target: string | null,
+  ) => Promise<unknown> | undefined;
   onOpen: (item: Item) => void;
   onZoom: (zoom: Zoom) => void;
 }
@@ -100,7 +114,11 @@ export function RoadmapView(props: RoadmapViewProps) {
       const sd = s?.kind === "date" ? dayMs(s.date) : null;
       const td = t?.kind === "date" ? dayMs(t.date) : null;
       if (sd != null || td != null)
-        return { start: sd ?? td!, end: Math.max(td ?? sd!, sd ?? td!) };
+        return {
+          start: sd ?? td!,
+          end: Math.max(td ?? sd!, sd ?? td!),
+          missing: sd == null ? "start" : td == null ? "end" : undefined,
+        };
       if (!startField && !targetField && iterField) {
         const v = item.values[iterField.id];
         const it =
@@ -136,6 +154,7 @@ export function RoadmapView(props: RoadmapViewProps) {
 
   // ─── Zoom: keep the anchor date fixed (layout effect, before paint) ───────
   const anchor = useRef<{ ms: number; screenX: number } | null>(null);
+  const drawnFrom = useRef(range.start);
   const setZoom = useCallback(
     (next: Zoom, screenX?: number) => {
       const el = scrollRef.current;
@@ -154,7 +173,15 @@ export function RoadmapView(props: RoadmapViewProps) {
     if (!el || !a) return;
     el.scrollLeft = Math.round(LEFT + xOf(a.ms) - a.screenX);
     anchor.current = null;
+    drawnFrom.current = range.start;
   }, [zoom, xOf, scrollRef]);
+  // An earlier bar can move the start of the range: the dates on screen stay put.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const moved = drawnFrom.current - range.start;
+    drawnFrom.current = range.start;
+    if (el && moved) el.scrollLeft += Math.round((moved / DAY) * px);
+  }, [range.start, px, scrollRef]);
 
   const scrollToToday = useCallback(() => {
     const el = scrollRef.current;
@@ -242,7 +269,13 @@ export function RoadmapView(props: RoadmapViewProps) {
         iterations={iterations}
         milestones={milestones}
         onToday={scrollToToday}
+        onZoom={setZoom}
       />
+      {!startField && !targetField && !iterField && (
+        <p className="sticky left-0 w-[min(100cqw,40rem)] px-4 py-3 text-ui text-muted-foreground">
+          The roadmap needs a date or iteration field. Add one in Project settings, under Fields.
+        </p>
+      )}
       <TodayLine x={LEFT + xOf(todayMs())} />
       <div className="relative">
         {/* Hairlines under the bars and the frozen column (z-20), above row fills. */}
@@ -320,11 +353,6 @@ export function RoadmapView(props: RoadmapViewProps) {
           );
         })}
       </div>
-      {!startField && !targetField && !iterField && (
-        <p className="sticky left-0 w-[min(100%,40rem)] px-6 py-6 text-ui text-muted-foreground">
-          Add date fields to this project (Settings › Fields) to schedule items on the roadmap.
-        </p>
-      )}
     </div>
   );
 }
@@ -347,6 +375,7 @@ const Header = memo(function Header({
   iterations,
   milestones,
   onToday,
+  onZoom,
 }: {
   range: { start: number; days: number };
   px: number;
@@ -355,6 +384,7 @@ const Header = memo(function Header({
   iterations: { id: string; title: string; startDate: string; duration: number }[];
   milestones: { title: string; due: number }[];
   onToday: () => void;
+  onZoom: (zoom: Zoom) => void;
 }) {
   const months = monthStarts(range, px);
   const ticks: { x: number; label: string; ms: number; weekStart: boolean }[] = [];
@@ -382,7 +412,7 @@ const Header = memo(function Header({
   const useBands = bands.length > 0;
   return (
     <div className="sticky top-0 z-30 flex h-14 bg-background">
-      <div className="sticky left-0 z-40 flex w-64 shrink-0 items-end bg-background px-4 pb-1.5">
+      <div className="sticky left-0 z-40 flex w-64 shrink-0 items-end gap-0.5 bg-background pr-3 pl-2 pb-1.5 text-muted-foreground">
         <Button
           variant="ghost"
           size="xs"
@@ -392,6 +422,21 @@ const Header = memo(function Header({
         >
           Today
         </Button>
+        <TipButton
+          icon={ZoomOut}
+          label="Zoom out"
+          className="ml-auto"
+          aria-keyshortcuts="-"
+          disabled={zoom === "quarter"}
+          onClick={() => onZoom(ZOOMS[ZOOMS.indexOf(zoom) + 1]!)}
+        />
+        <TipButton
+          icon={ZoomIn}
+          label="Zoom in"
+          aria-keyshortcuts="="
+          disabled={zoom === "week"}
+          onClick={() => onZoom(ZOOMS[ZOOMS.indexOf(zoom) - 1]!)}
+        />
       </div>
       <div className="relative flex-1 border-b border-(--color-island-edge)">
         <div className="relative h-7">
@@ -522,7 +567,7 @@ const RoadmapRow = memo(function RoadmapRow({
   current: boolean;
   onFocus: () => void;
   onOpen: () => void;
-  onSchedule: (start: string | null, target: string | null) => void;
+  onSchedule: (start: string | null, target: string | null) => Promise<unknown> | undefined;
   defaultLength: number;
   scrollRef: RefObject<HTMLDivElement | null>;
 }) {
@@ -542,7 +587,8 @@ const RoadmapRow = memo(function RoadmapRow({
   const drag = useRef<Drag | null>(null);
   const [ghost, setGhost] = useState<number | null>(null);
   const intent = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const settle = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Bumped by every grab, so a slow save never clears a newer drag. */
+  const grab = useRef(0);
   const autoScroll = useRef(0);
   const cancelFrom = useRef<number | null>(null);
   const [rangeOpen, setRangeOpen] = useState(false);
@@ -550,6 +596,9 @@ const RoadmapRow = memo(function RoadmapRow({
   const shown = draft ?? span;
   const snapLive = zoom !== "quarter";
 
+  /** Events in the "Add dates" popover bubble here through its portal. */
+  const onTrack = (e: { currentTarget: HTMLElement; target: EventTarget }) =>
+    e.currentTarget.contains(e.target as Node);
   const dayAt = (clientX: number, el: HTMLElement) => {
     const rect = el.getBoundingClientRect();
     return rangeStart + Math.floor((clientX - rect.left) / px) * DAY;
@@ -590,9 +639,7 @@ const RoadmapRow = memo(function RoadmapRow({
     if (!canEdit || !span || e.button !== 0) return;
     e.stopPropagation();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    // A new grab supersedes the last drop's settle timer.
-    if (settle.current) clearTimeout(settle.current);
-    settle.current = null;
+    grab.current++;
     const scroller = scrollRef.current;
     drag.current = {
       mode,
@@ -632,12 +679,11 @@ const RoadmapRow = memo(function RoadmapRow({
     }
     setFreeX(null);
     if (final && (final.start !== d.span.start || final.end !== d.span.end)) {
-      onSchedule(isoDay(final.start), isoDay(final.end));
-      // Keep the draft until the new value arrives (no flash back).
-      settle.current = setTimeout(() => {
-        settle.current = null;
-        setDraft(null);
-      }, 400);
+      // The draft holds until the save settles, so the bar never flashes back.
+      const mine = grab.current;
+      void Promise.resolve(save(final, d.mode)).finally(() => {
+        if (grab.current === mine) setDraft(null);
+      });
     } else setDraft(null);
     (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
   };
@@ -664,7 +710,6 @@ const RoadmapRow = memo(function RoadmapRow({
   }, [draft]);
   useEffect(
     () => () => {
-      if (settle.current) clearTimeout(settle.current);
       cancelAnimationFrame(autoScroll.current);
     },
     [],
@@ -676,13 +721,21 @@ const RoadmapRow = memo(function RoadmapRow({
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  /** Moving a bar keeps a missing date missing; pulling that edge sets it. */
+  const save = (next: Span, mode: Drag["mode"]) => {
+    const keep = (edge: "start" | "end") => span?.missing === edge && mode !== edge;
+    return onSchedule(
+      keep("start") ? null : isoDay(next.start),
+      keep("end") ? null : isoDay(next.end),
+    );
+  };
   const nudge = (startDays: number, endDays: number) => {
     if (!span || !canEdit) return;
     const next = {
       start: span.start + startDays * DAY,
       end: Math.max(span.end + endDays * DAY, span.start + startDays * DAY),
     };
-    onSchedule(isoDay(next.start), isoDay(next.end));
+    void save(next, startDays ? "move" : "end");
   };
 
   const label = `${itemIdentifier(c, config.projectOwner)} ${c.title}`.trim();
@@ -722,7 +775,7 @@ const RoadmapRow = memo(function RoadmapRow({
                   else if (canEdit) setRangeOpen(true);
                 }
               }}
-              className="min-w-0 truncate text-left text-body font-[475] outline-none focus-visible:underline"
+              className="min-w-0 truncate text-left text-ui font-medium outline-none focus-visible:underline"
             >
               {c.title}
             </button>
@@ -737,7 +790,7 @@ const RoadmapRow = memo(function RoadmapRow({
         data-track
         className="relative h-full flex-1"
         onPointerMove={(e) => {
-          if (span || !canEdit || drag.current) return;
+          if (span || !canEdit || drag.current || !onTrack(e)) return;
           const day = dayAt(e.clientX, e.currentTarget);
           if (ghost != null) setGhost(day);
           else {
@@ -750,9 +803,9 @@ const RoadmapRow = memo(function RoadmapRow({
           setGhost(null);
         }}
         onClick={(e) => {
-          if (span || !canEdit || ghost == null) return;
+          if (span || !canEdit || ghost == null || !onTrack(e)) return;
           const day = dayAt(e.clientX, e.currentTarget);
-          onSchedule(isoDay(day), isoDay(day + (defaultLength - 1) * DAY));
+          void onSchedule(isoDay(day), isoDay(day + (defaultLength - 1) * DAY));
           setGhost(null);
         }}
       >
@@ -773,13 +826,47 @@ const RoadmapRow = memo(function RoadmapRow({
             }}
           />
         )}
+        {!shown && canEdit && (
+          <Popover open={rangeOpen} onOpenChange={setRangeOpen}>
+            <PopoverTrigger asChild>
+              <Button
+                variant="ghost"
+                size="xs"
+                tabIndex={focused ? 0 : -1}
+                aria-label={`Add dates to ${c.title}`}
+                onClick={(e) => e.stopPropagation()}
+                className="sticky top-2 mt-2 text-muted-foreground opacity-0 transition-opacity duration-120 group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100"
+                style={{ left: LEFT + 8 }}
+              >
+                <CalendarPlus data-icon="inline-start" />
+                Add dates
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="w-auto p-0" aria-label="Schedule">
+              <DateRangePicker
+                start={null}
+                end={null}
+                onPick={(a, b) => {
+                  void onSchedule(a, b);
+                  setRangeOpen(false);
+                }}
+              />
+            </PopoverContent>
+          </Popover>
+        )}
         {shown && (
           <Popover open={rangeOpen} onOpenChange={setRangeOpen}>
             <PopoverAnchor asChild>
               <button
                 ref={barRef}
                 type="button"
-                aria-label={`${c.title}: ${fmtDate(isoDay(shown.start))} to ${fmtDate(isoDay(shown.end))}`}
+                aria-label={`${c.title}: ${
+                  shown.missing === "start"
+                    ? `due ${fmtDate(isoDay(shown.end))}`
+                    : shown.missing === "end"
+                      ? `starts ${fmtDate(isoDay(shown.start))}`
+                      : `${fmtDate(isoDay(shown.start))} to ${fmtDate(isoDay(shown.end))}`
+                }`}
                 tabIndex={-1}
                 onPointerDown={(e) => begin(e, "move")}
                 onPointerMove={onMove}
@@ -794,7 +881,8 @@ const RoadmapRow = memo(function RoadmapRow({
                     )?.focus();
                   } else if (e.key === "Enter") {
                     e.preventDefault();
-                    setRangeOpen(true);
+                    if (canEdit) setRangeOpen(true);
+                    else onOpen();
                   } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
                     e.preventDefault();
                     const dir = e.key === "ArrowLeft" ? -1 : 1;
@@ -835,36 +923,18 @@ const RoadmapRow = memo(function RoadmapRow({
               </button>
             </PopoverAnchor>
             <PopoverContent align="start" className="w-auto p-0" aria-label="Schedule">
-              <Calendar
-                mode="range"
-                numberOfMonths={2}
-                defaultMonth={new Date(shown.start)}
-                selected={{
-                  from: new Date(shown.start + new Date().getTimezoneOffset() * 60000),
-                  to: new Date(shown.end + new Date().getTimezoneOffset() * 60000),
+              <DateRangePicker
+                start={isoDay(shown.start)}
+                end={isoDay(shown.end)}
+                onPick={(a, b) => {
+                  void onSchedule(a, b);
+                  setRangeOpen(false);
                 }}
-                onSelect={(r) => {
-                  if (!r?.from) return;
-                  const iso = (d: Date) =>
-                    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-                  if (r.to) {
-                    onSchedule(iso(r.from), iso(r.to));
-                    setRangeOpen(false);
-                  }
+                onClear={() => {
+                  void onSchedule(null, null);
+                  setRangeOpen(false);
                 }}
               />
-              <div className="flex justify-end border-t border-border px-2 py-1.5">
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => {
-                    onSchedule(null, null);
-                    setRangeOpen(false);
-                  }}
-                >
-                  Clear dates
-                </Button>
-              </div>
             </PopoverContent>
           </Popover>
         )}
@@ -886,27 +956,6 @@ const RoadmapRow = memo(function RoadmapRow({
           </span>
         )}
       </div>
-      {!shown && canEdit && (
-        // Stays mounted (open toggles): see EditorHost on Popover remounts.
-        <Popover open={rangeOpen} onOpenChange={setRangeOpen}>
-          <PopoverAnchor asChild>
-            <span className="absolute" style={{ left: LEFT + xOf(todayMs()) }} />
-          </PopoverAnchor>
-          <PopoverContent align="start" className="w-auto p-0" aria-label="Schedule">
-            <Calendar
-              mode="range"
-              numberOfMonths={2}
-              onSelect={(r) => {
-                if (!r?.from || !r.to) return;
-                const iso = (d: Date) =>
-                  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-                onSchedule(iso(r.from), iso(r.to));
-                setRangeOpen(false);
-              }}
-            />
-          </PopoverContent>
-        </Popover>
-      )}
     </div>
   );
 });

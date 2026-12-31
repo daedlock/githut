@@ -1,9 +1,10 @@
 import { Link } from "@tanstack/react-router";
 import { GitCommit } from "lucide-react";
 import { useState } from "react";
+import { CheckMark, VerifiedMark } from "@/app/components/repo/CommitBadges";
 import { ShaChip } from "@/app/components/ui/ShaChip";
 import { ProfileLink } from "@/app/components/user/ProfileLink";
-import type { CommitSummary } from "@/app/hooks/useRepoCommits";
+import type { CheckState, CommitSummary } from "@/app/hooks/useRepoCommits";
 import { formatRelativeTime } from "@/app/lib/time";
 
 export type CommitRowProps = {
@@ -11,9 +12,10 @@ export type CommitRowProps = {
   owner: string;
   repo: string;
   graphSlot?: React.ReactNode;
+  checks?: CheckState;
 };
 
-export function CommitRow({ commit, owner, repo, graphSlot }: CommitRowProps) {
+export function CommitRow({ commit, owner, repo, graphSlot, checks }: CommitRowProps) {
   const [bodyOpen, setBodyOpen] = useState(false);
   const { title, body } = splitMessage(commit.commit.message);
 
@@ -26,12 +28,12 @@ export function CommitRow({ commit, owner, repo, graphSlot }: CommitRowProps) {
       {graphSlot}
       {/* Left: title + meta */}
       <div className="min-w-0 flex-1">
-        <div className="text-body font-[475] leading-snug text-foreground">
+        <div className="text-body font-[475] leading-snug break-words text-foreground">
           <Link
             to="/$owner/$repo/commit/$sha"
             params={{ owner, repo, sha: commit.sha }}
             data-keyboard-list-item
-            className="rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-foreground/15"
+            className="rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             {title}
           </Link>
@@ -64,7 +66,7 @@ export function CommitRow({ commit, owner, repo, graphSlot }: CommitRowProps) {
         )}
 
         {/* Author + time */}
-        <div className="mt-1 flex items-center gap-2 text-ui text-muted-foreground">
+        <div className="mt-1 flex items-center gap-2 text-ui min-w-0 text-muted-foreground">
           {avatar ? (
             <img
               src={avatar}
@@ -74,7 +76,7 @@ export function CommitRow({ commit, owner, repo, graphSlot }: CommitRowProps) {
               className="size-5 shrink-0 rounded-full"
             />
           ) : (
-            <GitCommit className="size-3 shrink-0 text-[var(--color-fg-faint)]" />
+            <GitCommit className="size-3 shrink-0 text-muted-foreground" />
           )}
           {authorLogin ? (
             <ProfileLink login={authorLogin} className="truncate font-[475]">
@@ -83,14 +85,16 @@ export function CommitRow({ commit, owner, repo, graphSlot }: CommitRowProps) {
           ) : (
             <span className="truncate font-[475]">{displayAuthor}</span>
           )}
-          <span className="text-[var(--color-fg-faint)]">
+          <span className="shrink-0 text-muted-foreground">
             {formatRelativeTime(commit.commit.author.date)}
           </span>
+          {commit.commit.verification?.verified && <VerifiedMark />}
+          <CheckMark state={checks} />
         </div>
       </div>
 
       {/* Right: SHA */}
-      <ShaChip sha={commit.sha} link={{ owner, repo }} />
+      <ShaChip className="shrink-0" sha={commit.sha} link={{ owner, repo }} />
     </div>
   );
 }

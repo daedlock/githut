@@ -7,15 +7,14 @@ import {
   type StorageOwner,
   updateAccountRecord,
 } from "@/app/stores/accountStorage";
-import { clearDraftsFor, draftKey, draftPage, useDraftsStore } from "@/app/stores/drafts";
+import { clearSentDraft, draftKey, draftPage, useDraftsStore } from "@/app/stores/drafts";
 
 // ─── Pending review store ──────────────────────────────────────────────────
 //
 // Review drafts live here until submit. Keyed per PR (owner/repo/number)
-// so opening a different PR doesn't collide. Wiping happens explicitly
-// (cancel / submit-success). Persisted, so a review in progress is a draft:
-// it survives closing the tab, reloading and signing in again. Cancelling or
-// submitting also drops the review's composer drafts (see stores/drafts).
+// so opening a different PR doesn't collide. Wiping happens explicitly:
+// cancelling drops everything, submitting drops what was posted. Persisted, so a review in progress is a draft:
+// it survives closing the tab, reloading and signing in again.
 //
 // Three entities:
 //   • pendingComments — drafts for inline comments, keyed by line
@@ -34,9 +33,25 @@ export type PendingComment = {
   id: number;
   path: string;
   side: PendingSide;
+  /** The last line commented on; 0 for a comment on the whole file. */
   line: number;
   body: string;
+  /** First line, when the comment covers several. */
+  startLine?: number;
+  startSide?: PendingSide;
+  /** "file" comments on the file as a whole. Missing means "line". */
+  subjectType?: "line" | "file";
+  /** The head commit the line number belongs to. */
+  commitId?: string;
+  /** The base branch's tip then; old-side lines are those of its merge base with `commitId`. */
+  baseSha?: string;
+  /** The commented lines as written, to show if they later change. */
+  excerpt?: string;
+  /** These lines are gone. `commitId` stays the last commit that had them. */
+  stale?: boolean;
 };
+
+export type PendingPatch = Partial<Omit<PendingComment, "id">>;
 
 type PrKey = string; // `${owner}/${repo}/${number}`
 
@@ -48,7 +63,29 @@ export type ActiveComposer = {
   path: string;
   side: PendingSide;
   line: number;
+  startLine?: number;
+  startSide?: PendingSide;
+  subjectType?: "line" | "file";
+  /** The head commit the line number belongs to. */
+  commitId?: string;
+  /** The base branch's tip, for lines on the old side. */
+  baseSha?: string;
 } | null;
+
+/**
+ * The draft slot of the composer on a line, or on the whole file. A range is
+ * anchored by its last line, as on GitHub.
+ */
+export function composerSlot(c: {
+  path: string;
+  side: PendingSide;
+  line: number;
+  subjectType?: "line" | "file";
+}): string {
+  return c.subjectType === "file"
+    ? `inline:${c.path}:FILE:0`
+    : `inline:${c.path}:${c.side}:${c.line}`;
+}
 
 type ReviewState = {
   modeByPr: Record<PrKey, boolean>;
@@ -59,6 +96,8 @@ type ReviewState = {
   cancelReview(o: string, r: string, n: number): void;
   addPending(o: string, r: string, n: number, c: Omit<PendingComment, "id">): number;
   updatePending(o: string, r: string, n: number, id: number, body: string): void;
+  /** Move or change several pending comments in one write. */
+  patchPending(o: string, r: string, n: number, patches: Map<number, PendingPatch>): void;
   removePending(o: string, r: string, n: number, id: number): void;
   clearPending(o: string, r: string, n: number): void;
   openComposer(o: string, r: string, n: number, c: ActiveComposer): void;
@@ -95,8 +134,9 @@ export const useReviewStore = create<ReviewState>()(
 
         addPending: (o, r, n, c) => {
           const k = prKey(o, r, n);
-          const id = -Date.now();
           const list = get().pendingByPr[k] ?? [];
+          // Two comments in the same millisecond still need their own ids.
+          const id = Math.min(-Date.now(), ...list.map((p) => p.id - 1));
           set({
             pendingByPr: { ...get().pendingByPr, [k]: [...list, { ...c, id }] },
           });
@@ -110,6 +150,18 @@ export const useReviewStore = create<ReviewState>()(
             pendingByPr: {
               ...get().pendingByPr,
               [k]: list.map((c) => (c.id === id ? { ...c, body } : c)),
+            },
+          });
+        },
+
+        patchPending: (o, r, n, patches) => {
+          const k = prKey(o, r, n);
+          const list = get().pendingByPr[k];
+          if (!list) return;
+          set({
+            pendingByPr: {
+              ...get().pendingByPr,
+              [k]: list.map((c) => (patches.has(c.id) ? { ...c, ...patches.get(c.id) } : c)),
             },
           });
         },
@@ -163,8 +215,7 @@ export const useReviewStore = create<ReviewState>()(
         const drafts = useDraftsStore.getState().drafts;
         const composerByPr: Record<PrKey, ActiveComposer> = {};
         for (const [k, c] of Object.entries(saved?.composerByPr ?? {})) {
-          if (c && draftKey(k, `inline:${c.path}:${c.side}:${c.line}`) in drafts)
-            composerByPr[k] = c;
+          if (c && draftKey(k, composerSlot(c)) in drafts) composerByPr[k] = c;
         }
         const draftPages = new Set(
           Object.keys(drafts)
@@ -203,33 +254,60 @@ followAccount(REVIEW_NAME, {
   },
 });
 
+/** What is left of `now` once `sent` is posted: anything added or edited since. */
+export function unsentComments(now: PendingComment[], sent: PendingComment[]): PendingComment[] {
+  const posted = new Map(sent.map((c) => [c.id, c.body]));
+  return now.filter((c) => posted.get(c.id) !== c.body);
+}
+
 /**
- * A review was submitted: drop its pending comments, composer and drafts for
- * the account that submitted it, even if the window has switched accounts or
- * the PR's tab is gone.
+ * A review was submitted: drop what it posted for the account that submitted
+ * it, even if the window has switched accounts or the PR's tab is gone.
+ * Comments and text written since, and half-written inline drafts, stay.
  */
-export function finishReview(owner: StorageOwner, o: string, r: string, n: number) {
+export function finishReview(
+  owner: StorageOwner,
+  o: string,
+  r: string,
+  n: number,
+  sent: { pending: PendingComment[]; body: string },
+) {
   const k = prKey(o, r, n);
+  clearSentDraft({ key: draftKey(k, "review"), body: sent.body.trim(), owner });
+  const withoutSent = (pendingByPr: Record<PrKey, PendingComment[]> | undefined) => {
+    const next = { ...pendingByPr };
+    const left = unsentComments(next[k] ?? [], sent.pending);
+    if (left.length) next[k] = left;
+    else delete next[k];
+    return next;
+  };
   if (ownsMemory(owner)) {
-    useReviewStore.getState().cancelReview(o, r, n);
+    const { modeByPr, pendingByPr, composerByPr } = useReviewStore.getState();
+    const drafts = Object.keys(useDraftsStore.getState().drafts);
+    const next = {
+      modeByPr: { ...modeByPr },
+      pendingByPr: withoutSent(pendingByPr),
+      composerByPr: { ...composerByPr },
+    };
+    const composer = next.composerByPr[k];
+    if (composer && !drafts.includes(draftKey(k, composerSlot(composer))))
+      delete next.composerByPr[k];
+    if (!next.pendingByPr[k] && !next.composerByPr[k] && !drafts.some((d) => isReviewDraft(k, d)))
+      delete next.modeByPr[k];
+    useReviewStore.setState(next);
     return;
   }
   if (owner.accountId == null) return;
+  // An empty composer, and the mode of an empty review, are dropped on load.
   updateAccountRecord<Pick<ReviewState, "modeByPr" | "pendingByPr" | "composerByPr">>(
     REVIEW_NAME,
     owner.accountId,
-    (state) => {
-      const modeByPr = { ...state.modeByPr };
-      const pendingByPr = { ...state.pendingByPr };
-      const composerByPr = { ...state.composerByPr };
-      delete modeByPr[k];
-      delete pendingByPr[k];
-      delete composerByPr[k];
-      return { ...state, modeByPr, pendingByPr, composerByPr };
-    },
+    (state) => ({ ...state, pendingByPr: withoutSent(state.pendingByPr) }),
   );
-  clearDraftsFor(owner, k, ["review", "inline:"]);
 }
+
+const isReviewDraft = (k: PrKey, draft: string) =>
+  draft.startsWith(`${k}#review`) || draft.startsWith(`${k}#inline:`);
 
 // ─── Selector helpers (keeps subscribers from re-rendering on unrelated PRs) ─
 
@@ -241,9 +319,7 @@ export function useReviewMode(o: string, r: string, n: number): boolean {
 export function useReviewHasDraft(o: string, r: string, n: number): boolean {
   const k = prKey(o, r, n);
   const review = useReviewStore((s) => !!s.pendingByPr[k]?.length || !!s.composerByPr[k]);
-  const drafts = useDraftsStore((s) =>
-    Object.keys(s.drafts).some((d) => d.startsWith(`${k}#review`) || d.startsWith(`${k}#inline:`)),
-  );
+  const drafts = useDraftsStore((s) => Object.keys(s.drafts).some((d) => isReviewDraft(k, d)));
   return review || drafts;
 }
 

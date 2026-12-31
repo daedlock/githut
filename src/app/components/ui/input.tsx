@@ -4,7 +4,7 @@ import { cn } from "@/app/lib/cn";
 
 function Input({ className, type, ...props }: React.ComponentProps<"input">) {
   const focusedStyles =
-    "focus-visible:border-[var(--color-control-border-active)] focus-visible:bg-[var(--color-control-bg-active)] focus-visible:ring-1 focus-visible:ring-[var(--color-control-ring)]";
+    "focus-visible:border-[var(--color-control-border-active)] focus-visible:bg-[var(--color-control-bg-active)] focus-visible:ring-1 focus-visible:ring-ring";
 
   return (
     <input

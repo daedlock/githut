@@ -1,4 +1,4 @@
-import { CircleDot, FolderGit2, Users } from "lucide-react";
+import { AtSign, CircleDot, FolderGit2, Users } from "lucide-react";
 import { useState } from "react";
 import { RepoMark } from "@/app/components/shell/RepoMark";
 import {
@@ -11,7 +11,7 @@ import {
 } from "@/app/components/ui/command";
 import type { FilterFieldDef, FilterValuePickerProps } from "@/app/components/ui/filter-bar";
 import { cn } from "@/app/lib/cn";
-import type { InboxWho } from "./filters";
+import { type InboxWho, reasonLabel } from "./filters";
 
 const TYPE_LABELS: Record<string, string> = {
   PullRequest: "Pull requests",
@@ -22,6 +22,8 @@ const TYPE_LABELS: Record<string, string> = {
   CheckSuite: "CI runs",
   RepositoryVulnerabilityAlert: "Security alerts",
   RepositoryDependabotAlertsThread: "Dependabot alerts",
+  RepositoryAdvisory: "Security advisories",
+  RepositoryInvitation: "Invitations",
 };
 // PRs and issues lead even before the feed holds any.
 const PINNED_TYPES = ["PullRequest", "Issue"];
@@ -41,9 +43,11 @@ const typeLabel = (type: string) => TYPE_LABELS[type] ?? type;
 export function buildInboxFilterFields({
   repos,
   types,
+  reasons,
 }: {
   repos: Array<{ repo: string; unread: number }>;
   types: string[];
+  reasons: string[];
 }): FilterFieldDef[] {
   function RepoPicker({ value, onSelect }: FilterValuePickerProps) {
     const [query, setQuery] = useState("");
@@ -96,6 +100,29 @@ export function buildInboxFilterFields({
     );
   }
 
+  function ReasonPicker({ value, onSelect }: FilterValuePickerProps) {
+    return (
+      <Command>
+        <CommandInput placeholder="Filter reasons…" className="text-ui" />
+        <CommandList>
+          <CommandEmpty>No such reason in the loaded notifications.</CommandEmpty>
+          <CommandGroup>
+            {reasons.map((reason) => (
+              <CommandItem
+                key={reason}
+                value={reasonLabel(reason)}
+                onSelect={() => onSelect(reason)}
+              >
+                <Check on={value === reason} />
+                <span className="font-sans">{reasonLabel(reason)}</span>
+              </CommandItem>
+            ))}
+          </CommandGroup>
+        </CommandList>
+      </Command>
+    );
+  }
+
   function WhoPicker({ value, onSelect }: FilterValuePickerProps) {
     return (
       <Command>
@@ -115,6 +142,13 @@ export function buildInboxFilterFields({
   }
 
   return [
+    {
+      id: "reason",
+      label: "Reason",
+      icon: AtSign,
+      ValuePicker: ReasonPicker,
+      renderValue: (v) => <span className="font-sans">{reasonLabel(v)}</span>,
+    },
     {
       id: "who",
       label: "Who",

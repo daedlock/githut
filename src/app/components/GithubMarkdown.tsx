@@ -1,5 +1,24 @@
 import { Link } from "@tanstack/react-router";
-import { Fragment, memo, useMemo } from "react";
+import {
+  Check,
+  Copy,
+  Info,
+  Lightbulb,
+  type LucideIcon,
+  MessageSquareWarning,
+  OctagonAlert,
+  TriangleAlert,
+} from "lucide-react";
+import {
+  createContext,
+  Fragment,
+  memo,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
@@ -8,6 +27,19 @@ import type { PluggableList } from "unified";
 
 import { useCodeTokens } from "@/app/components/code";
 import { FS_BOLD, FS_ITALIC, FS_STRIKETHROUGH, FS_UNDERLINE } from "@/app/components/code/types";
+import { MermaidBlock } from "@/app/components/markdown/MermaidBlock";
+import {
+  type AlertKind,
+  extrasFor,
+  loadExtras,
+  loadedExtras,
+  NO_EXTRAS,
+  rehypeHeadingIds,
+  remarkAlerts,
+  remarkTaskOffsets,
+  toggleTask,
+} from "@/app/components/markdown/plugins";
+import { Button } from "@/app/components/ui/button";
 import { detectEntity, EntityHoverLink } from "@/app/components/ui/EntityHoverCard";
 import { LightboxImage } from "@/app/components/ui/ImageLightbox";
 import { Skeleton } from "@/app/components/ui/skeleton";
@@ -43,6 +75,8 @@ const sanitizeSchema = {
     th: [...(defaultSchema.attributes?.th ?? []), "align"],
     code: [...(defaultSchema.attributes?.code ?? []), "className"],
     img: [...(defaultSchema.attributes?.img ?? []), "width", "height", "align"],
+    blockquote: [...(defaultSchema.attributes?.blockquote ?? []), "dataAlert"],
+    li: [...(defaultSchema.attributes?.li ?? []), "dataTask"],
     div: [...(defaultSchema.attributes?.div ?? []), "align"],
     p: [...(defaultSchema.attributes?.p ?? []), "align"],
     video: ["src", "poster"],
@@ -54,7 +88,45 @@ const sanitizeSchema = {
   },
 };
 
-const REHYPE_PLUGINS: PluggableList = [rehypeRaw, [rehypeSanitize, sanitizeSchema]];
+const REHYPE_PLUGINS: PluggableList = [
+  rehypeRaw,
+  [rehypeSanitize, sanitizeSchema],
+  rehypeHeadingIds,
+];
+
+const ALERTS: Record<AlertKind, { icon: LucideIcon; title: string; tone: string }> = {
+  note: { icon: Info, title: "Note", tone: "var(--color-brand)" },
+  tip: { icon: Lightbulb, title: "Tip", tone: "var(--color-success)" },
+  important: {
+    icon: MessageSquareWarning,
+    title: "Important",
+    tone: "var(--color-pr-merged)",
+  },
+  warning: { icon: TriangleAlert, title: "Warning", tone: "var(--color-warning)" },
+  caution: { icon: OctagonAlert, title: "Caution", tone: "var(--color-danger)" },
+};
+
+/** Ticks the task at a source offset. Null when the reader can't edit the source. */
+const TaskToggleContext = createContext<((offset: number) => void) | null>(null);
+/** The offset of the task a checkbox belongs to. */
+const TaskOffsetContext = createContext<number | null>(null);
+/** How ```suggestion blocks show where there is a diff to apply them to. */
+const SuggestionContext = createContext<((code: string) => ReactNode) | null>(null);
+
+function TaskCheckbox({ checked }: { checked?: boolean }) {
+  const toggle = useContext(TaskToggleContext);
+  const offset = useContext(TaskOffsetContext);
+  const editable = toggle !== null && offset !== null;
+  return (
+    <input
+      type="checkbox"
+      checked={!!checked}
+      disabled={!editable}
+      aria-label={checked ? "Done" : "To do"}
+      onChange={() => editable && toggle(offset)}
+    />
+  );
+}
 
 /**
  * Repo context for resolving relative asset URLs in markdown. When a README
@@ -109,7 +181,50 @@ function buildComponents(assetContext?: MarkdownAssetContext): Components {
   }
 
   return {
+    blockquote: ({ node, children }) => {
+      const alert = ALERTS[node?.properties.dataAlert as AlertKind];
+      if (!alert) return <blockquote>{children}</blockquote>;
+      const Icon = alert.icon;
+      return (
+        <div
+          role="note"
+          className="my-4 border-l-3 pl-4 [&>:last-child]:mb-0"
+          style={{ borderColor: alert.tone }}
+        >
+          <p className="flex items-center gap-1.5 font-medium" style={{ color: alert.tone }}>
+            <Icon className="size-4" aria-hidden />
+            {alert.title}
+          </p>
+          {children}
+        </div>
+      );
+    },
+    li: ({ node, children, ...rest }) => {
+      const offset = node?.properties.dataTask;
+      const item = <li {...rest}>{children}</li>;
+      if (offset === undefined) return item;
+      return <TaskOffsetContext.Provider value={Number(offset)}>{item}</TaskOffsetContext.Provider>;
+    },
+    input: ({ checked }) => <TaskCheckbox checked={checked} />,
     a: ({ href, children, node, ...rest }) => {
+      // Sanitizing prefixes ids, so in-page links have to look for the prefix.
+      if (href?.startsWith("#")) {
+        return (
+          <a
+            href={href}
+            {...rest}
+            onClick={(e) => {
+              e.preventDefault();
+              const id = `user-content-${decodeURIComponent(href.slice(1)).replace(/^user-content-/, "")}`;
+              // The same document can be open in two tabs: stay in this one.
+              const scope = e.currentTarget.closest("[data-markdown]") ?? document;
+              scope.querySelector(`[id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "start" });
+            }}
+          >
+            {children}
+          </a>
+        );
+      }
       if (
         href &&
         isVideoAttachment(href) &&
@@ -185,12 +300,43 @@ const MARKDOWN_COMPONENTS_NO_CONTEXT = buildComponents();
 
 const CODE_SKELETON_WIDTHS = ["68%", "82%", "54%", "76%", "61%", "88%", "47%", "72%"] as const;
 
+function CopyCode({ code }: { code: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  return (
+    <Button
+      variant="secondary"
+      size="icon-xs"
+      aria-label={copied ? "Copied" : "Copy code"}
+      className="absolute top-2 right-2 opacity-0 group-hover/code:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+      onClick={() => {
+        void navigator.clipboard.writeText(code).then(() => setCopied(true));
+      }}
+    >
+      {copied ? <Check /> : <Copy />}
+    </Button>
+  );
+}
+
 function MarkdownCodeBlock({ code, lang }: { code: string; lang: string }) {
+  const renderSuggestion = useContext(SuggestionContext);
+  if (lang === "suggestion" && renderSuggestion) return renderSuggestion(code);
+  const block = <HighlightedCode code={code} lang={lang} />;
+  if (lang === "mermaid") return <MermaidBlock code={code} fallback={block} />;
+  return block;
+}
+
+function HighlightedCode({ code, lang }: { code: string; lang: string }) {
   const { data: tokenLines, isPending } = useCodeTokens(code, lang);
   const lines = code.split("\n");
 
   return (
-    <div className="my-4 overflow-hidden rounded-md bg-[var(--color-bg-sunken)]">
+    <div className="group/code relative my-4 overflow-hidden rounded-md bg-[var(--color-bg-sunken)]">
+      <CopyCode code={code} />
       {isPending || !tokenLines ? (
         <div className="skeleton-fade flex flex-col gap-1.5 p-3">
           {CODE_SKELETON_WIDTHS.slice(0, Math.min(lines.length, CODE_SKELETON_WIDTHS.length)).map(
@@ -260,6 +406,13 @@ type GithubMarkdownProps = {
   children: string;
   assetContext?: MarkdownAssetContext;
   repoContext?: RepoContext;
+  /**
+   * Makes task lists tickable: called with the whole source after the change.
+   * Keep it stable, or the markdown is parsed again on every render.
+   */
+  onTaskChange?: (next: string) => void;
+  /** Draws ```suggestion blocks. Without it they show as code. Keep it stable. */
+  renderSuggestion?: (code: string) => ReactNode;
 };
 
 function sameAssetContext(a?: MarkdownAssetContext, b?: MarkdownAssetContext) {
@@ -281,6 +434,8 @@ function sameRepoContext(a?: RepoContext, b?: RepoContext) {
 export function sameMarkdownInputs(a: GithubMarkdownProps, b: GithubMarkdownProps): boolean {
   return (
     a.children === b.children &&
+    a.onTaskChange === b.onTaskChange &&
+    a.renderSuggestion === b.renderSuggestion &&
     sameAssetContext(a.assetContext, b.assetContext) &&
     sameRepoContext(a.repoContext, b.repoContext)
   );
@@ -294,6 +449,8 @@ export const GithubMarkdown = memo(function GithubMarkdown({
   children,
   assetContext,
   repoContext,
+  onTaskChange,
+  renderSuggestion,
 }: GithubMarkdownProps) {
   const { owner: assetOwner, repo: assetRepo, ref, basePath } = assetContext ?? {};
   const components = useMemo(
@@ -304,22 +461,63 @@ export const GithubMarkdown = memo(function GithubMarkdown({
     [assetOwner, assetRepo, ref, basePath],
   );
   const { owner, repo } = repoContext ?? {};
+  const extras = useExtras(children);
   const remarkPlugins = useMemo<PluggableList>(
     () => [
       remarkGfm,
+      ...extras.remark,
+      remarkAlerts,
+      remarkTaskOffsets,
       owner !== undefined && repo !== undefined
         ? remarkMentions({ owner, repo })
         : remarkMentions(),
     ],
-    [owner, repo],
+    [owner, repo, extras],
+  );
+  const rehypePlugins = useMemo<PluggableList>(
+    () => [...REHYPE_PLUGINS, ...extras.rehype],
+    [extras],
+  );
+  const toggle = useMemo(
+    () => onTaskChange && ((offset: number) => onTaskChange(toggleTask(children, offset))),
+    [children, onTaskChange],
   );
   return (
-    <ReactMarkdown
-      remarkPlugins={remarkPlugins}
-      rehypePlugins={REHYPE_PLUGINS}
-      components={components}
-    >
-      {children}
-    </ReactMarkdown>
+    <TaskToggleContext.Provider value={toggle ?? null}>
+      <SuggestionContext.Provider value={renderSuggestion ?? null}>
+        <div data-markdown className="contents">
+          <ReactMarkdown
+            remarkPlugins={remarkPlugins}
+            rehypePlugins={rehypePlugins}
+            components={components}
+          >
+            {children}
+          </ReactMarkdown>
+        </div>
+      </SuggestionContext.Provider>
+    </TaskToggleContext.Provider>
   );
 }, sameMarkdownInputs);
+
+/** The plugins this source needs, loaded once and only when something uses them. */
+function useExtras(source: string) {
+  const names = useMemo(() => extrasFor(source), [source]);
+  const [, setLoads] = useState(0);
+  const key = names.join();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `key` is what `names` holds
+  useEffect(() => {
+    if (loadedExtras(names)) return;
+    let current = true;
+    // A chunk that won't load leaves the source text, which still reads.
+    loadExtras(names).then(
+      () => current && setLoads((n) => n + 1),
+      () => {},
+    );
+    return () => {
+      current = false;
+    };
+  }, [key]);
+  const ready = loadedExtras(names) !== null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `key` is what `names` holds
+  return useMemo(() => (ready && loadedExtras(names)) || NO_EXTRAS, [key, ready]);
+}

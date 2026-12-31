@@ -16,12 +16,7 @@ import { type DiffMode, DiffView } from "@/app/components/code/DiffView";
 import { FileContextPanel } from "@/app/components/code/FileDiff";
 import { Avatar } from "@/app/components/ui/avatar";
 import { Button } from "@/app/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from "@/app/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/app/components/ui/dialog";
 import { ShaChip } from "@/app/components/ui/ShaChip";
 import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
 import { useFileHistorySession } from "@/app/hooks/useFileHistorySession";
@@ -49,9 +44,7 @@ export function FileHistorySheet() {
         onOpenAutoFocus={(e) => {
           e.preventDefault();
           requestAnimationFrame(() => {
-            const nextBtn = document.querySelector<HTMLButtonElement>(
-              '[data-fh-action="next"]',
-            );
+            const nextBtn = document.querySelector<HTMLButtonElement>('[data-fh-action="next"]');
             nextBtn?.focus();
           });
         }}
@@ -99,11 +92,7 @@ function SheetBody({ session }: { session: ReturnType<typeof useFileHistorySessi
           ) : !file ? (
             <EmptyStep
               kind={
-                session.linearCommits.length === 0
-                  ? "no-history"
-                  : commit
-                    ? "no-change"
-                    : "loading"
+                session.linearCommits.length === 0 ? "no-history" : commit ? "no-change" : "loading"
               }
               path={session.path ?? ""}
             />
@@ -122,7 +111,11 @@ function SheetBody({ session }: { session: ReturnType<typeof useFileHistorySessi
                   repo={session.repo}
                   // For removed files, the head SHA no longer contains the file —
                   // load context from its parent instead.
-                  path={file.status === "removed" ? (file.previous_filename ?? file.filename) : file.filename}
+                  path={
+                    file.status === "removed"
+                      ? (file.previous_filename ?? file.filename)
+                      : file.filename
+                  }
                   refName={
                     file.status === "removed"
                       ? (commit?.parents[0]?.sha ?? session.activeSha)
@@ -275,13 +268,7 @@ function TopBar({
   );
 }
 
-function ModeToggle({
-  mode,
-  onChange,
-}: {
-  mode: DiffMode;
-  onChange: (m: DiffMode) => void;
-}) {
+function ModeToggle({ mode, onChange }: { mode: DiffMode; onChange: (m: DiffMode) => void }) {
   return (
     <div className="flex items-center rounded-md bg-background p-0.5">
       <Button
@@ -320,11 +307,7 @@ function ModeToggle({
 const TIMELINE_PITCH = 14; // px between dot centers
 const TIMELINE_VIEWPORT = 112; // px wide — fits ~7 dots with fade on edges
 
-function InlineTimeline({
-  session,
-}: {
-  session: ReturnType<typeof useFileHistorySession>;
-}) {
+function InlineTimeline({ session }: { session: ReturnType<typeof useFileHistorySession> }) {
   const total = session.linearCommits.length;
   if (total === 0) return null;
 
@@ -392,11 +375,7 @@ function InlineTimeline({
 
 // ─── Commit context strip ─────────────────────────────────────────────────
 
-function CommitContextStrip({
-  session,
-}: {
-  session: ReturnType<typeof useFileHistorySession>;
-}) {
+function CommitContextStrip({ session }: { session: ReturnType<typeof useFileHistorySession> }) {
   const commit = session.commitDetail;
   const summary =
     session.linearCommits[session.cursorIndex] ??
@@ -482,7 +461,10 @@ function FileMetaRow({
 
   return (
     <div className="flex h-8 shrink-0 items-center gap-2.5 border-b border-border bg-[var(--color-bg-sunken)] px-3">
-      <span className={cn("shrink-0 font-mono text-xs font-bold", statusTone)} aria-label={status}>
+      <span
+        className={cn("shrink-0 font-mono text-caption font-bold", statusTone)}
+        aria-label={status}
+      >
         {statusLabel}
       </span>
       <div className="flex min-w-0 flex-1 items-baseline gap-1 font-mono text-code">
@@ -496,7 +478,7 @@ function FileMetaRow({
         )}
         <span className="truncate text-foreground">{filename}</span>
       </div>
-      <div className="flex shrink-0 items-center gap-1.5 font-mono text-xs tabular-nums">
+      <div className="flex shrink-0 items-center gap-1.5 font-mono text-caption tabular-nums">
         <span className="text-[var(--diff-add-marker)]">+{additions}</span>
         <span className="text-[var(--diff-del-marker)]">−{deletions}</span>
       </div>
@@ -512,9 +494,7 @@ function CommitRail({ session }: { session: ReturnType<typeof useFileHistorySess
 
   useEffect(() => {
     if (!open) return;
-    const el = scrollRef.current?.querySelector<HTMLAnchorElement>(
-      '[data-active="true"]',
-    );
+    const el = scrollRef.current?.querySelector<HTMLAnchorElement>('[data-active="true"]');
     el?.scrollIntoView({ block: "nearest", behavior: "auto" });
   }, [session.activeSha, open]);
 
@@ -549,42 +529,42 @@ function CommitRail({ session }: { session: ReturnType<typeof useFileHistorySess
           open ? "opacity-100 delay-75" : "pointer-events-none opacity-0",
         )}
       >
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border bg-muted px-3">
-        <span className="text-caption font-medium uppercase tracking-widest text-muted-foreground">
-          commits
-        </span>
-        <span className="ml-auto font-mono text-caption tabular-nums text-muted-foreground">
-          {session.allCommits.length}
-          {session.hasMoreHistory ? "+" : ""}
-        </span>
-      </div>
+        <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border bg-muted px-3">
+          <span className="text-caption font-medium uppercase tracking-widest text-muted-foreground">
+            commits
+          </span>
+          <span className="ml-auto font-mono text-caption tabular-nums text-muted-foreground">
+            {session.allCommits.length}
+            {session.hasMoreHistory ? "+" : ""}
+          </span>
+        </div>
 
-      <div ref={scrollRef} className="flex-1 overflow-y-auto" onScroll={onScroll}>
-        {session.allCommits.length === 0 && session.isHistoryLoading ? (
-          <div className="flex flex-col gap-px p-1">
-            {Array.from({ length: 12 }).map((_, i) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: Skeleton placeholders are positionally stable.
-              <Skeleton key={i} className="h-12 w-full rounded-md" />
-            ))}
-          </div>
-        ) : (
-          <ul className="flex flex-col">
-            {session.allCommits.map((c) => (
-              <RailRow
-                key={c.sha}
-                commit={c}
-                isActive={c.sha === session.activeSha}
-                onJump={session.jumpTo}
-              />
-            ))}
-            {session.isFetchingMore && (
-              <li className="flex h-10 items-center justify-center text-caption text-muted-foreground">
-                loading more…
-              </li>
-            )}
-          </ul>
-        )}
-      </div>
+        <div ref={scrollRef} className="flex-1 overflow-y-auto" onScroll={onScroll}>
+          {session.allCommits.length === 0 && session.isHistoryLoading ? (
+            <div className="flex flex-col gap-px p-1">
+              {Array.from({ length: 12 }).map((_, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: Skeleton placeholders are positionally stable.
+                <Skeleton key={i} className="h-12 w-full rounded-md" />
+              ))}
+            </div>
+          ) : (
+            <ul className="flex flex-col">
+              {session.allCommits.map((c) => (
+                <RailRow
+                  key={c.sha}
+                  commit={c}
+                  isActive={c.sha === session.activeSha}
+                  onJump={session.jumpTo}
+                />
+              ))}
+              {session.isFetchingMore && (
+                <li className="flex h-10 items-center justify-center text-caption text-muted-foreground">
+                  loading more…
+                </li>
+              )}
+            </ul>
+          )}
+        </div>
       </div>
     </aside>
   );
@@ -656,17 +636,10 @@ function RailRow({
 
 // ─── Empty + skeleton states ──────────────────────────────────────────────
 
-function EmptyStep({
-  kind,
-  path,
-}: {
-  kind: "no-history" | "no-change" | "loading";
-  path: string;
-}) {
+function EmptyStep({ kind, path }: { kind: "no-history" | "no-change" | "loading"; path: string }) {
   if (kind === "loading") return <DiffSkeleton />;
 
-  const title =
-    kind === "no-history" ? "No history yet" : "No changes to this file in this commit";
+  const title = kind === "no-history" ? "No history yet" : "No changes to this file in this commit";
   const description =
     kind === "no-history"
       ? "GitHub hasn't returned any commits that touched this path on this branch."

@@ -4,7 +4,7 @@
  * tabs, toolbar, the List/Board/Roadmap/Overview canvas and the item panel.
  */
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { AnimatePresence, motion as fx, useReducedMotion } from "framer-motion";
 import {
   Archive,
@@ -16,8 +16,13 @@ import {
   Tag,
   Trash2,
   UserRound,
+  X,
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
+import { copyText } from "@/app/components/repo/downloads";
+import { Badge } from "@/app/components/ui/badge";
+import { Button } from "@/app/components/ui/button";
 import { Container } from "@/app/components/ui/Container";
 import { FilterBar } from "@/app/components/ui/filter-bar";
 import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
@@ -29,6 +34,7 @@ import {
 import { SelectionRoot, useSelection } from "@/app/features/repo/components/BulkSelection";
 import { useKeybindings } from "@/app/hooks/useKeybindings";
 import { useListNavigation } from "@/app/hooks/useListNavigation";
+import { useMe } from "@/app/hooks/useMe";
 import { groupedHold, useStableList } from "@/app/hooks/useStableList";
 import { cn } from "@/app/lib/cn";
 import { useCanMutate } from "@/app/lib/connectivity";
@@ -50,24 +56,28 @@ import {
   ListView,
   newListMotion,
 } from "./components/ListView";
-import { ProjectHeader as Header } from "./components/ProjectHeader";
+import { HealthPill, ProjectMenu } from "./components/ProjectHeader";
 import { ProjectStates, useConfirm } from "./components/ProjectStates";
-import { ProjectDisplayMenu, ProjectToolbar } from "./components/ProjectToolbar";
+import { ProjectDisplayMenu, ProjectToolbar, ViewChanges } from "./components/ProjectToolbar";
 import { ViewTabs } from "./components/ViewTabs";
 import * as api from "./data/api";
 import {
   type CreateDestination,
   createItem,
+  editAssignees,
+  editLabels,
   errorText,
+  failedIds,
+  lastOther,
   PartialCreate,
   patchContent,
+  undoOf,
   useArchiveItems,
   useConvertDraft,
+  useEditSet,
   useMoveItem,
   useRemoveItems,
-  useSetAssignees,
   useSetField,
-  useSetLabels,
   useSetMilestone,
   useUpdateContent,
   useUpdateProject,
@@ -79,10 +89,10 @@ import type {
   Field,
   FieldValue,
   Item,
-  ItemContent,
   Layout,
   OwnerKind,
   ProjectSummary,
+  View,
 } from "./data/types";
 import { evaluate, formatFilter, parseFilter, pillsToTerms, termsToPills } from "./model/filter";
 import { groupByKey, groupItems, type ItemGroup } from "./model/grouping";
@@ -99,8 +109,25 @@ const ProjectSettingsDialog = lazy(() =>
   import("./components/ProjectSettings").then((m) => ({ default: m.ProjectSettingsDialog })),
 );
 
-const DOCK_AT = 1100;
-const UNDOCK_BELOW = 1060;
+/** The item page gets a properties sidebar from this page width. */
+const ITEM_SIDEBAR_AT = 1000;
+/** From this page width a peek sits beside the view; below it, over it. */
+const PEEK_DOCK_AT = 960;
+
+type Undo = (() => Promise<unknown>) | undefined;
+
+/** Writes that belong together: if one is refused, the others are put back. */
+async function together(writes: Promise<Undo | unknown>[]) {
+  const settled = await Promise.allSettled(writes);
+  const failed = settled.find((r) => r.status === "rejected");
+  if (!failed) return;
+  await Promise.allSettled(
+    settled.map((r) =>
+      r.status === "fulfilled" && typeof r.value === "function" ? r.value() : undefined,
+    ),
+  );
+  throw (failed as PromiseRejectedResult).reason;
+}
 
 export function ProjectPage({
   kind,
@@ -115,13 +142,16 @@ export function ProjectPage({
 }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
+  const router = useRouter();
   const reduced = !!useReducedMotion();
+  const viewer = useMe().data?.login ?? null;
   const { canMutate, reason: offlineReason } = useCanMutate();
   const metaQuery = useProjectMeta(kind, login, number);
   const meta = metaQuery.data;
   const archived = !!search.archived;
   const itemsQuery = useProjectItems(meta?.id, false);
   const archivedQuery = useProjectItems(archived ? meta?.id : undefined, true);
+  const listQuery = archived ? archivedQuery : itemsQuery;
   const items = archived ? archivedQuery.data?.items : itemsQuery.data?.items;
   const state = useProjectView(meta, items, search);
   const prefs = useProjectViewPrefs();
@@ -159,20 +189,16 @@ export function ProjectPage({
   const canvasRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
-  const [docked, setDocked] = useState(false);
   useEffect(() => {
     const el = pageRef.current;
     if (!el) return;
     const ro = new ResizeObserver(([e]) => {
       const w = e!.contentRect.width;
       setWidth(w);
-      setDocked((d) => (d ? w >= UNDOCK_BELOW : w >= DOCK_AT));
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const panelWidth = Math.round(Math.min(720, width * 0.5));
-  const overlayWidth = Math.round(Math.min(720, width * 0.88));
   const chromeRef = useRef<HTMLDivElement>(null);
   const [chromeHeight, setChromeHeight] = useState(0);
   useEffect(() => {
@@ -184,8 +210,13 @@ export function ProjectPage({
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const panelMode: "docked" | "overlay" | "full" =
-    width <= 640 ? "full" : docked ? "docked" : "overlay";
+  // Peek fills a phone, overlays a narrow pane, and docks beside the view when
+  // there's room, so it never covers the rows it was opened from.
+  const peekFull = width <= 640;
+  const peekDocks = width >= PEEK_DOCK_AT;
+  const peekWidth = Math.round(
+    peekDocks ? Math.min(560, Math.max(400, width * 0.38)) : Math.min(560, width * 0.8),
+  );
 
   // ─── Stable order: hold background moves while pointing (§11) ────────────
   const holdStrategy = useMemo(() => groupedHold<Item, ItemGroup>((i) => i.id), []);
@@ -202,28 +233,31 @@ export function ProjectPage({
     [],
   );
   const listApi = useRef<ListApi | null>(null);
-  /** Fade rows out (120ms) before they leave, so the close-up reads as one motion. */
+  /**
+   * Fade rows out (120ms) before they leave, so the close-up reads as one
+   * motion. Call the result afterwards: rows that stayed become visible again.
+   */
   const fadeOut = useCallback(
     async (ids: string[]) => {
-      if (reduced) return;
-      const nodes = ids
-        .map((id) =>
-          document.querySelector<HTMLElement>(
-            `[data-entry="${CSS.escape(id)}"], [data-card][data-item-row="${CSS.escape(id)}"]`,
-          ),
-        )
-        .filter((n): n is HTMLElement => !!n);
-      await Promise.all(
-        nodes.map((n) =>
-          n
-            .animate([{ opacity: 1 }, { opacity: 0 }], {
-              duration: DURATION.quick,
-              easing: EASE_CSS,
-              fill: "forwards",
-            })
-            .finished.catch(() => {}),
-        ),
-      );
+      if (reduced) return () => {};
+      const fades = ids.flatMap((id) => {
+        const node = document.querySelector<HTMLElement>(
+          `[data-entry="${CSS.escape(id)}"], [data-card][data-item-row="${CSS.escape(id)}"]`,
+        );
+        return node
+          ? [
+              node.animate([{ opacity: 1 }, { opacity: 0 }], {
+                duration: DURATION.quick,
+                easing: EASE_CSS,
+                fill: "forwards",
+              }),
+            ]
+          : [];
+      });
+      await Promise.all(fades.map((f) => f.finished.catch(() => {})));
+      return () => {
+        for (const f of fades) f.cancel();
+      };
     },
     [reduced],
   );
@@ -233,7 +267,12 @@ export function ProjectPage({
   const [departing, setDeparting] = useState<Map<string, string>>(new Map());
   const departUndo = useRef(new Map<string, () => Promise<void>>());
   const [selectedKeys, setSelectedKeys] = useState<ReadonlySet<number>>(new Set());
-  const panelItemId = search.item ?? null;
+  // ?item= is the item's own page (in history: Back returns to the view);
+  // Space peeks without touching history.
+  const [peekId, setPeekId] = useState<string | null>(null);
+  const itemMode: "page" | "peek" = search.item ? "page" : "peek";
+  const panelItemId = search.item ?? peekId;
+  const pushedPage = useRef(false);
   const allVisible = useMemo(() => groups.flatMap((g) => g.items), [groups]);
   const panelItem = panelItemId
     ? (allVisible.find((i) => i.id === panelItemId) ??
@@ -244,17 +283,29 @@ export function ProjectPage({
   const originRef = useRef<string | null>(null);
 
   const openItem = useCallback(
-    (item: Item, focusPanel = true) => {
+    (item: Item) => {
       originRef.current = item.id;
       setFocusedId(item.id);
+      setPeekId(null);
+      pushedPage.current = true;
       change({ item: item.id }, false);
-      if (focusPanel) requestAnimationFrame(() => titleRef.current?.focus({ preventScroll: true }));
+      requestAnimationFrame(() => titleRef.current?.focus({ preventScroll: true }));
     },
     [change],
   );
+  const togglePeek = useCallback((item: Item) => {
+    originRef.current = item.id;
+    setFocusedId(item.id);
+    setPeekId((p) => (p === item.id ? null : item.id));
+  }, []);
   const closePanel = useCallback(() => {
     const origin = originRef.current ?? panelItemId;
-    change({ item: undefined });
+    if (peekId) setPeekId(null);
+    else if (pushedPage.current) {
+      // Opened from the view: Back restores it (scroll, focus) exactly.
+      pushedPage.current = false;
+      router.history.back();
+    } else change({ item: undefined });
     // Focus returns to the origin when the close starts (§11).
     requestAnimationFrame(() => {
       const el = document.querySelector<HTMLElement>(
@@ -262,19 +313,71 @@ export function ProjectPage({
       );
       el?.focus({ preventScroll: true });
     });
-  }, [change, panelItemId]);
+  }, [change, panelItemId, peekId, router]);
 
   // ─── Writes ──────────────────────────────────────────────────────────────
   const [notice, setNotice] = useState<BarNotice | null>(null);
-  const notify = useCallback((n: Omit<BarNotice, "id">) => setNotice({ ...n, id: Date.now() }), []);
+  // The bar belongs to the view, which an open item page covers.
+  const pageShown = useRef(false);
+  pageShown.current = !!search.item;
+  const notify = useCallback((n: Omit<BarNotice, "id">) => {
+    if (!pageShown.current) return setNotice({ ...n, id: Date.now() });
+    const { action } = n;
+    toast[n.tone](n.message, {
+      description: n.detail,
+      action: action && { label: action.label, onClick: () => action.run() },
+    });
+  }, []);
+  const fail = useCallback(
+    (e: unknown, what: string) => {
+      // Part of a batch may have gone through.
+      const undo = undoOf(e);
+      notify({
+        tone: "error",
+        message: errorText(e, what),
+        detail: undo && "The other items were changed.",
+        action: undo && {
+          label: "Undo",
+          needsWrite: true,
+          run: () =>
+            void undo().catch((x) =>
+              notify({ tone: "error", message: errorText(x, "Couldn't undo") }),
+            ),
+        },
+      });
+    },
+    [notify],
+  );
+  /** Runs a write and reports a failure; false lets an editor stay open. */
+  const attempt = useCallback(
+    async (what: string, work: () => Promise<unknown>) => {
+      try {
+        await work();
+        return true;
+      } catch (e) {
+        fail(e, what);
+        return false;
+      }
+    },
+    [fail],
+  );
+  const undoAction = useCallback(
+    (undo: Undo): BarNotice["action"] =>
+      undo && {
+        label: "Undo",
+        needsWrite: true,
+        run: () => void attempt("Couldn't undo", undo),
+      },
+    [attempt],
+  );
   const setField = useSetField(meta?.id);
   const moveItem = useMoveItem(meta?.id);
   const archiveItems = useArchiveItems(meta?.id);
   const removeItems = useRemoveItems(meta?.id);
   const convertDraft = useConvertDraft(meta?.id);
   const updateContent = useUpdateContent();
-  const setAssignees = useSetAssignees();
-  const setLabels = useSetLabels();
+  const changeAssignees = useEditSet(editAssignees);
+  const changeLabels = useEditSet(editLabels);
   const setMilestone = useSetMilestone();
   const metaKey = useMemo(() => projectKeys.meta(kind, login, number), [kind, login, number]);
   const viewWrites = useViewWrites(metaKey, meta?.id);
@@ -288,9 +391,8 @@ export function ProjectPage({
       value: FieldValue | null,
       opts: { silent?: boolean } = {},
     ) => {
-      if (!state || !targets.length) return;
+      if (!state || !targets.length) return false;
       const terms = parseFilter(state.filter);
-      const viewer = null;
       const leaving: string[] = [];
       const moving: string[] = [];
       for (const item of targets) {
@@ -345,8 +447,9 @@ export function ProjectPage({
           notify({
             tone: "success",
             message: `${field.name} set on ${targets.length} items`,
-            action: undo ? { label: "Undo", run: () => void undo(), needsWrite: true } : undefined,
+            action: undoAction(undo),
           });
+        return true;
       } catch (e) {
         setDeparting((m) => {
           const n = new Map(m);
@@ -354,18 +457,21 @@ export function ProjectPage({
           return n;
         });
         stable.unpin(leaving);
+        const failed = failedIds(e);
+        const again = failed ? targets.filter((t) => failed.includes(t.id)) : targets;
         notify({
           tone: "error",
-          message: e instanceof Error ? e.message : `Couldn't update ${field.name}`,
+          message: errorText(e, `Couldn't update ${field.name}`),
           action: {
             label: "Retry",
-            run: () => void applyField(targets, field, value, opts),
+            run: () => void applyField(again, field, value, opts),
             needsWrite: true,
           },
         });
+        return false;
       }
     },
-    [state, setField, notify, stable, arm],
+    [state, setField, notify, undoAction, stable, arm, viewer],
   );
 
   // Departure release: once focus, selection and the panel leave a held row (§11).
@@ -390,7 +496,8 @@ export function ProjectPage({
       ];
       for (const id of gone) departUndo.current.delete(id);
       // Fade (120ms), then close up (160ms FLIP of the rows below), then the notice.
-      void fadeOut(gone).then(() => {
+      void fadeOut(gone).then((show) => {
+        requestAnimationFrame(show);
         arm();
         setDeparting((m) => {
           const n = new Map(m);
@@ -418,7 +525,7 @@ export function ProjectPage({
                   needsWrite: true,
                   run: () => {
                     arm([], 4000);
-                    for (const u of undos) void u();
+                    void attempt("Couldn't undo", () => Promise.all(undos.map((u) => u())));
                   },
                 }
               : undefined
@@ -432,7 +539,7 @@ export function ProjectPage({
         });
       });
     },
-    [departing, notify, fadeOut, arm],
+    [departing, notify, attempt, fadeOut, arm],
   );
   useEffect(() => {
     const keep = new Set<string>();
@@ -534,7 +641,12 @@ export function ProjectPage({
   );
   const firstGroupKey = groups.find((g) => g.value)?.key ?? groups[0]?.key ?? null;
   // An empty view (e.g. a new project) opens straight into the composer (§2, §9).
-  const isEmpty = !!itemsQuery.data?.complete && !!state && state.items.length === 0;
+  const isEmpty =
+    !!itemsQuery.data?.complete &&
+    !!state &&
+    state.items.length === 0 &&
+    !state.membershipPending &&
+    !state.membershipError;
   // Once per view: closing it leaves the empty state, it doesn't reopen.
   const autoComposed = useRef<string | null>(null);
   const composerViewKey = state?.prefKey ?? null;
@@ -651,7 +763,8 @@ export function ProjectPage({
             : Math.min(itemOrder.length - 1, Math.max(0, at + dir))
         ]!;
       setFocusedId(next.id);
-      if (panelItemId) change({ item: next.id });
+      if (search.item) change({ item: next.id });
+      else if (peekId) setPeekId(next.id);
       // Focus stays where it was: in the panel (on the new title) or on the row.
       const inPanel =
         !!document.activeElement?.closest("[data-item-panel]") ||
@@ -669,7 +782,7 @@ export function ProjectPage({
         });
       });
     },
-    [itemOrder, panelItemId, focusedId, change],
+    [itemOrder, panelItemId, focusedId, change, search.item, peekId],
   );
   const listController = useMemo(() => ({ move: moveFocus }), [moveFocus]);
   useListNavigation(
@@ -686,8 +799,7 @@ export function ProjectPage({
       "/": () => document.querySelector<HTMLInputElement>("[data-project-search]")?.focus(),
       space: () => {
         if (!focusedItem) return;
-        if (panelItemId === focusedItem.id) change({ item: undefined });
-        else openItem(focusedItem, false);
+        togglePeek(focusedItem);
       },
       "⌘,": () => setSettingsOpen(true),
       f: () => document.querySelector<HTMLElement>("[data-filter-trigger]")?.click(),
@@ -721,8 +833,11 @@ export function ProjectPage({
       m["alt+arrowup"] = () => focusedItem && void reorder(focusedItem, -1);
       m["alt+arrowdown"] = () => focusedItem && void reorder(focusedItem, 1);
     }
+    // On an item's page, view-level keys (compose, search, filter) wait for the view.
+    if (search.item) for (const k of ["c", "/", "f", "m"]) delete m[k];
     return m;
   }, [
+    search.item,
     state,
     meta?.views,
     focusedItem,
@@ -769,7 +884,7 @@ export function ProjectPage({
       await moveItem(item.id, afterId);
       stable.commit([item.id]);
     } catch (e) {
-      notify({ tone: "error", message: e instanceof Error ? e.message : "Couldn't move the item" });
+      fail(e, "Couldn't move the item");
     }
   }
   function prevOutside(group: ItemGroup, idx: number) {
@@ -785,19 +900,78 @@ export function ProjectPage({
   // ─── Filters: pills ⇄ the GitHub filter string ───────────────────────────
   const viewSchema = state?.schema;
   const filterFields = useMemo(
-    () => (viewSchema ? buildProjectFilterFields(viewSchema, itemsQuery.data?.items ?? []) : []),
+    () => (viewSchema ? buildProjectFilterFields(viewSchema, itemsQuery.data?.items ?? []) : null),
     [viewSchema, itemsQuery.data?.items],
   );
-  const { pills, rest } = useMemo(() => termsToPills(parseFilter(state?.filter)), [state?.filter]);
-  const setPills = (next: typeof pills) => {
-    const f = formatFilter([...pillsToTerms(next), ...rest]);
-    change({ f, item: undefined });
+  const pills = useMemo(
+    () => termsToPills(parseFilter(state?.filter), (key) => !!filterFields?.known.has(key)),
+    [state?.filter, filterFields],
+  );
+  // Fields only a saved filter can use are drawn, but not offered for new pills.
+  const pillFields = useMemo(() => {
+    if (!filterFields) return [];
+    const used = new Set(pills.map((p) => p.fieldId));
+    const offered = new Set(filterFields.menu);
+    return filterFields.all.filter((f) => offered.has(f) || used.has(f.id));
+  }, [filterFields, pills]);
+  const setPills = (next: typeof pills) =>
+    change({ f: formatFilter(pillsToTerms(next)), item: undefined });
+
+  // ─── View changes: explicit save, always discardable ─────────────────────
+  const viewDirty = !!state && (state.filterDirty || state.fieldsDirty);
+  const [savingView, setSavingView] = useState(false);
+  const saveView = async () => {
+    const view = state?.view;
+    if (!view) return;
+    setSavingView(true);
+    const saved = await attempt(`Couldn't save “${view.name}”`, () =>
+      viewWrites.update(view.id, {
+        ...(state.filterDirty ? { filter: state.filter } : {}),
+        ...(state.fieldsDirty ? { visibleFieldIds: state.visibleFieldIds } : {}),
+      }),
+    );
+    setSavingView(false);
+    if (!saved) return;
+    change({ f: undefined, fields: undefined });
+    notify({ tone: "success", message: `Saved “${view.name}”` });
+  };
+  /**
+   * A new view with a filter and properties. GitHub creates it bare, so if the
+   * second step fails the settings stay on as unsaved changes to try again.
+   */
+  const createViewWith = async (
+    name: string,
+    layout: Layout,
+    settings: { filter: string; visibleFieldIds: string[] },
+  ) => {
+    setSavingView(true);
+    let made: View | null = null;
+    try {
+      made = await viewWrites.create(name, layout);
+      await viewWrites.update(made.id, settings);
+      change({ view: String(made.number), f: undefined, fields: undefined }, false);
+    } catch (e) {
+      if (!made) fail(e, "Couldn't create the view");
+      else {
+        change(
+          {
+            view: String(made.number),
+            f: settings.filter,
+            fields: settings.visibleFieldIds.join(","),
+          },
+          false,
+        );
+        fail(e, `“${name}” was created, but its filter and properties weren't saved`);
+      }
+    } finally {
+      setSavingView(false);
+    }
   };
 
   // ─── Rendering ───────────────────────────────────────────────────────────
   const loadingCaption =
-    !archived && itemsQuery.data && !itemsQuery.data.complete
-      ? `Loading ${itemsQuery.data.items.length.toLocaleString()} of ${itemsQuery.data.totalCount.toLocaleString()}`
+    listQuery.data && !listQuery.data.complete
+      ? `Loading ${listQuery.data.items.length.toLocaleString()} of ${listQuery.data.totalCount.toLocaleString()}`
       : state?.membershipPending
         ? "Applying filter…"
         : null;
@@ -805,24 +979,26 @@ export function ProjectPage({
     () => allVisible.filter((i) => i.content.type !== "Redacted").map((i) => i.key),
     [allVisible],
   );
-  const idWidth = useMemo(() => {
-    let max = 4;
-    for (const i of allVisible.slice(0, 400)) {
-      const c = i.content;
-      const len =
-        c.type === "DraftIssue"
-          ? 6
-          : c.repository && c.number != null
-            ? (c.repository.owner.toLowerCase() === login.toLowerCase()
-                ? c.repository.name.length
-                : c.repository.nameWithOwner.length) +
-              String(c.number).length +
-              1
-            : 0;
-      max = Math.max(max, len);
+  // The ID column fits the project's longest id. It's measured over every item,
+  // not the visible ones, so filtering never moves the titles.
+  const { idWidth, shortIds } = useMemo(() => {
+    const repos = new Map<string, number>();
+    let digits = 0;
+    for (const { content: c } of items ?? []) {
+      if (!c.repository || c.number == null) continue;
+      const own = c.repository.owner.toLowerCase() === login.toLowerCase();
+      repos.set(
+        c.repository.nameWithOwner,
+        (own ? c.repository.name : c.repository.nameWithOwner).length,
+      );
+      digits = Math.max(digits, String(c.number).length);
     }
-    return Math.round(Math.min(160, 16 + max * 7.2));
-  }, [allVisible, login]);
+    // Only drafts: no ids to show, so the column drops out.
+    if (!repos.size) return { idWidth: 0, shortIds: true };
+    const short = repos.size === 1;
+    const chars = Math.max(3, digits) + 1 + (short ? 0 : Math.max(...repos.values()));
+    return { idWidth: Math.round(Math.min(168, Math.max(40, chars * 7.4 + 2))), shortIds: short };
+  }, [items, login]);
 
   const rowConfig: RowConfig | null = useMemo(() => {
     if (!state || !meta) return null;
@@ -837,6 +1013,9 @@ export function ProjectPage({
       schema: state.schema,
       projectOwner: meta.owner.login,
       showPriority: !!state.schema.priority && visible.has(state.schema.priority.id),
+      showIds: idWidth > 0,
+      shortIds,
+      showMilestone: shows("MILESTONE"),
       chipFields,
       showLabels: shows("LABELS"),
       showAssignees: shows("ASSIGNEES") || !state.visibleFieldIds.length,
@@ -859,7 +1038,7 @@ export function ProjectPage({
         </ItemContextMenu>
       ),
     };
-  }, [state, meta, canEdit, search, openItem, onEdit]);
+  }, [state, meta, canEdit, search, openItem, onEdit, idWidth, shortIds]);
 
   // A timeline isn't usable at phone width: the Roadmap renders as the List
   // with a Start → Target chip per row (§3).
@@ -902,87 +1081,106 @@ export function ProjectPage({
   // biome-ignore lint/correctness/useExhaustiveDependencies: archive/remove helpers read current state through these deps.
   const panelActions: ItemPanelActions = useMemo(
     () => ({
-      setField: (targets, field, value) => void applyField(targets, field, value, { silent: true }),
+      setField: (targets, field, value) => applyField(targets, field, value, { silent: true }),
       updateContent: (content, patch) =>
-        void updateContent(content, patch).catch((e) =>
-          notify({ tone: "error", message: e.message }),
-        ),
-      setAssignees: (content, next) =>
-        void setAssignees(content, next).catch((e) =>
-          notify({ tone: "error", message: e.message }),
-        ),
-      setLabels: (content, next) =>
-        void setLabels(content, next).catch((e) => notify({ tone: "error", message: e.message })),
+        attempt("Couldn't save the change", () => updateContent(content, patch)),
+      editAssignees: (content, add, remove) =>
+        attempt("Couldn't change the assignees", () => changeAssignees([content], add, remove)),
+      editLabels: (content, add, remove) =>
+        attempt("Couldn't change the labels", () => changeLabels([content], add, remove)),
       setMilestone: (content, next) =>
-        void setMilestone(content, next).catch((e) =>
-          notify({ tone: "error", message: e.message }),
-        ),
-      convertDraft: (item, repoId) =>
-        void convertDraft(item.id, repoId).then(
-          () => notify({ tone: "success", message: "Converted to an issue" }),
-          (e) => notify({ tone: "error", message: errorText(e, "Couldn't convert the draft") }),
-        ),
+        attempt("Couldn't change the milestone", () => setMilestone(content, next)),
+      convertDraft: async (item, repoId) => {
+        const done = await attempt("Couldn't convert the draft", () =>
+          convertDraft(item.id, repoId),
+        );
+        if (done) notify({ tone: "success", message: "Converted to an issue" });
+        return done;
+      },
       archive: (item) => void archiveSelected([item]),
       restore: canRestore ? (item) => void restoreSelected([item]) : undefined,
-      remove: (item) => void removeSelected([item]),
-      move: (item, where) =>
-        void moveItem(item.id, where === "top" ? null : (state?.items.at(-1)?.id ?? null)).catch(
-          (e) => notify({ tone: "error", message: e.message }),
-        ),
-      addSubIssue: (parent, child) =>
-        void (async () => {
-          try {
-            const childId =
-              "id" in child
-                ? child.id
-                : await api.createIssue(parent.repository!.nameWithOwner, child.title);
-            await api.addSubIssue(parent.id!, childId);
-            await qc.invalidateQueries({ queryKey: projectKeys.detail(parent.id!) });
-            patchContent(qc, parent.id!, (c) => ({
-              ...c,
-              subIssues: {
-                total: (c.subIssues?.total ?? 0) + 1,
-                completed: c.subIssues?.completed ?? 0,
-              },
-            }));
-          } catch (e) {
-            notify({ tone: "error", message: errorText(e, "Couldn't add the sub-issue") });
-          }
-        })(),
-      removeSubIssue: (parent, childId) =>
-        void api.removeSubIssue(parent.id!, childId).then(
-          () => qc.invalidateQueries({ queryKey: projectKeys.detail(parent.id!) }),
-          (e) => notify({ tone: "error", message: errorText(e, "Couldn't remove the sub-issue") }),
-        ),
-      addBlockedBy: (issue, blocker) =>
-        void api.addBlockedBy(issue.id!, blocker).then(
-          () => qc.invalidateQueries({ queryKey: projectKeys.detail(issue.id!) }),
-          (e) => notify({ tone: "error", message: errorText(e, "Couldn't add the dependency") }),
-        ),
-      removeBlockedBy: (issue, blocker) =>
-        void api.removeBlockedBy(issue.id!, blocker).then(
-          () => qc.invalidateQueries({ queryKey: projectKeys.detail(issue.id!) }),
-          (e) => notify({ tone: "error", message: errorText(e, "Couldn't remove the dependency") }),
-        ),
-      copyLink: (item) =>
-        void navigator.clipboard.writeText(
-          `${location.origin}${location.pathname}?item=${item.id}`,
-        ),
-      openFullPage: (item) => {
-        const c = item.content;
-        if (!c.repository || c.number == null) return;
-        const section = c.type === "PullRequest" ? "pull" : "issues";
-        openInNewTab(`/${c.repository.owner}/${c.repository.name}/${section}/${c.number}`, {
-          select: true,
+      remove: (item) => confirmRemove([item]),
+      move:
+        state && !state.sort
+          ? (item, where) => {
+              const last = lastOther(state.items, item.id);
+              if (where === "bottom" && !last) return;
+              void attempt("Couldn't move the item", () =>
+                moveItem(item.id, where === "top" ? null : last),
+              );
+            }
+          : undefined,
+      addSubIssue: async (parent, child) => {
+        const link = async (childId: string) => {
+          await api.addSubIssue(parent.id!, childId);
+          patchContent(qc, parent.id!, (c) => ({
+            ...c,
+            subIssues: {
+              total: (c.subIssues?.total ?? 0) + 1,
+              completed: c.subIssues?.completed ?? 0,
+            },
+          }));
+          await qc.invalidateQueries({ queryKey: projectKeys.detail(parent.id!) });
+        };
+        if ("id" in child) return attempt("Couldn't add the sub-issue", () => link(child.id));
+        let created = "";
+        const done = await attempt("Couldn't create the sub-issue", async () => {
+          created = await api.createIssue(parent.repository!.nameWithOwner, child.title);
         });
+        if (!done) return false;
+        // The issue exists from here on: a retry only links it.
+        const linkCreated = () =>
+          link(created).catch(() =>
+            notify({
+              tone: "error",
+              message: "Created the issue but couldn't add it as a sub-issue",
+              detail: child.title,
+              action: { label: "Retry", needsWrite: true, run: () => void linkCreated() },
+            }),
+          );
+        await linkCreated();
+        return true;
       },
+      removeSubIssue: (parent, child) =>
+        attempt("Couldn't remove the sub-issue", async () => {
+          await api.removeSubIssue(parent.id!, child.id);
+          patchContent(qc, parent.id!, (c) =>
+            c.subIssues
+              ? {
+                  ...c,
+                  subIssues: {
+                    total: Math.max(0, c.subIssues.total - 1),
+                    completed: Math.max(
+                      0,
+                      c.subIssues.completed - (child.state === "CLOSED" ? 1 : 0),
+                    ),
+                  },
+                }
+              : c,
+          );
+          await qc.invalidateQueries({ queryKey: projectKeys.detail(parent.id!) });
+        }),
+      addBlockedBy: (issue, blocker) =>
+        attempt("Couldn't add the dependency", async () => {
+          await api.addBlockedBy(issue.id!, blocker);
+          await qc.invalidateQueries({ queryKey: projectKeys.detail(issue.id!) });
+        }),
+      removeBlockedBy: (issue, blocker) =>
+        attempt("Couldn't remove the dependency", async () => {
+          await api.removeBlockedBy(issue.id!, blocker);
+          await qc.invalidateQueries({ queryKey: projectKeys.detail(issue.id!) });
+        }),
+      copyLink: (item) =>
+        void copyText(`${location.origin}${location.pathname}?item=${item.id}`, "Link"),
+      openFullPage: (item) => openItem(item),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       applyField,
+      attempt,
       updateContent,
-      setAssignees,
-      setLabels,
+      changeAssignees,
+      changeLabels,
       setMilestone,
       convertDraft,
       moveItem,
@@ -997,7 +1195,7 @@ export function ProjectPage({
     setField: (item, field, value) => void applyField([item], field, value),
     edit: onEdit,
     copyLink: panelActions.copyLink,
-    move: panelActions.move,
+    move: (item, where) => panelActions.move?.(item, where),
     archive: (item) => void archiveSelected([item]),
     restore: canRestore ? (item) => void restoreSelected([item]) : undefined,
     openInNewTab: (item) => {
@@ -1007,21 +1205,38 @@ export function ProjectPage({
         `/${c.repository.nameWithOwner}/${c.type === "PullRequest" ? "pull" : "issues"}/${c.number}`,
       );
     },
-    convert: (item, repositoryId) => panelActions.convertDraft(item, repositoryId),
+    convert: (item, repositoryId) => void panelActions.convertDraft(item, repositoryId),
     convertRepos: meta?.linkedRepositories ?? [],
-    remove: async (item) => {
-      if (item.content.type === "DraftIssue") {
-        const ok = await ask({
-          title: "Remove this draft?",
-          body: "Drafts only exist in this project, so removing it deletes it.",
-          action: "Remove draft",
-          destructive: true,
-        });
-        if (!ok) return;
-      }
-      void removeSelected([item]);
-    },
+    remove: (item) => confirmRemove([item]),
   };
+
+  /** What removing does to these items, in words, before it happens. */
+  function confirmRemove(targets: Item[]) {
+    if (!targets.length) return;
+    const drafts = targets.filter((t) => t.content.type === "DraftIssue").length;
+    const rest = targets.length - drafts;
+    const one = targets.length === 1;
+    ask({
+      title: one
+        ? drafts
+          ? "Delete this draft?"
+          : "Remove from this project?"
+        : `Remove ${targets.length} items from this project?`,
+      body: [
+        rest &&
+          `${one ? "It stays" : "Issues and pull requests stay"} in ${one ? "its repository" : "their repositories"}. You can undo this, and the field values come back.`,
+        drafts &&
+          (one
+            ? "Drafts only exist in this project, so this deletes it for good. Archive it to keep it out of the way instead."
+            : `${drafts === 1 ? "1 draft" : `${drafts} drafts`} will be deleted for good, and undo can't bring ${drafts === 1 ? "it" : "them"} back. Archive instead to keep ${drafts === 1 ? "it" : "them"}.`),
+      ]
+        .filter(Boolean)
+        .join(" "),
+      action: one ? (drafts ? "Delete draft" : "Remove") : `Remove ${targets.length} items`,
+      destructive: true,
+      run: removal(targets),
+    });
+  }
 
   /** Move an item into a group (and swimlane band), optionally after another (§5.1, §5.2). */
   async function moveTo(
@@ -1056,71 +1271,111 @@ export function ProjectPage({
           writes.push(setField([item.id], fv[0], fv[1]));
       }
       if (afterId !== undefined && !state.sort) writes.push(moveItem(item.id, afterId));
-      await Promise.all(writes);
+      await together(writes);
     } catch (e) {
-      notify({
-        tone: "error",
-        message: e instanceof Error ? e.message : "Couldn't move the card",
-      });
+      fail(e, "Couldn't move the item");
       throw e;
     }
   }
 
   async function restoreSelected(targets: Item[]) {
-    if (!meta) return;
-    await fadeOut(targets.map((t) => t.id));
-    try {
-      await Promise.all(targets.map((t) => api.archiveItem(meta.id, t.id, false)));
-      qc.setQueryData<{ items: Item[]; totalCount: number; complete: boolean }>(
-        projectKeys.items(meta.id, true),
-        (d) =>
-          d
-            ? {
-                ...d,
-                items: d.items.filter((i) => !targets.some((t) => t.id === i.id)),
-                totalCount: d.totalCount - targets.length,
-              }
-            : d,
-      );
-      void qc.invalidateQueries({ queryKey: projectKeys.items(meta.id) });
-      notify({
-        tone: "success",
-        message: targets.length > 1 ? `Restored ${targets.length} items` : "Restored",
-      });
-    } catch (e) {
-      notify({ tone: "error", message: errorText(e, "Couldn't restore") });
-    }
+    const show = await fadeOut(targets.map((t) => t.id));
+    stable.commit(targets.map((t) => t.id));
+    const done = await attempt("Couldn't restore", () =>
+      archiveItems(
+        targets.map((t) => t.id),
+        false,
+      ),
+    );
+    show();
+    if (!done) return;
+    notify({
+      tone: "success",
+      message: targets.length > 1 ? `Restored ${targets.length} items` : "Restored",
+    });
+    if (panelItemId && targets.some((t) => t.id === panelItemId)) closePanel();
   }
 
   async function archiveSelected(targets: Item[]) {
-    await fadeOut(targets.map((t) => t.id));
+    const show = await fadeOut(targets.map((t) => t.id));
+    stable.commit(targets.map((t) => t.id));
     arm();
     try {
       const undo = await archiveItems(targets.map((t) => t.id));
+      if (panelItemId && targets.some((t) => t.id === panelItemId)) closePanel();
       notify({
         tone: "success",
         message: targets.length > 1 ? `Archived ${targets.length} items` : "Archived",
-        action: undo ? { label: "Undo", run: () => void undo(), needsWrite: true } : undefined,
+        action: undoAction(undo),
       });
-      if (panelItemId && targets.some((t) => t.id === panelItemId)) change({ item: undefined });
     } catch (e) {
-      notify({ tone: "error", message: e instanceof Error ? e.message : "Couldn't archive" });
+      fail(e, "Couldn't archive");
+    } finally {
+      show();
     }
   }
-  async function removeSelected(targets: Item[]) {
-    await fadeOut(targets.map((t) => t.id));
-    arm();
-    try {
-      const undo = await removeItems(targets.map((t) => t.id));
+  /**
+   * The confirmation's action. Rejects on failure: the dialog shows why, and
+   * trying again sends only the items GitHub still has.
+   */
+  function removal(targets: Item[]) {
+    let left = targets;
+    const undos: NonNullable<Undo>[] = [];
+    const undoAll = async () => {
+      const results: PromiseSettledResult<unknown>[] = [];
+      for (const undo of undos.splice(0)) results.push(...(await Promise.allSettled([undo()])));
+      const failed = results.find((r) => r.status === "rejected");
+      if (failed) throw failed.reason;
+    };
+    const removed = (undo: Undo) => {
+      if (undo) undos.push(undo);
+      if (panelItemId && targets.some((t) => t.id === panelItemId && !left.includes(t)))
+        closePanel();
+      const count = targets.length - left.length;
       notify({
         tone: "success",
-        message: targets.length > 1 ? `Removed ${targets.length} items` : "Removed from project",
-        action: undo ? { label: "Undo", run: () => void undo(), needsWrite: true } : undefined,
+        message: left.length
+          ? `Removed ${count} of ${targets.length} items`
+          : count > 1
+            ? `Removed ${count} items`
+            : "Removed from project",
+        action: undoAction(undos.length ? undoAll : undefined),
       });
-      if (panelItemId && targets.some((t) => t.id === panelItemId)) change({ item: undefined });
-    } catch (e) {
-      notify({ tone: "error", message: e instanceof Error ? e.message : "Couldn't remove" });
-    }
+    };
+    return async () => {
+      const show = await fadeOut(left.map((t) => t.id));
+      stable.commit(left.map((t) => t.id));
+      arm();
+      try {
+        const undo = await removeItems(left.map((t) => t.id));
+        left = [];
+        removed(undo);
+      } catch (e) {
+        const failed = failedIds(e);
+        if (failed && failed.length < left.length) {
+          left = left.filter((t) => failed.includes(t.id));
+          removed(undoOf(e));
+        }
+        throw e;
+      } finally {
+        show();
+      }
+    };
+  }
+
+  /** A roadmap drag writes both ends of the bar as one change. */
+  async function schedule(item: Item, start: string | null, target: string | null) {
+    if (!state) return;
+    const write = (fieldId: string | null, date: string | null) => {
+      const field = fieldId ? state.schema.byId.get(fieldId) : null;
+      const current = field && item.values[field.id];
+      if (!field || (current?.kind === "date" ? current.date : null) === date) return [];
+      return [setField([item.id], field, date ? { kind: "date", date } : null)];
+    };
+    stable.commit([item.id]);
+    await attempt("Couldn't change the dates", () =>
+      together([...write(state.startFieldId, start), ...write(state.targetFieldId, target)]),
+    );
   }
 
   const position = panelItem
@@ -1142,6 +1397,7 @@ export function ProjectPage({
     [groups, departing, freshById],
   );
 
+  const pageOpen = itemMode === "page" && !!panelItem;
   const panel =
     panelItem && meta && state ? (
       <ItemPanel
@@ -1149,9 +1405,9 @@ export function ProjectPage({
         item={panelItem}
         meta={meta}
         schema={state.schema}
-        allItems={itemsQuery.data?.items ?? []}
         position={position && position.index >= 0 ? position : null}
-        mode={panelMode}
+        mode={itemMode}
+        wide={width >= ITEM_SIDEBAR_AT}
         canEdit={canEdit && canMutate}
         actions={panelActions}
         onPrev={() => moveFocus(-1)}
@@ -1184,17 +1440,31 @@ export function ProjectPage({
           schema={state.schema}
           items={itemsQuery.data?.items ?? []}
           activeCount={itemsQuery.data?.complete ? itemsQuery.data.totalCount : undefined}
+          itemsFailed={itemsQuery.isError}
           canEdit={canEdit}
           onUpdateProject={updateProject}
           onSettings={() => setSettingsOpen(true)}
         />
       </Suspense>
     );
-  else if (!items)
-    canvas = itemsQuery.isError ? (
-      <ProjectStates.Error error={itemsQuery.error} onRetry={() => itemsQuery.refetch()} />
-    ) : (
-      <ProjectStates.Loading layout={state.layout} />
+  else if (!items || (state.membershipPending && !state.membershipError))
+    canvas =
+      listQuery.isError && !items ? (
+        <ProjectStates.Error
+          title="Couldn't load the items"
+          error={listQuery.error}
+          onRetry={() => listQuery.refetch()}
+        />
+      ) : (
+        <ProjectStates.Loading layout={state.layout} />
+      );
+  else if (state.membershipError)
+    canvas = (
+      <ProjectStates.Error
+        title="Couldn't apply this filter"
+        error={state.membershipError}
+        onRetry={state.retryMembership}
+      />
     );
   else if (state.layout === "BOARD_LAYOUT" && rowConfig)
     canvas = (
@@ -1232,6 +1502,7 @@ export function ProjectPage({
           onEdit={onEdit}
           onArchive={(item) => void archiveSelected([item])}
           onNotify={notify}
+          loading={!!listQuery.data && !listQuery.data.complete}
           phone={width > 0 && width <= 480}
         />
       </Suspense>
@@ -1250,18 +1521,7 @@ export function ProjectPage({
           panelItemId={panelItemId}
           collapsed={new Set(state.pref.collapsed)}
           onCollapse={(keys, on) => prefs.toggle(state.prefKey, "collapsed", keys, on)}
-          onSchedule={(item, start, target) => {
-            const sf = state.startFieldId ? state.schema.byId.get(state.startFieldId) : null;
-            const tf = state.targetFieldId ? state.schema.byId.get(state.targetFieldId) : null;
-            if (sf)
-              void applyField([item], sf, start ? { kind: "date", date: start } : null, {
-                silent: true,
-              });
-            if (tf)
-              void applyField([item], tf, target ? { kind: "date", date: target } : null, {
-                silent: true,
-              });
-          }}
+          onSchedule={schedule}
           onOpen={(item) => openItem(item)}
           onZoom={(z) => prefs.set(state.prefKey, "zoom", z)}
         />
@@ -1288,6 +1548,7 @@ export function ProjectPage({
           <Composer
             lead={<GroupLead group={g} />}
             prioritySlot={rowConfig.showPriority}
+            idColumn={rowConfig.showIds}
             linkedRepos={meta.linkedRepositories.map((r) => r.nameWithOwner)}
             destination={destination}
             onDestination={setDestination}
@@ -1317,6 +1578,86 @@ export function ProjectPage({
       />
     );
 
+  const projectMenu = meta && (
+    <div className="flex shrink-0 items-center gap-1">
+      {meta.closed && <Badge variant="secondary">Closed</Badge>}
+      {meta.latestUpdate && !state?.isOverview && (
+        <HealthPill
+          update={meta.latestUpdate}
+          onClick={() => change({ view: "overview", item: undefined }, false)}
+          className="@max-[640px]/page:hidden"
+        />
+      )}
+      <ProjectMenu
+        meta={meta}
+        archived={archived}
+        archivedCount={meta.archivedCount ?? undefined}
+        onArchived={(on) =>
+          change({
+            archived: on || undefined,
+            item: undefined,
+            ...(state?.isOverview ? { view: undefined } : {}),
+          })
+        }
+        onSettings={() => setSettingsOpen(true)}
+        onCopyLink={() => void copyText(location.href, "Link")}
+        onToggleClosed={() =>
+          void attempt(`Couldn't ${meta.closed ? "reopen" : "close"} the project`, () =>
+            updateProject({ closed: !meta.closed }),
+          )
+        }
+      />
+    </div>
+  );
+  const toolbar = state && (
+    <ProjectToolbar
+      archived={archived}
+      searchText={search.q ?? ""}
+      onSearch={(q) => change({ q: q || undefined })}
+      filterFields={filterFields?.menu ?? []}
+      pills={pills}
+      onPills={setPills}
+      loadingCaption={loadingCaption}
+      onNewItem={() => startComposer()}
+      readOnlyReason={readOnlyReason ?? (!canMutate ? (offlineReason ?? null) : null)}
+      menu={projectMenu}
+      display={
+        <ProjectDisplayMenu
+          state={state}
+          schema={state.schema}
+          groupKeys={groups.map((g) => g.key)}
+          collapsed={new Set(state.pref.collapsed)}
+          onCollapse={(keys, on) => prefs.toggle(state.prefKey, "collapsed", keys, on)}
+          onGroup={(k) => prefs.set(state.prefKey, "groupBy", k)}
+          onSubGroup={(k) => prefs.set(state.prefKey, "subGroupBy", k)}
+          onSort={(k) => prefs.set(state.prefKey, "sort", k)}
+          onSum={(id) => prefs.set(state.prefKey, "sumFieldId", id)}
+          onZoom={(z) => prefs.set(state.prefKey, "zoom", z)}
+          onDates={(which, id) =>
+            prefs.set(state.prefKey, which === "start" ? "startFieldId" : "targetFieldId", id)
+          }
+          onShowEmpty={(on) => prefs.set(state.prefKey, "showEmpty", on)}
+          onToggleField={(f, on) =>
+            change({
+              fields: [
+                ...state.visibleFieldIds.filter((id) => id !== f.id),
+                ...(on ? [f.id] : []),
+              ].join(","),
+            })
+          }
+          onLayout={(layout: Layout) =>
+            state.view &&
+            void attempt("Couldn't change the layout", () =>
+              viewWrites.update(state.view!.id, { layout }),
+            )
+          }
+          onResetDevice={(keys) => prefs.reset(state.prefKey, keys)}
+          canEdit={canEdit && canMutate}
+        />
+      }
+    />
+  );
+
   const wide = state && !state.isOverview && state.layout !== "TABLE_LAYOUT";
   const Chrome = wide ? FullWidth : Container;
 
@@ -1326,194 +1667,117 @@ export function ProjectPage({
       className="@container/page relative flex h-(--pane-height,100dvh) min-h-0 flex-col"
       style={{ "--id-w": `${idWidth}px` } as React.CSSProperties}
     >
-      <div ref={chromeRef} className="shrink-0">
-        <Chrome className="flex flex-col gap-1 pt-5">
-          <Header
-            meta={meta}
-            title={summary?.title}
-            onOpenUpdates={() => change({ view: "overview", item: undefined }, false)}
-            onSettings={() => setSettingsOpen(true)}
-            onCopyLink={() => void navigator.clipboard.writeText(location.href)}
-            onToggleClosed={() => meta && void updateProject({ closed: !meta.closed })}
-          />
-          {meta ? (
-            <ViewTabs
-              views={meta.views}
-              activeKey={viewKey}
-              dirtyViewId={
-                state && (state.filterDirty || state.fieldsDirty) ? (state.view?.id ?? null) : null
-              }
-              canEdit={canEdit}
-              search={viewSearch}
-              onCreate={async (layout) => {
-                try {
-                  const v = await viewWrites.create(
-                    `${layout === "BOARD_LAYOUT" ? "Board" : layout === "ROADMAP_LAYOUT" ? "Roadmap" : "List"}`,
-                    layout,
-                  );
-                  change({ view: String(v.number) }, false);
-                  return v;
-                } catch (e) {
-                  notify({ tone: "error", message: errorText(e, "Couldn't create the view") });
+      <div ref={chromeRef} className="shrink-0" inert={pageOpen || undefined}>
+        <h1 className="sr-only">{meta?.title ?? summary?.title ?? "Project"}</h1>
+        <Chrome className="pb-1">
+          <div
+            className={cn(
+              "flex items-center gap-x-4 gap-y-2 py-2.5",
+              // Overview's only control is the menu, so it stays beside the tabs.
+              !state?.isOverview && "@max-[860px]/page:flex-col @max-[860px]/page:items-stretch",
+            )}
+          >
+            {meta ? (
+              <ViewTabs
+                className="flex-1"
+                views={meta.views}
+                activeKey={viewKey}
+                dirtyViewId={viewDirty ? (state?.view?.id ?? null) : null}
+                canEdit={canEdit && canMutate}
+                search={viewSearch}
+                onCreate={async (layout) => {
+                  try {
+                    const v = await viewWrites.create(
+                      layout === "BOARD_LAYOUT"
+                        ? "Board"
+                        : layout === "ROADMAP_LAYOUT"
+                          ? "Roadmap"
+                          : "List",
+                      layout,
+                    );
+                    change({ view: String(v.number), f: undefined, fields: undefined }, false);
+                    return v;
+                  } catch (e) {
+                    fail(e, "Couldn't create the view");
+                  }
+                }}
+                onRename={(v, name) =>
+                  void attempt("Couldn't rename the view", () => viewWrites.update(v.id, { name }))
                 }
-              }}
-              onRename={(v, name) =>
-                void viewWrites
-                  .update(v.id, { name })
-                  .catch((e) => notify({ tone: "error", message: e.message }))
-              }
-              onDuplicate={async (v) => {
-                try {
-                  const copy = await viewWrites.create(`${v.name} copy`, v.layout);
-                  await viewWrites.update(copy.id, {
+                onDuplicate={(v) =>
+                  void createViewWith(`${v.name} copy`, v.layout, {
                     filter: v.filter ?? "",
                     visibleFieldIds: v.visibleFieldIds,
-                  });
-                  change({ view: String(copy.number) }, false);
-                } catch (e) {
-                  notify({ tone: "error", message: errorText(e, "Couldn't duplicate the view") });
-                }
-              }}
-              onLayout={(v, layout) =>
-                void viewWrites
-                  .update(v.id, { layout })
-                  .catch((e) => notify({ tone: "error", message: e.message }))
-              }
-              onDelete={async (v) => {
-                const ok = await ask({
-                  title: `Delete “${v.name}”?`,
-                  body: "This removes the view for everyone with access to the project. Items aren't affected.",
-                  action: "Delete view",
-                  destructive: true,
-                });
-                if (!ok) return;
-                void viewWrites.remove(v.id).then(
-                  () => {
-                    if (state?.view?.id === v.id) change({ view: undefined }, false);
-                  },
-                  (e) => notify({ tone: "error", message: e.message }),
-                );
-              }}
-              onCopyLink={(v) =>
-                void navigator.clipboard.writeText(
-                  `${location.origin}${location.pathname}?view=${v.number}`,
-                )
-              }
-            />
-          ) : (
-            <SkeletonGroup className="flex h-14 items-center gap-2" label="Loading">
-              <Skeleton className="h-6 w-20" />
-              <Skeleton className="h-6 w-24" />
-              <Skeleton className="h-6 w-28" />
-            </SkeletonGroup>
-          )}
-          {state && !state.isOverview && (
-            <ProjectToolbar
-              state={state}
-              archived={archived}
-              onArchived={(a) => change({ archived: a || undefined, item: undefined })}
-              activeCount={itemsQuery.data?.complete ? itemsQuery.data.totalCount : undefined}
-              archivedCount={
-                archivedQuery.data?.complete
-                  ? archivedQuery.data.totalCount
-                  : (meta?.archivedCount ?? undefined)
-              }
-              searchText={search.q ?? ""}
-              onSearch={(q) => change({ q: q || undefined })}
-              filterFields={filterFields}
-              pills={pills}
-              onPills={setPills}
-              dirty={state.filterDirty || state.fieldsDirty}
-              onReset={() => change({ f: undefined, fields: undefined })}
-              onSaveView={() =>
-                state.view &&
-                void viewWrites
-                  .update(state.view.id, {
-                    filter: state.filter,
-                    visibleFieldIds: state.visibleFieldIds,
                   })
-                  .then(
-                    () => {
-                      change({ f: undefined, fields: undefined });
-                      notify({ tone: "success", message: `Saved “${state.view!.name}”` });
-                    },
-                    (e) => notify({ tone: "error", message: e.message }),
-                  )
-              }
-              onSaveAsNew={async () => {
-                const name = `${state.view?.name ?? "View"} (filtered)`;
-                try {
-                  const v = await viewWrites.create(name, state.layout);
-                  await viewWrites.update(v.id, {
-                    filter: state.filter,
-                    visibleFieldIds: state.visibleFieldIds,
-                  });
-                  change({ view: String(v.number), f: undefined, fields: undefined }, false);
-                } catch (e) {
-                  notify({ tone: "error", message: errorText(e, "Couldn't save the view") });
                 }
-              }}
-              onCopyFilter={() => void navigator.clipboard.writeText(state.filter)}
-              loadingCaption={loadingCaption}
-              canEdit={canEdit && canMutate}
-              onNewItem={() => startComposer()}
-              readOnlyReason={readOnlyReason ?? (!canMutate ? (offlineReason ?? null) : null)}
-              display={
-                <ProjectDisplayMenu
-                  state={state}
-                  schema={state.schema}
-                  groupKeys={groups.map((g) => g.key)}
-                  collapsed={new Set(state.pref.collapsed)}
-                  onCollapse={(keys, on) => prefs.toggle(state.prefKey, "collapsed", keys, on)}
-                  onGroup={(k) => prefs.set(state.prefKey, "groupBy", k)}
-                  onSubGroup={(k) => prefs.set(state.prefKey, "subGroupBy", k)}
-                  onSort={(k) => prefs.set(state.prefKey, "sort", k)}
-                  onSum={(id) =>
-                    prefs.set(state.prefKey, "sumFieldId", id === "none" ? undefined : id)
-                  }
-                  onZoom={(z) => prefs.set(state.prefKey, "zoom", z)}
-                  onDates={(which, id) =>
-                    prefs.set(
-                      state.prefKey,
-                      which === "start" ? "startFieldId" : "targetFieldId",
-                      id === "none" ? undefined : id,
-                    )
-                  }
-                  onShowEmpty={(on) => prefs.set(state.prefKey, "showEmpty", on)}
-                  onToggleField={(f, on) => {
-                    const ids = new Set(state.visibleFieldIds);
-                    if (on) ids.add(f.id);
-                    else ids.delete(f.id);
-                    const ordered = state.schema.fields
-                      .map((x) => x.id)
-                      .filter((id) => ids.has(id));
-                    change({ fields: ordered.join(",") });
-                  }}
-                  onLayout={(layout: Layout) =>
-                    state.view &&
-                    void viewWrites
-                      .update(state.view.id, { layout })
-                      .catch((e) => notify({ tone: "error", message: e.message }))
-                  }
-                  onResetDevice={(keys) => prefs.reset(state.prefKey, keys)}
-                  canEdit={canEdit}
-                />
-              }
-            />
-          )}
-          {state && !state.isOverview && (
-            <div className="pt-1">
+                onLayout={(v, layout) =>
+                  void attempt("Couldn't change the layout", () =>
+                    viewWrites.update(v.id, { layout }),
+                  )
+                }
+                onDelete={(v) =>
+                  ask({
+                    title: `Delete “${v.name}”?`,
+                    body: "This deletes the view for everyone with access to the project. Its items aren't affected.",
+                    action: "Delete view",
+                    destructive: true,
+                    run: async () => {
+                      await viewWrites.remove(v.id);
+                      if (state?.view?.id === v.id)
+                        change({ view: undefined, f: undefined, fields: undefined }, false);
+                    },
+                  })
+                }
+                onCopyLink={(v) =>
+                  void copyText(
+                    `${location.origin}${location.pathname}?view=${v.number}`,
+                    "Link to the view",
+                  )
+                }
+              />
+            ) : (
+              <SkeletonGroup className="flex h-7 flex-1 items-center gap-2" label="Loading">
+                <Skeleton className="h-6 w-20" />
+                <Skeleton className="h-6 w-24" />
+              </SkeletonGroup>
+            )}
+            {meta && state && (state.isOverview ? projectMenu : toolbar)}
+          </div>
+          {state && !state.isOverview && (pills.length > 0 || viewDirty || archived) && (
+            <div className="flex min-h-7 items-center gap-2 pb-1 @max-[640px]/page:flex-wrap">
+              {archived && (
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  onClick={() => change({ archived: undefined, item: undefined })}
+                  aria-label="Showing archived items. Show active items"
+                >
+                  <Archive data-icon="inline-start" />
+                  Archived items
+                  <X data-icon="inline-end" />
+                </Button>
+              )}
               <FilterBar
-                fields={filterFields}
+                fields={pillFields}
                 active={pills}
                 onChange={setPills}
-                className="px-2"
+                className="min-w-0"
               />
-              {state.unsupportedTerms.length > 0 && (
-                <p className="px-2 pt-1 text-caption text-muted-foreground">
-                  Also filtered by GitHub:{" "}
-                  <span className="font-mono">{state.unsupportedTerms.join(" ")}</span>
-                </p>
+              {viewDirty && (
+                <ViewChanges
+                  viewName={state.view?.name}
+                  canEdit={canEdit && canMutate}
+                  saving={savingView}
+                  onDiscard={() => change({ f: undefined, fields: undefined })}
+                  onSave={() => void saveView()}
+                  onSaveAsNew={() =>
+                    void createViewWith(`${state.view?.name ?? "View"} copy`, state.layout, {
+                      filter: state.filter,
+                      visibleFieldIds: state.visibleFieldIds,
+                    })
+                  }
+                  onCopyFilter={() => void copyText(state.filter, "Filter")}
+                />
               )}
             </div>
           )}
@@ -1521,7 +1785,7 @@ export function ProjectPage({
       </div>
 
       <SelectionRoot
-        className="flex min-h-0 flex-1 flex-col"
+        className={cn("flex min-h-0 flex-1 flex-col", pageOpen && "invisible")}
         visible={visibleKeys}
         bar={
           <ProjectBulkBar
@@ -1550,32 +1814,21 @@ export function ProjectPage({
                         await moveItem(x.id, after);
                         after = x.id;
                       }
-                    })().catch((e) =>
-                      notify({ tone: "error", message: errorText(e, "Couldn't move") }),
-                    );
+                    })().catch((e) => fail(e, "Couldn't move the items"));
                   }
                 : undefined
             }
-            onRemove={async () => {
-              const t = targetsFor(null);
-              const ok = await ask({
-                title: `Remove ${t.length} item${t.length === 1 ? "" : "s"}?`,
-                body: "Issues and pull requests stay in their repositories. Drafts are deleted.",
-                action: "Remove",
-                destructive: true,
-              });
-              if (ok) void removeSelected(t);
-            }}
+            onRemove={() => confirmRemove(targetsFor(null))}
           />
         }
       >
-        <div className="relative flex min-h-0 flex-1">
-          <div
-            ref={canvasRef}
-            className="isolate flex min-w-0 flex-1 flex-col"
-            // Docked: the canvas yields exactly the panel's width (no width tween, §11).
-            style={{ marginRight: panel && panelMode === "docked" ? panelWidth : 0 }}
-          >
+        <div
+          className="relative flex min-h-0 flex-1"
+          style={
+            itemMode === "peek" && panelItem && peekDocks ? { paddingRight: peekWidth } : undefined
+          }
+        >
+          <div ref={canvasRef} className="isolate flex min-w-0 flex-1 flex-col">
             <div
               ref={scrollRef}
               className="min-h-0 flex-1 overflow-auto [overflow-anchor:none]"
@@ -1608,35 +1861,36 @@ export function ProjectPage({
         </div>
       </SelectionRoot>
 
-      {/* One panel element across modes, so switching keeps its scroll and focus. */}
+      {/* The item: its own page over the whole project page (the view stays
+          mounted underneath, so Back finds its scroll and focus), or a peek. */}
       <AnimatePresence>
         {panel && (
           <fx.aside
-            key="item-panel"
+            key={itemMode}
             className={cn(
               "absolute right-0 bottom-0 z-30 flex flex-col bg-background",
-              panelMode !== "full" && "border-l border-(--color-island-edge)",
+              itemMode === "peek" && !peekFull && "border-l border-border",
+              itemMode === "peek" && !peekFull && !peekDocks && "shadow-lg",
             )}
-            style={{
-              top: panelMode === "full" ? 0 : chromeHeight,
-              width:
-                panelMode === "full" ? "100%" : panelMode === "docked" ? panelWidth : overlayWidth,
-            }}
-            initial={panelMode === "docked" || reduced ? false : { opacity: 0, x: 8 }}
+            style={
+              itemMode === "page"
+                ? { top: 0, left: 0 }
+                : { top: peekFull ? 0 : chromeHeight, width: peekFull ? "100%" : peekWidth }
+            }
+            initial={
+              reduced ? false : itemMode === "page" ? { opacity: 0, y: 4 } : { opacity: 0, x: 8 }
+            }
             animate={{
               opacity: 1,
               x: 0,
+              y: 0,
               transition: { duration: DURATION.base / 1000, ease: EASE },
             }}
-            exit={
-              panelMode === "docked"
-                ? { opacity: 0, transition: { duration: 0 } }
-                : {
-                    opacity: 0,
-                    x: reduced ? 0 : 8,
-                    transition: { duration: DURATION.quick / 1000, ease: EASE },
-                  }
-            }
+            exit={{
+              opacity: 0,
+              x: reduced || itemMode === "page" ? 0 : 8,
+              transition: { duration: DURATION.quick / 1000, ease: EASE },
+            }}
             // The exiting panel never takes input.
             onAnimationStart={(def) => {
               const exiting =
@@ -1651,14 +1905,7 @@ export function ProjectPage({
                   ?.setAttribute("inert", "");
             }}
           >
-            {/* Docked: the frame lands at once; only its content fades in, once. */}
-            <fx.div
-              className="flex min-h-0 flex-1 flex-col"
-              initial={panelMode === "docked" && !reduced ? { opacity: 0 } : false}
-              animate={{ opacity: 1, transition: { duration: DURATION.quick / 1000, ease: EASE } }}
-            >
-              {panel}
-            </fx.div>
+            {panel}
           </fx.aside>
         )}
       </AnimatePresence>
@@ -1688,19 +1935,27 @@ export function ProjectPage({
                   ?.focus({ preventScroll: true }),
               );
           }}
-          onSetAssignees={(content: ItemContent, next) =>
-            void setAssignees(content, next).catch((e) =>
-              notify({ tone: "error", message: e.message }),
+          onEditAssignees={(targets, add, remove) =>
+            void attempt("Couldn't change the assignees", () =>
+              changeAssignees(
+                targets.map((t) => t.content),
+                add,
+                remove,
+              ),
             )
           }
-          onSetLabels={(content, next) =>
-            void setLabels(content, next).catch((e) =>
-              notify({ tone: "error", message: e.message }),
+          onEditLabels={(targets, add, remove) =>
+            void attempt("Couldn't change the labels", () =>
+              changeLabels(
+                targets.map((t) => t.content),
+                add,
+                remove,
+              ),
             )
           }
-          onSetMilestone={(content, next) =>
-            void setMilestone(content, next).catch((e) =>
-              notify({ tone: "error", message: e.message }),
+          onSetMilestone={(targets, next) =>
+            void attempt("Couldn't change the milestone", () =>
+              together(targets.map((t) => setMilestone(t.content, next))),
             )
           }
         />
@@ -1715,7 +1970,6 @@ export function ProjectPage({
             metaKey={metaKey}
             schema={state.schema}
             canEdit={!!meta.viewerCanUpdate}
-            onNotify={notify}
           />
         </Suspense>
       )}
@@ -1724,7 +1978,7 @@ export function ProjectPage({
 }
 
 function FullWidth({ className, children }: { className?: string; children: React.ReactNode }) {
-  return <div className={cn("w-full px-4 @xl/pane:px-6", className)}>{children}</div>;
+  return <div className={cn("w-full px-4 @3xl/pane:px-6", className)}>{children}</div>;
 }
 
 /** The project's floating bar: bulk actions over the selection, and notices. */

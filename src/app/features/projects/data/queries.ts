@@ -13,6 +13,7 @@ import {
   fetchOwnerProjects,
   fetchOwners,
   fetchProjectMeta,
+  fetchRepoPeople,
   fetchRepoPickers,
   fetchRepoProjects,
   fetchStatusUpdates,
@@ -23,6 +24,7 @@ import {
 } from "./api";
 import { persisted, restore } from "./persist";
 import type { Item, OwnerKind, ProjectMeta, ProjectSummary } from "./types";
+import { withMoves, writesSettled } from "./writeQueue";
 
 export const projectKeys = {
   all: ["projects"] as const,
@@ -33,7 +35,10 @@ export const projectKeys = {
     ["projects", "meta", kind, login, number] as const,
   items: (projectId: string, archived = false) =>
     ["projects", "items", projectId, archived] as const,
-  members: (projectId: string, query: string) => ["projects", "members", projectId, query] as const,
+  members: (projectId: string, query = "", archived = false) =>
+    query
+      ? (["projects", "members", projectId, archived, query] as const)
+      : (["projects", "members", projectId] as const),
   detail: (contentId: string) => ["projects", "detail", contentId] as const,
   updates: (projectId: string) => ["projects", "updates", projectId] as const,
   workflows: (projectId: string) => ["projects", "workflows", projectId] as const,
@@ -123,9 +128,16 @@ export const itemsQuery = (qc: QueryClient, projectId: string, archived = false)
       const items: Item[] = [];
       let after: string | null = null;
       let totalCount = 0;
-      for (;;) {
+      const checkAborted = () => {
         if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      };
+      // A page read before an edit is saved would show the old value again.
+      await writesSettled(qc, projectId);
+      for (;;) {
+        checkAborted();
         const page = await fetchItemsPage(projectId, after, archived);
+        // An edit made while we loaded cancels this refresh: publish and store nothing more.
+        checkAborted();
         items.push(...page.items);
         totalCount = page.totalCount;
         if (!page.hasNextPage || !page.endCursor) break;
@@ -136,7 +148,10 @@ export const itemsQuery = (qc: QueryClient, projectId: string, archived = false)
           qc.setQueryData<ItemsData>(key, published);
         }
       }
-      return { items, totalCount, complete: true } satisfies ItemsData;
+      const shown = qc.getQueryData<ItemsData>(key)?.items ?? [];
+      const current = withMoves(qc, projectId, archived, items, shown);
+      totalCount += current.length - items.length;
+      return { items: current, totalCount, complete: true } satisfies ItemsData;
     }),
   });
 };
@@ -155,10 +170,11 @@ export function useViewMembers(
   projectId: string | undefined,
   filter: string | null,
   enabled = true,
+  archived = false,
 ) {
   return useQuery({
-    queryKey: projectKeys.members(projectId ?? "", filter ?? ""),
-    queryFn: () => fetchViewMembers(projectId!, filter!),
+    queryKey: projectKeys.members(projectId ?? "", filter ?? "", archived),
+    queryFn: () => fetchViewMembers(projectId!, filter!, archived),
     enabled: enabled && !!projectId && !!filter,
     staleTime: 30_000,
   });
@@ -205,6 +221,17 @@ export function useRepoPickers(nameWithOwner: string | null | undefined) {
     queryFn: () => fetchRepoPickers(nameWithOwner!),
     enabled: !!nameWithOwner,
     staleTime: 5 * 60_000,
+  });
+}
+
+/** People beyond the first page of a big repository, by name. */
+export function useRepoPeopleSearch(nameWithOwner: string | null | undefined, query: string) {
+  return useQuery({
+    queryKey: [...projectKeys.repoPickers(nameWithOwner ?? ""), "people", query],
+    queryFn: () => fetchRepoPeople(nameWithOwner!, query),
+    enabled: !!nameWithOwner && query.length > 0,
+    staleTime: 60_000,
+    placeholderData: (prev) => prev,
   });
 }
 

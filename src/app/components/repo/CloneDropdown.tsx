@@ -1,10 +1,12 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { Check, ChevronDown, Code, Copy, Download, ExternalLink } from "lucide-react";
 import { useState } from "react";
+import { toast } from "sonner";
 import { Button } from "@/app/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/app/components/ui/popover";
 import { track } from "@/app/lib/analytics";
 import { cn } from "@/app/lib/cn";
+import { isCommitShaRef } from "@/app/lib/fileHistorySearch";
 
 type Protocol = "https" | "ssh" | "cli";
 
@@ -34,7 +36,8 @@ export function CloneDropdown({
         : `gh repo clone ${owner}/${repo}`;
 
   const downloadHref = branch
-    ? `https://github.com/${owner}/${repo}/archive/refs/heads/${encodeURIComponent(branch)}.zip`
+    ? // Works for a branch, tag or commit alike.
+      `https://github.com/${owner}/${repo}/archive/${branch.split("/").map(encodeURIComponent).join("/")}.zip`
     : undefined;
 
   const onCopy = async () => {
@@ -44,7 +47,9 @@ export function CloneDropdown({
       setCopied(true);
       setTimeout(() => setCopied(false), 1400);
     } catch {
-      // clipboard access can fail in non-https contexts; fall back silently
+      toast.error("Couldn't copy the address", {
+        description: "The browser blocked access to the clipboard.",
+      });
     }
   };
 
@@ -77,7 +82,7 @@ export function CloneDropdown({
         </div>
 
         {/* Protocol switcher */}
-        <div className="grid grid-cols-3 gap-px rounded-md bg-[var(--color-bg-sunken)] p-0.5">
+        <div className="grid grid-cols-3 gap-px rounded-md bg-accent p-0.5">
           {PROTOCOLS.map((p) => (
             <button
               key={p.id}
@@ -89,7 +94,7 @@ export function CloneDropdown({
               aria-pressed={protocol === p.id}
               className={cn(
                 "relative h-6 rounded-[4px] px-2 text-caption font-medium",
-                "outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-focus)]",
+                "outline-none focus-visible:ring-1 focus-visible:ring-ring",
                 "transition-colors",
                 protocol === p.id
                   ? "text-foreground"
@@ -169,7 +174,9 @@ export function CloneDropdown({
             >
               <Download className="size-3.5 text-muted-foreground" />
               <span className="flex-1 text-caption">Download ZIP</span>
-              <span className="font-mono text-caption text-muted-foreground">{branch}</span>
+              <span className="max-w-32 truncate font-mono text-caption text-muted-foreground">
+                {isCommitShaRef(branch ?? "") ? branch?.slice(0, 7) : branch}
+              </span>
             </a>
           ) : (
             <span className="px-2 py-1.5 text-caption text-muted-foreground">

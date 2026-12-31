@@ -220,7 +220,6 @@ function warnCollisionsOnce(parsed: Parsed[], inScope: () => boolean) {
       if (reg.inScope !== inScope) continue;
       if (reg.map[p.chord] && !warnedCollisions.has(p.chord)) {
         warnedCollisions.add(p.chord);
-        // biome-ignore lint/suspicious/noConsole: intentional dev-only warning
         console.warn(`[useKeybindings] chord "${p.chord}" is already registered; last-in wins.`);
       }
     }

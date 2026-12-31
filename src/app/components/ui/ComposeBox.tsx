@@ -1,22 +1,71 @@
 import {
+  Bold,
   CheckCircle2,
   CircleDot,
-  Eye,
+  Code,
   GitPullRequest,
+  Heading,
   ImagePlus,
-  Pencil,
+  Italic,
+  Link as LinkIcon,
+  List,
+  ListChecks,
+  ListOrdered,
+  type LucideIcon,
+  Quote,
   Send,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type Ref,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { toast } from "sonner";
 import { GithubMarkdown } from "@/app/components/GithubMarkdown";
 import { Avatar } from "@/app/components/ui/avatar";
+import { Button } from "@/app/components/ui/button";
+import { ConfirmDialog } from "@/app/components/ui/confirm-dialog";
 import { Popover, PopoverAnchor, PopoverContent } from "@/app/components/ui/popover";
 import { Skeleton } from "@/app/components/ui/skeleton";
+import { Tabs, TabsList, TabsTrigger } from "@/app/components/ui/tabs";
 import { useDebouncedValue } from "@/app/hooks/useDebouncedValue";
 import { type MentionItem, type MentionUser, useMentionSearch } from "@/app/hooks/useMentionSearch";
+import { useRepo } from "@/app/hooks/useRepo";
 import { cn } from "@/app/lib/cn";
 import { useCanMutate } from "@/app/lib/connectivity";
+import { type FormatKind, formatMarkdown } from "@/app/lib/markdownFormat";
 import { useAuthStore } from "@/app/stores/auth";
+
+const TOOLS: { kind: FormatKind; label: string; icon: LucideIcon; keys?: string }[] = [
+  { kind: "heading", label: "Heading", icon: Heading },
+  { kind: "bold", label: "Bold", icon: Bold, keys: "B" },
+  { kind: "italic", label: "Italic", icon: Italic, keys: "I" },
+  { kind: "quote", label: "Quote", icon: Quote },
+  { kind: "code", label: "Code", icon: Code, keys: "E" },
+  { kind: "link", label: "Link", icon: LinkIcon },
+  { kind: "bullets", label: "Bulleted list", icon: List },
+  { kind: "numbers", label: "Numbered list", icon: ListOrdered },
+  { kind: "tasks", label: "Task list", icon: ListChecks },
+];
+
+/** What /api/upload keeps (src/worker/index.ts). */
+const UPLOAD_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+
+/** Private repositories whose public-link notice was accepted this session. */
+const publicLinksAccepted = new Set<string>();
+
+function uploadProblem(file: File): string | null {
+  if (!UPLOAD_TYPES.includes(file.type))
+    return `${file.name} can't be attached. Use a PNG, JPEG, GIF or WebP image.`;
+  if (file.size > MAX_UPLOAD_BYTES) return `${file.name} is over the 10 MB limit.`;
+  return null;
+}
 
 // ─── Trigger detection ───────────────────────────────────────────────────────
 
@@ -136,7 +185,7 @@ function Row({
       {item.kind === "@" ? (
         <>
           <Avatar login={item.login} avatarUrl={item.avatar} size="sm" />
-          <span className="min-w-0 flex-1 truncate text-xs text-foreground">{item.login}</span>
+          <span className="min-w-0 flex-1 truncate text-caption text-foreground">{item.login}</span>
         </>
       ) : (
         <>
@@ -152,10 +201,10 @@ function Row({
           ) : (
             <CheckCircle2 className="size-3.5 shrink-0 text-muted-foreground" />
           )}
-          <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          <span className="font-mono text-caption text-muted-foreground tabular-nums">
             #{item.number}
           </span>
-          <span className="min-w-0 flex-1 truncate text-xs text-foreground">{item.title}</span>
+          <span className="min-w-0 flex-1 truncate text-caption text-foreground">{item.title}</span>
         </>
       )}
     </button>
@@ -163,6 +212,11 @@ function Row({
 }
 
 // ─── ComposeBox ─────────────────────────────────────────────────────────────
+
+export type ComposeBoxHandle = {
+  /** Put the cursor at the end of the text, leaving the preview if it's open. */
+  focus: () => void;
+};
 
 export interface ComposeBoxProps {
   owner: string;
@@ -181,6 +235,17 @@ export interface ComposeBoxProps {
   autoFocus?: boolean;
   className?: string;
   participants?: MentionUser[];
+  /** Submitting nothing is meaningful, e.g. clearing a description. */
+  allowEmpty?: boolean;
+  /** Buttons shown just before the submit button, e.g. "Close issue". */
+  actions?: ReactNode;
+  /** Names the text field; the placeholder does when left out. */
+  label?: string;
+  /** For a visible `<label htmlFor>` and error text next to the box. */
+  id?: string;
+  invalid?: boolean;
+  describedBy?: string;
+  handle?: Ref<ComposeBoxHandle>;
 }
 
 export function ComposeBox({
@@ -200,17 +265,42 @@ export function ComposeBox({
   autoFocus,
   className,
   participants,
+  allowEmpty,
+  actions,
+  label,
+  id,
+  invalid,
+  describedBy,
+  handle,
 }: ComposeBoxProps) {
   // Offline or signed out: keep the draft, block sending it.
   const { canMutate, reason: cannotMutateReason } = useCanMutate();
   const [mode, setMode] = useState<"write" | "preview">("write");
-  const [focused, setFocused] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  const [uploads, setUploads] = useState(0);
+  const uploading = uploads > 0;
+  // What the box opened with: Escape closes it only while nothing would be lost.
+  const [initialValue] = useState(value);
   const [trigger, setTrigger] = useState<Trigger | null>(null);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useImperativeHandle(
+    handle,
+    () => ({
+      focus: () => {
+        setMode("write");
+        requestAnimationFrame(() => {
+          const ta = textareaRef.current;
+          if (!ta) return;
+          ta.focus();
+          ta.setSelectionRange(ta.value.length, ta.value.length);
+          ta.scrollTop = ta.scrollHeight;
+        });
+      },
+    }),
+    [],
+  );
 
   const triggerRef = useRef(trigger);
   triggerRef.current = trigger;
@@ -268,72 +358,99 @@ export function ComposeBox({
 
   const valueRef = useRef(value);
   valueRef.current = value;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
 
-  const uploadFile = useCallback(
-    async (file: File) => {
-      const token = useAuthStore.getState().token;
-      if (!token || !canMutate || !file.type.startsWith("image/")) return;
+  const { data: repoInfo } = useRepo(owner, repo);
+  const [awaitingConsent, setAwaitingConsent] = useState<File[]>([]);
 
-      setUploading(true);
-      const ta = textareaRef.current;
-      const cursor = ta?.selectionStart ?? valueRef.current.length;
-      const placeholder = `![Uploading ${file.name}…]()`;
-      const before = valueRef.current.slice(0, cursor);
-      const after = valueRef.current.slice(cursor);
-      onChange(before + placeholder + after);
+  async function uploadFile(file: File) {
+    const token = useAuthStore.getState().token;
+    if (!token) return;
+    // The id keeps two files with one name apart.
+    const id = crypto.randomUUID().slice(0, 4);
+    const alt = file.name.replace(/[[\]]/g, "");
+    const placeholder = `![Uploading ${alt} ${id}…]()`;
+    const cursor = textareaRef.current?.selectionStart ?? valueRef.current.length;
+    const write = (next: string) => {
+      valueRef.current = next;
+      onChangeRef.current(next);
+    };
+    write(valueRef.current.slice(0, cursor) + placeholder + valueRef.current.slice(cursor));
 
-      try {
-        const res = await fetch("/api/upload", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${token}`, "Content-Type": file.type },
-          body: await file.arrayBuffer(),
-        });
-        if (res.status === 401 && useAuthStore.getState().token === token)
-          useAuthStore.getState().markExpired();
-        if (!res.ok) throw new Error(`Upload failed: ${res.status}`);
-        const { url } = (await res.json()) as { url: string };
-        const markdown = `![${file.name}](${url})`;
-        onChange(valueRef.current.replace(placeholder, markdown));
-      } catch {
-        onChange(valueRef.current.replace(placeholder, ""));
-      } finally {
-        setUploading(false);
-      }
-    },
-    [onChange, canMutate],
-  );
+    try {
+      const res = await fetch("/api/upload", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": file.type },
+        body: await file.arrayBuffer(),
+      });
+      if (res.status === 401 && useAuthStore.getState().token === token)
+        useAuthStore.getState().markExpired();
+      if (!res.ok) throw new Error(`Upload failed: ${res.status}`);
+      const { url } = (await res.json()) as { url: string };
+      write(valueRef.current.replace(placeholder, () => `![${alt}](${url})`));
+    } catch {
+      write(valueRef.current.replace(placeholder, ""));
+      toast.error(`Couldn't upload ${file.name}`, {
+        action: { label: "Try again", onClick: () => void upload([file]) },
+      });
+    }
+  }
+
+  async function upload(files: File[]) {
+    setUploads((n) => n + files.length);
+    try {
+      // One at a time: each one inserts at the cursor the last one left.
+      for (const file of files) await uploadFile(file);
+    } finally {
+      setUploads((n) => n - files.length);
+    }
+  }
+
+  function attach(files: File[]) {
+    if (!canMutate) return;
+    const ready = files.filter((file) => {
+      const problem = uploadProblem(file);
+      if (problem) toast.error(problem);
+      return !problem;
+    });
+    if (ready.length === 0) return;
+    if (repoInfo?.private !== false && !publicLinksAccepted.has(`${owner}/${repo}`)) {
+      setAwaitingConsent(ready);
+      return;
+    }
+    void upload(ready);
+  }
 
   function handlePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
-    const items = e.clipboardData?.items;
-    if (!items?.length) return;
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      if (item?.type.startsWith("image/")) {
-        e.preventDefault();
-        const file = item.getAsFile();
-        if (file) uploadFile(file);
-        return;
-      }
-    }
+    const files = [...(e.clipboardData?.files ?? [])];
+    // Copied rich text can carry a picture of itself; the text is what was meant.
+    if (files.length === 0 || e.clipboardData.getData("text/plain")) return;
+    e.preventDefault();
+    attach(files);
   }
 
   function handleDrop(e: React.DragEvent<HTMLTextAreaElement>) {
-    const files = e.dataTransfer?.files;
-    if (!files?.length) return;
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      if (file?.type.startsWith("image/")) {
-        e.preventDefault();
-        uploadFile(file);
-        return;
-      }
-    }
+    const files = [...(e.dataTransfer?.files ?? [])];
+    if (files.length === 0) return;
+    e.preventDefault();
+    attach(files);
   }
 
   function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (file) uploadFile(file);
+    attach([...(e.target.files ?? [])]);
     e.target.value = "";
+  }
+
+  function format(kind: FormatKind) {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    const next = formatMarkdown(value, ta.selectionStart, ta.selectionEnd, kind);
+    onChange(next.value);
+    requestAnimationFrame(() => {
+      ta.focus();
+      ta.setSelectionRange(next.start, next.end);
+    });
   }
 
   function handleChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
@@ -346,13 +463,24 @@ export function ComposeBox({
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
-      if (canMutate) onSubmit?.();
+      if (canSubmit) onSubmit?.();
+      return;
+    }
+    const tool =
+      (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey
+        ? TOOLS.find((t) => t.keys === e.key.toUpperCase())
+        : undefined;
+    if (tool) {
+      e.preventDefault();
+      e.stopPropagation();
+      format(tool.kind);
       return;
     }
     if (!trigger) {
       if (e.key === "Escape" && onCancel) {
         e.preventDefault();
-        onCancel();
+        if (value.trim() === initialValue.trim()) onCancel();
+        else textareaRef.current?.blur();
       }
       return;
     }
@@ -381,86 +509,75 @@ export function ComposeBox({
     setTrigger(detectTrigger(el.value, el.selectionStart ?? el.value.length));
   }
 
-  function handleBlur(e: React.FocusEvent) {
+  function handleBlur() {
     setTimeout(() => setTrigger(null), 150);
-    if (!containerRef.current?.contains(e.relatedTarget as Node)) {
-      setFocused(false);
-    }
-  }
-
-  function handleFocusCapture() {
-    setFocused(true);
   }
 
   const showSkeleton = !!trigger && isFetching && dropdownItems.length === 0;
   const showEmpty = !!trigger && !isFetching && dropdownItems.length === 0;
   const hasContent = value.trim().length > 0;
-  const canSubmit = hasContent && !submitDisabled && !submitPending && canMutate;
+  const canSubmit =
+    (hasContent || allowEmpty) && !submitDisabled && !submitPending && !uploading && canMutate;
 
   return (
     <div
-      ref={containerRef}
-      onFocusCapture={handleFocusCapture}
       className={cn(
-        "group/compose @container/compose flex min-w-0 flex-col rounded-lg border transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]",
-        focused
-          ? "border-[var(--color-border-strong)] ring-1 ring-[var(--color-focus)]/20"
-          : "border-[var(--color-border)] hover:border-[var(--color-border-strong)]",
+        "group/compose @container/compose flex min-w-0 flex-col rounded-lg border border-border transition-colors duration-120 hover:border-(--color-border-strong) focus-within:border-(--color-border-strong)",
+        invalid && "border-destructive hover:border-destructive focus-within:border-destructive",
         className,
       )}
     >
       {/* ── Toolbar ──────────────────────────────────────────────────── */}
-      <div className="flex flex-wrap items-center px-1 py-0.5">
-        <div className="relative flex">
-          <TabPill active={mode === "write"} onClick={() => setMode("write")}>
-            <Pencil className="size-3" />
-            Write
-          </TabPill>
-          <TabPill
-            active={mode === "preview"}
-            onClick={() => setMode("preview")}
-            disabled={!hasContent}
+      <div className="flex min-h-9 flex-wrap items-center gap-x-2 border-b border-border px-1">
+        <Tabs value={mode} onValueChange={(next) => setMode(next as "write" | "preview")}>
+          <TabsList variant="line" className="h-9">
+            <TabsTrigger value="write">Write</TabsTrigger>
+            <TabsTrigger value="preview">Preview</TabsTrigger>
+          </TabsList>
+        </Tabs>
+        {mode === "write" && (
+          <div
+            role="toolbar"
+            aria-label="Formatting"
+            className="ml-auto flex items-center text-muted-foreground"
           >
-            <Eye className="size-3" />
-            Preview
-          </TabPill>
-        </div>
-        <div className="flex-1" />
-        <div
-          className={cn(
-            "flex items-center gap-2 pr-1 transition-opacity duration-200",
-            focused ? "opacity-100" : "opacity-0",
-          )}
-        >
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={uploading || !canMutate}
-            className={cn(
-              "inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[var(--color-fg-faint)]",
-              "outline-none transition-colors hover:bg-[var(--color-bg-subtle)] hover:text-foreground",
-              uploading && "animate-pulse",
-            )}
-            title={cannotMutateReason ?? "Attach an image"}
-          >
-            <ImagePlus className="size-3" />
-            <span className="font-mono text-micro">{uploading ? "Uploading…" : "Attach"}</span>
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            className="hidden"
-            onChange={handleFileSelect}
-          />
-          <span className="hidden select-none font-mono text-micro text-[var(--color-fg-faint)] @min-[24rem]/compose:inline">
-            @ mention &middot; # reference
-          </span>
-        </div>
+            {TOOLS.map(({ kind, label, icon: Icon, keys }) => (
+              <Button
+                key={kind}
+                variant="ghost"
+                size="icon-xs"
+                aria-label={label}
+                title={keys ? `${label} (${MOD}${keys})` : label}
+                disabled={disabled}
+                className="hidden @min-[30rem]/compose:inline-flex"
+                // Keep the selection the button is about to format.
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => format(kind)}
+              >
+                <Icon />
+              </Button>
+            ))}
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Attach images"
+              title={cannotMutateReason ?? "Attach images"}
+              disabled={disabled || !canMutate}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <ImagePlus />
+            </Button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={UPLOAD_TYPES.join(",")}
+              multiple
+              className="hidden"
+              onChange={handleFileSelect}
+            />
+          </div>
+        )}
       </div>
-
-      {/* ── Divider ──────────────────────────────────────────────────── */}
-      <div className="mx-3 border-t border-[var(--color-border)]" />
 
       {/* ── Write / Preview area ─────────────────────────────────────── */}
       <div className="relative min-h-0">
@@ -469,7 +586,10 @@ export function ComposeBox({
             <PopoverAnchor virtualRef={virtualAnchorRef} />
             <textarea
               ref={textareaRef}
-              aria-label={placeholder}
+              id={id}
+              aria-label={id && !label ? undefined : (label ?? placeholder)}
+              aria-invalid={invalid || undefined}
+              aria-describedby={describedBy}
               name="comment-body"
               autoComplete="off"
               value={value}
@@ -485,9 +605,8 @@ export function ComposeBox({
               autoFocus={autoFocus}
               className={cn(
                 "w-full resize-y rounded-b-lg bg-transparent px-3 py-2.5 text-body text-foreground",
-                "placeholder:text-[var(--color-fg-faint)] placeholder:transition-opacity placeholder:duration-200",
+                "placeholder:text-(--color-fg-faint)",
                 "focus:outline-none disabled:opacity-50",
-                focused ? "placeholder:opacity-100" : "placeholder:opacity-60",
               )}
             />
             <PopoverContent
@@ -508,7 +627,7 @@ export function ComposeBox({
                     ))}
                   </div>
                 ) : showEmpty ? (
-                  <div className="px-2 py-4 text-center text-xs text-muted-foreground">
+                  <div className="px-2 py-4 text-center text-caption text-muted-foreground">
                     No matches
                   </div>
                 ) : (
@@ -542,87 +661,43 @@ export function ComposeBox({
       {/* ── Footer ───────────────────────────────────────────────────── */}
       {onSubmit && (
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--color-border)] px-3 py-2">
-          <span className="mr-auto hidden font-mono text-micro text-[var(--color-fg-faint)] select-none @min-[24rem]/compose:inline">
-            {navigator.platform?.includes("Mac") ? "⌘" : "Ctrl"}+Enter to submit
+          <span
+            role="status"
+            className={cn(
+              "mr-auto select-none text-caption text-muted-foreground",
+              !uploading && "hidden @min-[24rem]/compose:inline",
+            )}
+          >
+            {uploading ? "Uploading…" : `${MOD}Enter to submit`}
           </span>
           <div className="flex flex-wrap items-center justify-end gap-2">
             {onCancel && (
-              <button
-                type="button"
-                onClick={onCancel}
-                disabled={submitPending}
-                className={cn(
-                  "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-caption font-medium",
-                  "outline-none transition-colors duration-150",
-                  "focus-visible:ring-2 focus-visible:ring-ring/40",
-                  "text-muted-foreground hover:bg-[var(--color-bg-sunken)] hover:text-foreground",
-                  "disabled:pointer-events-none disabled:opacity-50",
-                )}
-              >
+              <Button variant="ghost" size="sm" onClick={onCancel} disabled={submitPending}>
                 {cancelLabel}
-              </button>
+              </Button>
             )}
-            <button
-              type="button"
-              disabled={!canSubmit}
-              onClick={onSubmit}
-              title={cannotMutateReason}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-caption font-medium",
-                "outline-none transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]",
-                "focus-visible:ring-2 focus-visible:ring-ring/40",
-                "disabled:pointer-events-none",
-                canSubmit
-                  ? "bg-primary text-primary-foreground hover:bg-primary/85 active:translate-y-px"
-                  : "bg-muted text-muted-foreground",
-              )}
-            >
-              {submitPending ? (
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="size-3 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                  Submitting
-                </span>
-              ) : (
-                <>
-                  <Send className="size-3" />
-                  {submitLabel}
-                </>
-              )}
-            </button>
+            {actions}
+            <Button size="sm" disabled={!canSubmit} onClick={onSubmit} title={cannotMutateReason}>
+              <Send data-icon="inline-start" />
+              {submitPending ? "Submitting…" : submitLabel}
+            </Button>
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={awaitingConsent.length > 0}
+        onOpenChange={(open) => !open && setAwaitingConsent([])}
+        title="Upload to a public link?"
+        description="GitHut can't upload into GitHub's private storage. Anyone who gets the link can open the image, even though this repository is private."
+        confirmLabel="Upload"
+        onConfirm={() => {
+          publicLinksAccepted.add(`${owner}/${repo}`);
+          void upload(awaitingConsent);
+        }}
+      />
     </div>
   );
 }
 
-// ─── Tab pill ─────────────────────────────────────────────────────────────
-
-function TabPill({
-  active,
-  onClick,
-  disabled,
-  children,
-}: {
-  active: boolean;
-  onClick: () => void;
-  disabled?: boolean;
-  children: React.ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className={cn(
-        "relative inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-caption font-medium",
-        "outline-none transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)]",
-        active
-          ? "bg-[var(--color-popover-active)] text-foreground"
-          : "text-muted-foreground hover:text-foreground hover:bg-[var(--color-bg-subtle)] disabled:cursor-not-allowed disabled:opacity-40",
-      )}
-    >
-      {children}
-    </button>
-  );
-}
+const MOD = navigator.platform?.includes("Mac") ? "⌘" : "Ctrl+";

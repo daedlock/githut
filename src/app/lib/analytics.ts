@@ -36,7 +36,7 @@ export function setAnalyticsEnabledPreference(enabled: boolean) {
 // PR/issue titles. Pageviews and events carry a route shape instead, e.g.
 // `/:owner/:repo/pull/:n/files`.
 
-const TOP_LEVEL = new Set(["", "login", "settings", "playground", "projects"]);
+const TOP_LEVEL = new Set(["", "login", "settings", "playground", "projects", "search", "new"]);
 const SECTIONS = new Set([
   "pull",
   "pulls",

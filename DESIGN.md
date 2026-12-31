@@ -43,7 +43,7 @@ color is shadcn's `primary`.
 |---|---|---|
 | `--color-fg` | `text-foreground` | Primary text. |
 | `--color-fg-muted` | `text-muted-foreground` | Meta text and secondary labels (AA for body). |
-| `--color-fg-faint` | `text-(--color-fg-faint)` | Icons, glyphs and large text only (3.3:1). Never body copy. |
+| `--color-fg-faint` | `text-(--color-fg-faint)` | Placeholders, glyphs, and secondary identifiers (4.5:1 in every palette, held by `contrast.test.ts`). Never body copy. |
 
 ### Brand and status
 
@@ -173,9 +173,9 @@ Use only this z-index scale:
 
 **Focus.** Never remove focus without a replacement.
 - Primitives (`Button`, `Input`, `Checkbox`) own their focus ring. Don't override it.
-- Custom controls: `outline-none focus-visible:ring-1 focus-visible:ring-foreground/15`.
+- Custom controls: `outline-none focus-visible:ring-1 focus-visible:ring-ring`.
 - Whole-row links put the ring on the stretched overlay:
-  `focus-visible:after:ring-1 focus-visible:after:ring-foreground/20`.
+  `focus-visible:after:ring-1 focus-visible:after:ring-ring`.
 
 ## Layout
 
@@ -280,7 +280,8 @@ The workspace is a darker **frame** holding a sidebar and rounded **islands**. E
   the left, then the command-search icon and the sidebar toggle. The collapsed
   rail keeps only the toggle on top and stacks search and account at its foot. There is no global title
   bar or visible command-search field. Cmd/Ctrl+K still opens command search.
-- Repo identity and sections live in each island's breadcrumb row; focused
+- Repo identity lives in each island's breadcrumb row and the repo's sections
+  in the repository row under it; focused
   context is reflected by the focused island and browser URL.
 - Offline, rate-limit and storage-full notices float at the workspace's
   bottom-right while needed, without reserving space (all focusable `Badge`s
@@ -293,7 +294,7 @@ The workspace is a darker **frame** holding a sidebar and rounded **islands**. E
   covers the sheet's top edge. The tab row takes the
   remaining width, then the island menu (`Button ghost icon-sm`,
   `Columns2`: Split right, Split down, Maximize/Restore). The header holds
-  only tabs and island actions; location lives in the breadcrumb row below.
+  only tabs and island actions; location lives in the rows below.
 - **Tabs:** `h-[31px] rounded-t-island pl-2.5 pr-1.5 gap-1.5 text-ui`, 64–220px
   wide, bottom-aligned in the row.
   Order: repo mark (`sm`) → state icon (16px box, `size-3.5`, coloured by
@@ -326,7 +327,7 @@ The workspace is a darker **frame** holding a sidebar and rounded **islands**. E
 island's tabs, for its selected tab:
 
 ```
-[mark] owner / repo ⌄  ›  Section ⌄  ›  #n Title ⌄          ⎇ branch ⌄  ↗
+[mark] owner / repo ⌄  ›  #n Title ⌄      ⎇ branch ⌄  ↗
 ```
 
 - `mt-1 h-8 flex items-center gap-2 pl-2 pr-1.5 text-ui text-muted-foreground`. The `mt-1` keeps it clear of the tabs above.
@@ -337,7 +338,7 @@ island's tabs, for its selected tab:
   ⌥-click opens to the side, ⌘/Ctrl-click goes to the browser.
 - Each chevron opens a `SiblingPicker` (shadcn Popover + Command) listing
   the crumb's siblings: repos grouped by owner (picking one keeps the
-  section), the five sections, or the repo's other PRs/issues with state
+  section), or the repo's other PRs/issues with state
   icons and mono numbers. It opens on the current item; ↵ opens here, ⇧↵ in
   a new tab, ⌥↵ to the side, Esc closes, and the chevron toggles it.
 - Remote lists share their queries with the sidebar and list pages and load
@@ -346,12 +347,31 @@ island's tabs, for its selected tab:
   loading fails with nothing cached.
 - Branch-aware pages (Code, Commits, Actions) add a mono branch chip with
   the same picker; choosing a branch switches the page (`?branch=`).
-  Actions also offers All branches. Then Open in GitHub (`ExternalLink`,
+  GitHub does the searching, so a repository's 900th branch is as easy to
+  reach as its first. Actions also offers All branches. Then Open in GitHub (`ExternalLink`,
   only where GitHub has the page) ends the row.
 - An unknown PR or issue title shows a `Skeleton` (`h-3 w-36`).
 - Unfocused islands dim the row (`opacity-65`). Islands at 480px and
   narrower drop the owner, the item title and the branch name.
 - App-wide pages (Inbox, profiles) show one crumb naming the page.
+
+### Repository row
+`RepoNav` (`components/shell/RepoNav.tsx`), under the breadcrumb row on every
+repo page: lists, items, files and sub pages.
+
+```
+[Code]  Issues  Pull requests  Actions  Projects  Releases  Commits
+```
+
+- `h-9 flex items-center gap-0.5 px-2 text-ui text-muted-foreground`. Links
+  are `h-7 rounded-md px-2 gap-1.5`, icon (`size-3.5`) then label; hover
+  `bg-muted`, current `bg-accent font-medium text-foreground`.
+- It never moves or changes between pages of a repo. On an item or sub page
+  its section stays marked, and clicking it goes back to the list.
+- Up to 700px only the current section is named; the others are icons with
+  tooltips. Labelled links have no tooltip.
+- Same click modifiers as crumbs. Unfocused islands dim it with the
+  breadcrumb. App-wide pages have no row.
 
 ### Sidebar
 
@@ -480,11 +500,18 @@ in-flow surface with a hairline: a card on a raised lane needs an edge, and it
 reuses the island-edge recipe rather than `border-border`. No shadow at rest;
 the drag overlay uses the overlay recipe.
 
-### Docked pane
-An in-island right pane (the project item panel) docks beside the canvas when
-the island is at least 1100px wide (undocks below 1060px) and overlays it when
-narrower; on phones it fills the island. Same surface as the sheet, a left
-hairline in `--color-island-edge`, no shadow. It never covers another island.
+### Item page and peek (Projects)
+Opening an item (click, ↵) gives it its own page, as Linear does: it covers
+the whole project page, the view stays mounted underneath (Back and Esc
+return to the same row and scroll), and the shell trail becomes
+`Projects › Project › item`. A centred reading column (`max-w-[860px]`) holds
+the title (`text-heading`), description and activity; properties sit in a
+`w-[320px]` sidebar with a left hairline from 1000px of page width. Narrower,
+the key values sit on one line under the title with an "All properties"
+expander, so the description stays on the first screen. Space peeks instead:
+a one-column preview over the list from the right (`min(720px, 88%)`, a
+left hairline and the overlay shadow; full-island on phones) that leaves the
+URL and the row's focus alone. j/k walk items in both.
 
 ### Selection (multi-select)
 Reference: `features/repo/components/BulkSelection.tsx` and `BulkActionBar.tsx`.
@@ -587,6 +614,9 @@ deviation, filed separately: comment cards (`variant="muted"`) still carry
   geometry exactly: same padding, gutters and icon positions.
 - Empty states: a centered `size-5` icon in `--color-fg-faint` above one
   `text-body text-muted-foreground` line.
+- Errors use `PageError` / `RegionError` with `describeError`: what failed, why
+  in words, and Retry. A page that throws is contained in its tab.
+- A list never shows a shorter result as the whole one: say what was left out.
 
 ## Motion
 
@@ -616,7 +646,7 @@ deviation, filed separately: comment cards (`variant="muted"`) still carry
 - An in-page sidebar on a different surface from the page. (The workspace
   sidebar is chrome and sits on the frame.)
 - Navigation bars inside pages. Repo identity and sections belong to the
-  island header; search and account to the sidebar.
+  island's breadcrumb and repository rows; search and account to the sidebar.
 - `text-xs` / `text-sm`, arbitrary pixel sizes, or z-index values off the scale.
 - Hover reveals that shift layout, or skeletons that don't match the loaded rows.
 - Hand-rolled popovers, menus, checkboxes or tooltips.

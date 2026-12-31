@@ -1,6 +1,7 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { z } from "zod";
 import { getGitHubClient } from "@/app/lib/github/client";
+import { hasNextPage } from "@/app/lib/github/paginate";
 import { useAuthStore } from "@/app/stores/auth";
 
 const MaybeGitHubUser = z
@@ -29,7 +30,10 @@ const CommitFileSchema = z.object({
   changes: z.number(),
   // `patch` is omitted for binaries and very large diffs; keep nullable so the
   // FileDiff component can surface a "binary / unavailable" state.
-  patch: z.string().nullish().transform((p) => p ?? null),
+  patch: z
+    .string()
+    .nullish()
+    .transform((p) => p ?? null),
   blob_url: z.string().optional(),
   raw_url: z.string().optional(),
 });
@@ -41,6 +45,14 @@ const CommitDetailSchema = z.object({
     author: GitAuthor,
     committer: GitAuthor,
     message: z.string(),
+    comment_count: z.number().default(0),
+    verification: z
+      .object({
+        verified: z.boolean(),
+        reason: z.string(),
+        signature: z.string().nullable(),
+      })
+      .optional(),
   }),
   author: MaybeGitHubUser,
   committer: MaybeGitHubUser,
@@ -55,8 +67,13 @@ const CommitDetailSchema = z.object({
   files: z.array(CommitFileSchema).default([]),
 });
 
-export type CommitDetail = z.infer<typeof CommitDetailSchema>;
+export type CommitDetail = z.infer<typeof CommitDetailSchema> & {
+  /** GitHub lists at most 3,000 files of a commit; true when it stopped there. */
+  filesTruncated: boolean;
+};
 export type CommitFile = z.infer<typeof CommitFileSchema>;
+
+const MAX_COMMIT_FILES = 3000;
 
 export const repoCommitQueryOptions = (owner: string, repo: string, ref: string) =>
   queryOptions({
@@ -65,14 +82,26 @@ export const repoCommitQueryOptions = (owner: string, repo: string, ref: string)
     // Infinite staleTime means navigating away and back never re-fetches.
     staleTime: Infinity,
     gcTime: 10 * 60_000,
-    queryFn: async (): Promise<CommitDetail> => {
+    queryFn: async ({ signal }): Promise<CommitDetail> => {
       const client = getGitHubClient();
-      const res = await client.request("GET /repos/{owner}/{repo}/commits/{ref}", {
-        owner,
-        repo,
-        ref,
-      });
-      return CommitDetailSchema.parse(res.data);
+      const fetchPage = (page: number) =>
+        client.request("GET /repos/{owner}/{repo}/commits/{ref}", {
+          owner,
+          repo,
+          ref,
+          page,
+          request: { signal },
+        });
+      const first = await fetchPage(1);
+      const detail = CommitDetailSchema.parse(first.data);
+      // Only the file list is paged; every page repeats the commit itself.
+      let link = first.headers.link;
+      for (let page = 2; hasNextPage(link); page++) {
+        const res = await fetchPage(page);
+        detail.files.push(...CommitDetailSchema.parse(res.data).files);
+        link = res.headers.link;
+      }
+      return { ...detail, filesTruncated: detail.files.length >= MAX_COMMIT_FILES };
     },
   });
 

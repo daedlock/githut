@@ -568,7 +568,6 @@ function DragRow({
         drop.setNodeRef(el);
       }}
       {...drag.listeners}
-      {...drag.attributes}
       tabIndex={-1}
       className={cn(
         "relative pb-1 outline-none",

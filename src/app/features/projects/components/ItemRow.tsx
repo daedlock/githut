@@ -4,16 +4,25 @@
  * down; set values pack on the right; nothing appears on hover.
  */
 import { Link } from "@tanstack/react-router";
-import { CalendarDays, GitPullRequest } from "lucide-react";
+import { CalendarDays, Milestone } from "lucide-react";
 import { type MouseEvent, memo, type ReactNode } from "react";
 import { Avatar } from "@/app/components/ui/avatar";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/app/components/ui/tooltip";
 import { LabelPill } from "@/app/features/issues/components/LabelPill";
+import { PrStateIcon } from "@/app/features/pulls/components/PrStatePill";
 import { BulkRowCheckbox, useBulkRow } from "@/app/features/repo/components/BulkSelection";
 import { cn } from "@/app/lib/cn";
 import type { Field, Item } from "../data/types";
-import type { ProjectSchema } from "../model/schema";
+import { closedWithoutStatus, hasEditor, type ProjectSchema } from "../model/schema";
 import { chipContent, fmtDate, valueText } from "./fields";
-import { ItemId, itemIdentifier, PriorityIcon, ProjectStatusIcon, RestrictedGlyph } from "./glyphs";
+import {
+  ItemId,
+  ItemStateGlyph,
+  itemIdentifier,
+  PriorityIcon,
+  ProjectStatusIcon,
+  RestrictedGlyph,
+} from "./glyphs";
 
 export type EditTarget =
   | { kind: "field"; fieldId: string }
@@ -25,6 +34,11 @@ export interface RowConfig {
   schema: ProjectSchema;
   projectOwner: string;
   showPriority: boolean;
+  /** The ID column (off when every item in view is a draft: nothing to show). */
+  showIds: boolean;
+  /** Everything in view is in one repository, so `#n` identifies an item. */
+  shortIds: boolean;
+  showMilestone: boolean;
   /** Packed chips, in display order. */
   chipFields: Field[];
   showLabels: boolean;
@@ -89,7 +103,7 @@ function ChipButton({
       className={cn(
         "relative z-20 inline-flex h-6 max-w-40 shrink-0 items-center gap-1 rounded-md px-1.5",
         "text-caption tabular-nums text-muted-foreground outline-none transition-colors duration-120",
-        "hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-foreground/15",
+        "hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
         "disabled:pointer-events-none",
         className,
       )}
@@ -123,7 +137,6 @@ export const ItemRow = memo(function ItemRow({
   const c = item.content;
   const restricted = c.type === "Redacted";
   const bulk = useBulkRow(restricted ? -1 : item.key);
-  const closed = c.state === "CLOSED" || c.state === "MERGED";
   const editable = config.canEdit && !restricted;
   const status = schema.status;
   const priority = schema.priority;
@@ -144,7 +157,7 @@ export const ItemRow = memo(function ItemRow({
       {!restricted && bulk && (
         <BulkRowCheckbox
           number={item.key}
-          label={`Select ${itemIdentifier(c, projectOwner) || c.title}`}
+          label={`Select ${`${itemIdentifier(c, projectOwner)} ${c.title}`.trim()}`}
           tabbable={false}
           // Phone: the gutter appears once selecting (enter from the row's menu).
           className={bulk.active ? undefined : "@max-[480px]/canvas:hidden"}
@@ -184,15 +197,17 @@ export const ItemRow = memo(function ItemRow({
             />
           </ChipButton>
         ) : null}
-        <span className="w-(--id-w) shrink-0 @max-[480px]/canvas:hidden">
-          {pending ? (
-            <span className="flex items-center gap-1 text-caption text-muted-foreground">
-              <span className="size-3 animate-spin rounded-full border border-current border-t-transparent" />
-            </span>
-          ) : (
-            <ItemId content={c} projectOwner={projectOwner} />
-          )}
-        </span>
+        {config.showIds && (
+          <span className="w-(--id-w) shrink-0 @max-[480px]/canvas:hidden">
+            {pending ? (
+              <span className="flex items-center gap-1 text-caption text-muted-foreground">
+                <span className="size-3 animate-spin rounded-full border border-current border-t-transparent" />
+              </span>
+            ) : (
+              <ItemId content={c} projectOwner={projectOwner} short={config.shortIds} />
+            )}
+          </span>
+        )}
         {c.number != null && !config.dateRange && (
           // Phone: the repository drops out; the number still identifies the row.
           <span className="hidden shrink-0 font-mono text-caption text-muted-foreground @max-[480px]/canvas:inline">
@@ -200,6 +215,7 @@ export const ItemRow = memo(function ItemRow({
           </span>
         )}
         <div className="flex min-w-0 flex-1 items-center gap-2">
+          {closedWithoutStatus(schema, item) && <ItemStateGlyph content={c} />}
           {restricted ? (
             <span className="truncate text-body text-muted-foreground">Restricted item</span>
           ) : (
@@ -219,16 +235,16 @@ export const ItemRow = memo(function ItemRow({
               }}
               className={cn(
                 "min-w-0 truncate text-body font-[475] outline-none",
-                closed || departing ? "text-muted-foreground" : "text-foreground",
+                departing ? "text-muted-foreground" : "text-foreground",
                 "after:absolute after:inset-0 after:z-10 after:rounded-lg after:content-['']",
-                "focus-visible:after:ring-1 focus-visible:after:ring-foreground/20",
+                "focus-visible:after:ring-1 focus-visible:after:ring-ring",
               )}
             >
               {c.title}
             </Link>
           )}
           {config.showLabels && c.labels.length > 0 && (
-            <span className="hidden shrink-0 items-center gap-1 @md/canvas:flex">
+            <span className="hidden shrink-0 items-center gap-1 @lg/canvas:flex">
               {c.labels.slice(0, 2).map((l) => (
                 <LabelPill key={l.id} label={l} size="xs" className="relative z-20" />
               ))}
@@ -244,43 +260,43 @@ export const ItemRow = memo(function ItemRow({
           <span className="shrink-0 text-caption text-foreground">{departing}</span>
         ) : (
           <span className="hidden shrink-0 items-center gap-1 @sm/canvas:flex">
-            {config.chipFields.map((f) => {
+            {config.chipFields.map((f, i) => {
               const chip = chipContent(schema, f, item);
               if (!chip) return null;
               return (
                 <ChipButton
                   key={f.id}
                   label={`${f.name}: ${chip.text}`}
-                  disabled={!editable}
+                  disabled={!editable || !hasEditor(f)}
                   onClick={edit({ kind: "field", fieldId: f.id })}
-                  className={chip.tone}
+                  // Beside the peek the title needs the room more than the later fields.
+                  className={cn(chip.tone, i > 1 && "@max-[768px]/canvas:hidden")}
                 >
                   {chip.icon}
                   <span className="truncate">{chip.text}</span>
                 </ChipButton>
               );
             })}
+            {config.showMilestone && c.milestone && (
+              <ChipButton
+                label={`Milestone: ${c.milestone.title}`}
+                disabled={!editable}
+                onClick={edit({ kind: "milestone" })}
+                className="@max-[768px]/canvas:hidden"
+              >
+                <Milestone aria-hidden className="size-3 shrink-0 text-(--color-fg-faint)" />
+                <span className="truncate">{c.milestone.title}</span>
+              </ChipButton>
+            )}
             {config.showSubIssues && c.subIssues && (
-              <span className="inline-flex h-6 items-center gap-1 px-1.5 text-caption tabular-nums text-muted-foreground">
+              <span className="hidden h-6 items-center gap-1 px-1.5 text-caption tabular-nums text-muted-foreground @md/canvas:inline-flex">
                 <ProgressRing value={c.subIssues.completed / c.subIssues.total} />
                 {c.subIssues.completed}/{c.subIssues.total}
               </span>
             )}
             {config.showLinkedPrs && c.linkedPrs[0] && (
-              <span
-                className="inline-flex h-6 items-center px-1"
-                title={`Linked pull request #${c.linkedPrs[0].number}`}
-              >
-                <GitPullRequest
-                  className={cn(
-                    "size-3",
-                    c.linkedPrs[0].state === "MERGED"
-                      ? "text-(--color-pr-merged)"
-                      : c.linkedPrs[0].state === "OPEN"
-                        ? "text-(--color-success)"
-                        : "text-(--color-fg-faint)",
-                  )}
-                />
+              <span className="hidden @md/canvas:contents">
+                <LinkedPrChip pr={c.linkedPrs[0]} />
               </span>
             )}
           </span>
@@ -326,6 +342,29 @@ export const ItemRow = memo(function ItemRow({
   );
   return <>{config.menu ? config.menu(item, row) : row}</>;
 });
+
+export function LinkedPrChip({ pr }: { pr: Item["content"]["linkedPrs"][number] }) {
+  const [owner = "", repo = ""] = pr.repository.split("/");
+  const state = pr.state === "OPEN" && pr.isDraft ? "draft" : pr.state.toLowerCase();
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Link
+          to="/$owner/$repo/pull/$number"
+          params={{ owner, repo, number: pr.number }}
+          tabIndex={-1}
+          aria-label={`Linked pull request #${pr.number}, ${state}`}
+          onClick={(e) => e.stopPropagation()}
+          className="relative z-20 inline-flex h-6 items-center gap-1 rounded-md px-1.5 font-mono text-caption text-muted-foreground outline-none transition-colors duration-120 hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          <PrStateIcon state={state as "open" | "closed" | "merged" | "draft"} size={3} />#
+          {pr.number}
+        </Link>
+      </TooltipTrigger>
+      <TooltipContent>Linked pull request, {state}</TooltipContent>
+    </Tooltip>
+  );
+}
 
 function DateRangeChip({
   item,

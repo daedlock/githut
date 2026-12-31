@@ -1,15 +1,18 @@
-import { MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { Link2, MoreHorizontal, Pencil, Quote, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { Avatar } from "@/app/components/ui/avatar";
 import { Button } from "@/app/components/ui/button";
 import { ComposeBox } from "@/app/components/ui/ComposeBox";
 import { Card } from "@/app/components/ui/card";
+import { ConfirmDialog } from "@/app/components/ui/confirm-dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/app/components/ui/dropdown-menu";
+import { ProfileLink } from "@/app/components/user/ProfileLink";
 import { ReactionsBar } from "@/app/features/issues/components/ReactionsBar";
 import {
   EMPTY_MY_REACTIONS,
@@ -20,7 +23,8 @@ import {
 import type { MentionUser } from "@/app/hooks/useMentionSearch";
 import { cn } from "@/app/lib/cn";
 import { useCanMutate } from "@/app/lib/connectivity";
-import { formatRelativeTime } from "@/app/lib/time";
+import { describeError } from "@/app/lib/github/errors";
+import { formatFullDate, formatRelativeTime } from "@/app/lib/time";
 
 // Re-export the self-contained compose card
 export { CommentComposeCard } from "@/app/components/ui/CommentComposeCard";
@@ -52,6 +56,20 @@ export type CommentCardProps = {
   participants?: MentionUser[];
   repoOwner?: string;
   repoName?: string;
+  /** The comment's GitHub URL, for "Copy link". */
+  url?: string;
+  /** Starts a reply that quotes this comment. */
+  onQuote?: () => void;
+  /** More menu entries (DropdownMenuItem), e.g. hide. */
+  menuItems?: ReactNode;
+  /** What the person did, after their name: "commented" unless this says otherwise. */
+  verb?: string;
+  /** Saving nothing clears the text, e.g. an issue description. */
+  allowEmptyBody?: boolean;
+  /** `onSave` tells the user about its own failures. */
+  reportsSaveErrors?: boolean;
+  /** Why the comment is hidden; it then starts collapsed. */
+  hiddenReason?: string | null;
   /** When true, the card is currently being saved (spinner state). */
   isSaving?: boolean;
 };
@@ -76,12 +94,22 @@ export function CommentCardDisplay({
   repoOwner,
   repoName,
   isSaving,
+  url,
+  onQuote,
+  menuItems,
+  verb = "commented",
+  allowEmptyBody,
+  reportsSaveErrors,
+  hiddenReason,
 }: CommentCardProps & { children: ReactNode }) {
   const showReactions = !!reactions;
   const editingAvailable = !!(canEdit && onSave && repoOwner && repoName);
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(rawBody ?? "");
+  const [revealed, setRevealed] = useState(false);
+  const unchanged = draft.trim() === (rawBody ?? "").trim();
+  const cannotSave = unchanged || (!allowEmptyBody && !draft.trim());
 
   // Keep draft in sync if the parent updates rawBody while we're idle
   // (e.g. cache refetch after another tab edited).
@@ -106,20 +134,38 @@ export function CommentCardDisplay({
   function commit() {
     if (!onSave) return;
     const next = draft.trim();
-    if (!next || next === (rawBody ?? "").trim()) {
+    if (cannotSave) {
       setEditing(false);
       return;
     }
-    // Fire-and-forget: the mutation's onMutate writes the new body to the
-    // cache synchronously, so closing the editor immediately reveals the
-    // updated content. If the request fails, onError rolls back the cache.
-    void onSave(next);
+    // The mutation's onMutate writes the new body to the cache synchronously,
+    // so closing the editor at once reveals the updated content. A failure
+    // rolls the cache back and reopens the editor with what was typed.
     setEditing(false);
+    void (async () => {
+      try {
+        await onSave(next);
+      } catch (error) {
+        synced.current = { rawBody: synced.current.rawBody, editing: true };
+        setDraft(next);
+        setEditing(true);
+        if (!reportsSaveErrors) toast.error(`Couldn't save the comment. ${describeError(error)}`);
+      }
+    })();
   }
 
-  const menuButton = editingAvailable ? (
-    <CommentMenu onEdit={startEdit} onDelete={onDelete} disabled={isSaving} />
-  ) : null;
+  const menuButton =
+    editingAvailable || url || onQuote || menuItems ? (
+      <CommentMenu
+        onEdit={editingAvailable ? startEdit : undefined}
+        onDelete={editingAvailable ? onDelete : undefined}
+        onQuote={onQuote}
+        url={url}
+        disabled={isSaving}
+      >
+        {menuItems}
+      </CommentMenu>
+    ) : null;
 
   // ── Inline variant (review threads, compact contexts) ──────────────────
   if (inline) {
@@ -128,21 +174,27 @@ export function CommentCardDisplay({
         <Avatar login={login} avatarUrl={avatarUrl} size="sm" className="flex-shrink-0 mt-0.5" />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-            <span className="text-xs font-medium text-foreground">{login}</span>
+            <CommentAuthor login={login} />
             {isAuthor && (
-              <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-medium text-muted-foreground">
+              <span className="rounded bg-muted px-1 py-0.5 text-micro font-medium text-muted-foreground">
                 Author
               </span>
             )}
             {date && (
-              <span className="text-xs text-muted-foreground/60">{formatRelativeTime(date)}</span>
+              <time
+                dateTime={date}
+                title={formatFullDate(date)}
+                className="text-caption text-muted-foreground"
+              >
+                {formatRelativeTime(date)}
+              </time>
             )}
             {actions}
             {menuButton && <div className="ml-auto">{menuButton}</div>}
           </div>
           <BodySwap
             editing={editing}
-            display={<div className="mt-1 text-sm">{children}</div>}
+            display={<div className="mt-1 text-body">{children}</div>}
             editor={
               editingAvailable && (
                 <div className="mt-1.5">
@@ -155,7 +207,8 @@ export function CommentCardDisplay({
                     onCancel={cancelEdit}
                     submitLabel="Save"
                     submitPending={isSaving}
-                    submitDisabled={!draft.trim() || draft.trim() === (rawBody ?? "").trim()}
+                    submitDisabled={cannotSave}
+                    allowEmpty={allowEmptyBody}
                     rows={4}
                     autoFocus
                     participants={participants}
@@ -177,66 +230,109 @@ export function CommentCardDisplay({
     );
   }
 
+  const collapsed = !!hiddenReason && !revealed && !editing;
+
   // ── Carded variant (default — issues, PR conversation, reviews) ─────────
   return (
-    <Card variant="muted" className={cn("overflow-hidden", className)}>
-      <div className="flex items-center gap-2 border-b border-border/50 bg-muted/50 px-4 py-2">
+    <Card variant="muted" className={cn("@container/comment overflow-hidden", className)}>
+      <div
+        className={cn(
+          "flex items-center gap-2 bg-muted/50 px-4 py-2",
+          !collapsed && "border-b border-border/50",
+        )}
+      >
         <Avatar login={login} avatarUrl={avatarUrl} size="sm" />
-        <span className="text-xs font-medium text-foreground">{login}</span>
+        <CommentAuthor login={login} />
         {isAuthor && (
-          <span className="rounded bg-background px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+          <span className="rounded bg-background px-1.5 py-0.5 text-micro font-medium text-muted-foreground">
             Author
           </span>
         )}
         {date && (
           <>
-            <span className="text-xs text-muted-foreground">commented</span>
-            <span className="text-xs text-muted-foreground/60">{formatRelativeTime(date)}</span>
+            <span className="hidden text-caption text-muted-foreground @min-[24rem]/comment:inline">
+              {verb}
+            </span>
+            <time
+              dateTime={date}
+              title={formatFullDate(date)}
+              className="shrink-0 text-caption text-muted-foreground"
+            >
+              {formatRelativeTime(date)}
+            </time>
           </>
         )}
-        {(actions || menuButton) && (
-          <div className="ml-auto flex items-center gap-1">
+        {hiddenReason && (
+          <span className="truncate text-caption text-(--color-fg-faint)">
+            Hidden as {hiddenReason.replace(/[_-]/g, " ").toLowerCase()}
+          </span>
+        )}
+        {(actions || menuButton || hiddenReason) && (
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            {hiddenReason && (
+              <Button
+                variant="ghost"
+                size="xs"
+                aria-expanded={!collapsed}
+                onClick={() => setRevealed(collapsed)}
+              >
+                {collapsed ? "Show" : "Collapse"}
+              </Button>
+            )}
             {actions}
             {menuButton}
           </div>
         )}
       </div>
-      <BodySwap
-        editing={editing}
-        display={
-          <div className="p-4">
-            {children}
-            {showReactions && (
-              <ReactionsBar
-                reactions={reactions}
-                myReactions={myReactions ?? EMPTY_MY_REACTIONS}
-                onToggle={onToggleReaction}
-              />
-            )}
-          </div>
-        }
-        editor={
-          editingAvailable && (
-            <div className="p-3">
-              <ComposeBox
-                owner={repoOwner!}
-                repo={repoName!}
-                value={draft}
-                onChange={setDraft}
-                onSubmit={commit}
-                onCancel={cancelEdit}
-                submitLabel="Save"
-                submitPending={isSaving}
-                submitDisabled={!draft.trim() || draft.trim() === (rawBody ?? "").trim()}
-                rows={5}
-                autoFocus
-                participants={participants}
-              />
+      {!collapsed && (
+        <BodySwap
+          editing={editing}
+          display={
+            <div className="p-4">
+              {children}
+              {showReactions && (
+                <ReactionsBar
+                  reactions={reactions}
+                  myReactions={myReactions ?? EMPTY_MY_REACTIONS}
+                  onToggle={onToggleReaction}
+                />
+              )}
             </div>
-          )
-        }
-      />
+          }
+          editor={
+            editingAvailable && (
+              <div className="p-3">
+                <ComposeBox
+                  owner={repoOwner!}
+                  repo={repoName!}
+                  value={draft}
+                  onChange={setDraft}
+                  onSubmit={commit}
+                  onCancel={cancelEdit}
+                  submitLabel="Save"
+                  submitPending={isSaving}
+                  submitDisabled={cannotSave}
+                  allowEmpty={allowEmptyBody}
+                  rows={5}
+                  autoFocus
+                  participants={participants}
+                />
+              </div>
+            )
+          }
+        />
+      )}
     </Card>
+  );
+}
+
+function CommentAuthor({ login }: { login: string }) {
+  const className = "min-w-0 truncate text-caption font-medium text-foreground";
+  // Deleted accounts have no profile to open.
+  return login === "ghost" ? (
+    <span className={className}>{login}</span>
+  ) : (
+    <ProfileLink login={login} className={className} />
   );
 }
 
@@ -263,78 +359,83 @@ function BodySwap({
 function CommentMenu({
   onEdit,
   onDelete,
+  onQuote,
+  url,
   disabled,
+  children,
 }: {
-  onEdit: () => void;
+  onEdit?: () => void;
   onDelete?: () => Promise<void> | void;
+  onQuote?: () => void;
+  url?: string;
   disabled?: boolean;
+  children?: ReactNode;
 }) {
-  const confirmTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const { canMutate, reason } = useCanMutate();
+  const { canMutate } = useCanMutate();
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
-  useEffect(
-    () => () => {
-      if (confirmTimeoutRef.current) clearTimeout(confirmTimeoutRef.current);
-    },
-    [],
-  );
-
-  function handleDelete(e: Event) {
-    if (!onDelete || !canMutate) return;
-    if (!confirmingDelete) {
-      e.preventDefault();
-      setConfirmingDelete(true);
-      confirmTimeoutRef.current = setTimeout(() => setConfirmingDelete(false), 2200);
-      return;
-    }
-    if (confirmTimeoutRef.current) clearTimeout(confirmTimeoutRef.current);
-    setConfirmingDelete(false);
-    void onDelete();
-  }
-
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          disabled={disabled || !canMutate}
-          title={reason}
-          aria-label="Comment actions"
-          className={cn(
-            "inline-flex size-6 items-center justify-center rounded-md outline-none",
-            "text-muted-foreground/50 transition-all duration-150",
-            "hover:bg-[var(--color-bg-sunken)] hover:text-foreground",
-            "focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:text-foreground",
-            "data-[state=open]:bg-[var(--color-bg-sunken)] data-[state=open]:text-foreground",
-            "disabled:pointer-events-none disabled:opacity-40",
-          )}
-        >
-          <MoreHorizontal className="size-3.5" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" sideOffset={4} className="min-w-[140px]">
-        <DropdownMenuItem disabled={!canMutate} onSelect={onEdit}>
-          <Pencil className="size-3.5" />
-          Edit
-        </DropdownMenuItem>
-        {onDelete && (
-          <DropdownMenuItem
-            variant="destructive"
-            disabled={!canMutate}
-            onSelect={handleDelete}
-            onPointerLeave={() => {
-              if (!confirmingDelete) return;
-              setConfirmingDelete(false);
-              if (confirmTimeoutRef.current) clearTimeout(confirmTimeoutRef.current);
-            }}
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            disabled={disabled}
+            aria-label="Comment actions"
+            className="text-muted-foreground"
           >
-            <Trash2 className="size-3.5" />
-            {confirmingDelete ? "Click again to confirm" : "Delete"}
-          </DropdownMenuItem>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+            <MoreHorizontal />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" sideOffset={4} className="min-w-[160px]">
+          {url && (
+            <DropdownMenuItem
+              onSelect={() =>
+                void navigator.clipboard.writeText(url).then(() => toast.success("Link copied"))
+              }
+            >
+              <Link2 />
+              Copy link
+            </DropdownMenuItem>
+          )}
+          {onQuote && (
+            <DropdownMenuItem disabled={!canMutate} onSelect={onQuote}>
+              <Quote />
+              Quote reply
+            </DropdownMenuItem>
+          )}
+          {onEdit && (
+            <DropdownMenuItem disabled={!canMutate} onSelect={onEdit}>
+              <Pencil />
+              Edit
+            </DropdownMenuItem>
+          )}
+          {children}
+          {onDelete && (
+            <DropdownMenuItem
+              variant="destructive"
+              disabled={!canMutate}
+              onSelect={() => setConfirmingDelete(true)}
+            >
+              <Trash2 />
+              Delete
+            </DropdownMenuItem>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {onDelete && (
+        <ConfirmDialog
+          open={confirmingDelete}
+          onOpenChange={setConfirmingDelete}
+          title="Delete this comment?"
+          description="It's removed from GitHub for everyone and can't be restored."
+          confirmLabel="Delete"
+          destructive
+          onConfirm={onDelete}
+        />
+      )}
+    </>
   );
 }
 
@@ -373,7 +474,7 @@ export function CommentCardReply({
           rows={2}
           className={cn(
             "w-full resize-none rounded-lg border border-input bg-background p-2.5",
-            "text-sm text-foreground placeholder:text-muted-foreground",
+            "text-body text-foreground placeholder:text-muted-foreground",
             "focus:outline-none focus:ring-2 focus:ring-ring/40",
           )}
           disabled={isPending}

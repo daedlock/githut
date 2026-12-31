@@ -58,7 +58,9 @@ export function SignInBanner() {
         >
           <KeyRound aria-hidden className="size-4 shrink-0 text-(--color-warning)" />
           <p className="min-w-0 text-ui">
-            <span className="font-medium text-foreground">Your GitHub sign-in expired.</span>{" "}
+            <span className="font-medium text-foreground">
+              Your GitHub sign-in expired or was revoked.
+            </span>{" "}
             <span className="text-muted-foreground">Your tabs and drafts are kept.</span>
           </p>
           <Button size="sm" onClick={startReauth} className="shrink-0">

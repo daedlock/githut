@@ -2,7 +2,7 @@
  * Project glyphs (docs/design/projects.md §4): status, priority, option dot,
  * item state. Only glyphs carry colour; text never does.
  */
-import { FileText, Lock } from "lucide-react";
+import { Lock } from "lucide-react";
 import { memo } from "react";
 import { IssueStateIcon } from "@/app/features/issues/components/IssueStateIcon";
 import { PrStateIcon } from "@/app/features/pulls/components/PrStatePill";
@@ -160,7 +160,7 @@ export function OptionDot({
   );
 }
 
-/** 12px issue/PR state, or nothing for open items (the ID cell's reserved slot). */
+/** 12px closed or merged state, or nothing while the item is open. */
 export function ItemStateGlyph({ content }: { content: ItemContent }) {
   if (content.type === "PullRequest") {
     const state =
@@ -212,16 +212,15 @@ export function ItemId({
   content,
   projectOwner,
   className,
-  reserveSlot = true,
+  short = false,
 }: {
   content: ItemContent;
   projectOwner: string;
   className?: string;
-  /** Lists reserve the state slot so IDs align down the column; cards don't. */
-  reserveSlot?: boolean;
+  /** Just the number, when everything around it is in one repository. */
+  short?: boolean;
 }) {
-  const id = itemIdentifier(content, projectOwner);
-  const closed = content.state === "CLOSED" || content.state === "MERGED";
+  const [repo, number] = itemIdentifier(content, projectOwner).split("#");
   return (
     <span
       className={cn(
@@ -229,18 +228,14 @@ export function ItemId({
         className,
       )}
     >
-      {(reserveSlot || closed) && (
-        <span className="flex w-3 shrink-0 justify-center">
-          <ItemStateGlyph content={content} />
-        </span>
-      )}
       {content.type === "DraftIssue" ? (
-        <span className="flex items-center gap-1 truncate">
-          <FileText aria-hidden className="size-3 shrink-0 text-(--color-fg-faint)" />
-          Draft
-        </span>
+        <span className="truncate">Draft</span>
       ) : (
-        <span className="truncate font-mono">{id}</span>
+        <span className="flex min-w-0 font-mono">
+          {!short && <span className="truncate">{repo}</span>}
+          {/* The number is the part people look for: it never gives way to the name. */}
+          {number && <span className="shrink-0">#{number}</span>}
+        </span>
       )}
     </span>
   );

@@ -3,14 +3,15 @@
  * with which visible fields. Combines GitHub's saved view, device-only
  * overrides (grouping, sort…) and temporary URL overrides (filter, fields).
  */
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { useMe } from "@/app/hooks/useMe";
 import { useProjectViewPrefs, useViewPref, type ViewPref } from "@/app/stores/projectViewPrefs";
 import { useViewMembers } from "./data/queries";
-import type { Item, Layout, ProjectMeta, View } from "./data/types";
+import type { Field, Item, Layout, ProjectMeta, View } from "./data/types";
 import { evaluate, formatFilter, parseFilter, supported } from "./model/filter";
 import {
   type GroupBy,
+  groupByField,
   groupByKey,
   groupItems,
   type ItemGroup,
@@ -61,10 +62,16 @@ export interface ProjectViewState {
   /** Items in the view, ordered, before grouping. */
   items: Item[];
   groups: ItemGroup[];
-  /** Waiting on GitHub for a filter we can't evaluate locally. */
+  /** Waiting on GitHub for a filter we can't evaluate locally: `items` is empty, not final. */
   membershipPending: boolean;
-  unsupportedTerms: string[];
+  /** GitHub couldn't evaluate the filter, so there is nothing true to show. */
+  membershipError: unknown;
+  retryMembership: () => void;
 }
+
+/** A field picked on this device ("none" turns it off), else the project's default. */
+const chosen = (pref: string | undefined, fallback: Field | null) =>
+  pref === "none" ? null : (pref ?? fallback?.id ?? null);
 
 const sameList = (a: string[], b: string[]) =>
   a.length === b.length && a.every((x, i) => x === b[i]);
@@ -90,12 +97,20 @@ export function useProjectView(
   const savedFilter = view?.filter ?? "";
   const filter = search.f ?? savedFilter;
   const terms = useMemo(() => parseFilter(filter), [filter]);
-  const unsupportedTerms = useMemo(
-    () => terms.filter((t) => !supported(schema, t)).map((t) => t.raw),
-    [terms, schema],
+  // Terms we can't evaluate, and labels we haven't fully loaded, need GitHub's own engine.
+  const needsServer = useMemo(
+    () =>
+      terms.some((t) => !supported(schema, t)) ||
+      (terms.some((t) => t.key === "label" || t.key === "labels") &&
+        !!allItems?.some((i) => i.content.moreLabels > 0)),
+    [terms, schema, allItems],
   );
-  const needsServer = unsupportedTerms.length > 0;
-  const members = useViewMembers(meta?.id, filter, needsServer);
+  const members = useViewMembers(meta?.id, filter, needsServer, !!search.archived);
+  const { refetch } = members;
+  const retryMembership = useCallback(() => void refetch(), [refetch]);
+  const waitingForMe = viewer === null && me.isPending && /@me\b/.test(filter);
+  const membershipPending = (needsServer && members.isPending) || waitingForMe;
+  const membershipError = needsServer && !members.data ? members.error : null;
 
   return useMemo(() => {
     if (!meta) return null;
@@ -105,19 +120,13 @@ export function useProjectView(
     const serverGroupId =
       layout === "BOARD_LAYOUT" ? view?.verticalGroupByFieldIds[0] : view?.groupByFieldIds[0];
     const serverGroup: GroupBy = serverGroupId
-      ? schema.byId.has(serverGroupId)
-        ? { kind: "field", fieldId: serverGroupId }
-        : { kind: "none" }
+      ? groupByField(schema, serverGroupId)
       : layout === "BOARD_LAYOUT" && schema.status
         ? { kind: "field", fieldId: schema.status.id }
         : { kind: "none" };
     const groupBy = pref.groupBy ? parseGroupBy(pref.groupBy) : serverGroup;
     const serverSub: GroupBy =
-      layout === "BOARD_LAYOUT" &&
-      view?.groupByFieldIds[0] &&
-      schema.byId.has(view.groupByFieldIds[0])
-        ? { kind: "field", fieldId: view.groupByFieldIds[0] }
-        : { kind: "none" };
+      layout === "BOARD_LAYOUT" ? groupByField(schema, view?.groupByFieldIds[0]) : { kind: "none" };
     const subGroupBy = pref.subGroupBy ? parseGroupBy(pref.subGroupBy) : serverSub;
     const serverSort: SortBy = view?.sortBy[0] ?? null;
     const sort: SortBy = pref.sort
@@ -135,7 +144,7 @@ export function useProjectView(
         : (view?.visibleFieldIds ?? []);
 
     // Membership: evaluate locally when we can; otherwise GitHub's own engine.
-    const source = allItems ?? [];
+    const source = waitingForMe ? [] : (allItems ?? []);
     const memberIds = needsServer ? members.data : undefined;
     const matched = source.filter((item) => {
       if (search.q) {
@@ -145,10 +154,10 @@ export function useProjectView(
           return false;
       }
       if (!terms.length) return true;
-      if (needsServer) return memberIds ? memberIds.has(item.id) : true;
-      return evaluate(schema, item, terms, viewer) !== false;
+      if (needsServer) return !!memberIds?.has(item.id);
+      return evaluate(schema, item, terms, viewer) === true;
     });
-    const ordered = sortItems(schema, matched, sort);
+    const ordered = sortItems(schema, matched, pref.sort ? sort : (view?.sortBy ?? []));
     const groups = groupItems(schema, ordered, groupBy);
 
     return {
@@ -163,10 +172,10 @@ export function useProjectView(
       groupDiffers: !!pref.groupBy && groupByKey(groupBy) !== groupByKey(serverGroup),
       sort,
       sortDiffers: !!pref.sort && JSON.stringify(sort) !== JSON.stringify(serverSort),
-      sumFieldId: pref.sumFieldId ?? schema.sum?.id ?? null,
+      sumFieldId: chosen(pref.sumFieldId, schema.sum),
       zoom: pref.zoom ?? "month",
-      startFieldId: pref.startFieldId ?? schema.start?.id ?? null,
-      targetFieldId: pref.targetFieldId ?? schema.target?.id ?? null,
+      startFieldId: chosen(pref.startFieldId, schema.start),
+      targetFieldId: chosen(pref.targetFieldId, schema.target),
       showEmpty: pref.showEmpty ?? layout === "BOARD_LAYOUT",
       filter,
       filterDirty:
@@ -176,8 +185,9 @@ export function useProjectView(
       fieldsDirty: search.fields != null && !sameList(visibleFieldIds, view?.visibleFieldIds ?? []),
       items: ordered,
       groups,
-      membershipPending: needsServer && members.isPending,
-      unsupportedTerms,
+      membershipPending,
+      membershipError,
+      retryMembership,
     } satisfies ProjectViewState;
   }, [
     meta,
@@ -192,11 +202,13 @@ export function useProjectView(
     allItems,
     needsServer,
     members.data,
-    members.isPending,
+    membershipPending,
+    membershipError,
+    retryMembership,
+    waitingForMe,
     terms,
     viewer,
     filter,
     savedFilter,
-    unsupportedTerms,
   ]);
 }

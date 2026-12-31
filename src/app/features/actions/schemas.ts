@@ -28,7 +28,8 @@ export const WorkflowSchema = z.object({
   node_id: z.string(),
   name: z.string(),
   path: z.string(),
-  state: z.enum(["active", "deleted", "disabled_fork", "disabled_inactivity", "disabled_manually"]),
+  // active, deleted, disabled_fork, disabled_inactivity, disabled_manually
+  state: z.string(),
   created_at: z.string(),
   updated_at: z.string(),
   html_url: z.string(),
@@ -58,6 +59,16 @@ export const WorkflowRunSchema = z.object({
   workflow_id: z.number(),
   url: z.string(),
   html_url: z.string(),
+  /** Empty for runs from a fork, and may name pull requests in other repositories. */
+  pull_requests: z
+    .array(
+      z.object({
+        number: z.number(),
+        base: z.object({ repo: z.object({ url: z.string() }) }).nullish(),
+      }),
+    )
+    .nullish(),
+  head_repository: z.object({ full_name: z.string() }).nullish(),
   created_at: z.string(),
   updated_at: z.string(),
   run_started_at: z.string().nullish(),
@@ -136,4 +147,76 @@ export type Artifact = z.infer<typeof ArtifactSchema>;
 export const ArtifactsResponseSchema = z.object({
   total_count: z.number(),
   artifacts: z.array(ArtifactSchema),
+});
+
+// ─── Annotations ───────────────────────────────────────────────────────────
+
+export const AnnotationSchema = z.object({
+  path: z.string(),
+  start_line: z.number(),
+  end_line: z.number(),
+  annotation_level: z.enum(["failure", "warning", "notice"]).catch("notice"),
+  title: z.string().nullable(),
+  message: z
+    .string()
+    .nullable()
+    .transform((m) => m ?? ""),
+  raw_details: z.string().nullish(),
+});
+export type Annotation = z.infer<typeof AnnotationSchema>;
+
+// ─── Deployment reviews ────────────────────────────────────────────────────
+
+const ReviewerSchema = z.object({
+  type: z.string(),
+  reviewer: z.object({
+    login: z.string().optional(),
+    name: z.string().nullish(),
+    slug: z.string().optional(),
+  }),
+});
+
+export const PendingDeploymentSchema = z.object({
+  environment: z.object({ id: z.number(), name: z.string() }),
+  /** Minutes. */
+  wait_timer: z.number(),
+  wait_timer_started_at: z.string().nullable(),
+  current_user_can_approve: z.boolean(),
+  reviewers: z.array(ReviewerSchema).default([]),
+});
+export type PendingDeployment = z.infer<typeof PendingDeploymentSchema>;
+
+export const ApprovalSchema = z.object({
+  state: z.string(),
+  comment: z.string().nullish(),
+  user: ActorSchema,
+  environments: z.array(z.object({ id: z.number(), name: z.string() })).default([]),
+});
+export type Approval = z.infer<typeof ApprovalSchema>;
+
+export const EnvironmentsResponseSchema = z.object({
+  environments: z.array(z.object({ id: z.number(), name: z.string() })).default([]),
+});
+
+// ─── Caches ────────────────────────────────────────────────────────────────
+
+export const ActionsCacheSchema = z.object({
+  id: z.number(),
+  ref: z.string().nullish(),
+  key: z.string(),
+  last_accessed_at: z.string().nullish(),
+  created_at: z.string().nullish(),
+  size_in_bytes: z.number(),
+});
+export type ActionsCache = z.infer<typeof ActionsCacheSchema>;
+
+export const CachesResponseSchema = z.object({
+  total_count: z.number(),
+  actions_caches: z.array(ActionsCacheSchema),
+});
+export type CachesPage = z.infer<typeof CachesResponseSchema>;
+
+export const CacheUsageSchema = z.object({
+  active_caches_size_in_bytes: z.number(),
+  active_caches_count: z.number(),
 });

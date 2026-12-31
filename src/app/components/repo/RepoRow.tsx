@@ -1,7 +1,6 @@
-import { CaretRight } from "@phosphor-icons/react";
-import { LockIcon, StarIcon } from "@primer/octicons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { ChevronRight, Lock, Star } from "lucide-react";
 import { repoQueryOptions } from "@/app/hooks/useRepo";
 import { repoLanguagesQueryOptions } from "@/app/hooks/useRepoLanguages";
 import type { RepoSummary } from "@/shared/types";
@@ -66,7 +65,7 @@ export function RepoRow({ repo, showOwner = false, onClick }: RepoRowProps) {
               {repo.name}
             </span>
             {repo.visibility === "private" ? (
-              <LockIcon
+              <Lock
                 className="size-3 flex-shrink-0 text-[var(--color-fg-faint)]"
                 aria-label="Private"
               />
@@ -81,21 +80,21 @@ export function RepoRow({ repo, showOwner = false, onClick }: RepoRowProps) {
 
         <div className="flex flex-shrink-0 items-center gap-3 pt-0.5 font-mono text-caption text-muted-foreground">
           {repo.language ? (
-            <span className="hidden items-center gap-1.5 @xl/pane:inline-flex">
+            <span className="hidden items-center gap-1.5 @3xl/pane:inline-flex">
               <span aria-hidden className="size-1.5 rounded-full bg-[var(--chart-slot-1)]" />
               {repo.language}
             </span>
           ) : null}
           {repo.stars > 0 ? (
-            <span className="hidden items-center gap-1 @xl/pane:inline-flex tabular-nums">
-              <StarIcon className="size-3" />
+            <span className="hidden items-center gap-1 @3xl/pane:inline-flex tabular-nums">
+              <Star className="size-3" />
               {formatStars(repo.stars)}
             </span>
           ) : null}
-          <span className="hidden text-[var(--color-fg-faint)] @2xl/pane:inline">
+          <span className="hidden text-[var(--color-fg-faint)] @3xl/pane:inline">
             {formatPushed(repo.pushedAt)}
           </span>
-          <CaretRight className="size-4 text-[var(--color-fg-faint)] transition-transform group-hover:translate-x-0.5 group-hover:text-muted-foreground" />
+          <ChevronRight className="size-4 text-[var(--color-fg-faint)] transition-transform group-hover:translate-x-0.5 group-hover:text-muted-foreground" />
         </div>
       </div>
     </Link>

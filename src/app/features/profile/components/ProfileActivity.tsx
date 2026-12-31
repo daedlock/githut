@@ -1,18 +1,21 @@
 import {
-  BroadcastIcon,
-  CommentDiscussionIcon,
-  GitCommitIcon,
-  GitPullRequestIcon,
-  IssueOpenedIcon,
-  PlusIcon,
-  RepoForkedIcon,
-  StarIcon,
-  TagIcon,
-} from "@primer/octicons-react";
-import { type ComponentType, useMemo, useState } from "react";
+  Activity,
+  CircleDot,
+  GitCommitHorizontal,
+  GitFork,
+  GitPullRequest,
+  type LucideIcon,
+  MessageSquare,
+  Plus,
+  Star,
+  Tag,
+} from "lucide-react";
+import { useMemo, useState } from "react";
 import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
 import { cn } from "@/app/lib/cn";
+import { MAX_EVENTS } from "../hooks";
 import type { GitHubEvent } from "../schemas";
+import { SectionError, type SectionQuery } from "./SectionError";
 
 const TOTAL_DAYS = 30;
 const GAP_PX = 3;
@@ -22,19 +25,16 @@ const OPACITY_FLOOR = 0.55;
 
 type Bucket = "push" | "pr" | "issue" | "review" | "star" | "fork" | "release" | "create" | "other";
 
-const BUCKET: Record<
-  Bucket,
-  { icon: ComponentType<{ className?: string }>; one: string; many: string }
-> = {
-  push: { icon: GitCommitIcon, one: "push", many: "pushes" },
-  pr: { icon: GitPullRequestIcon, one: "PR", many: "PRs" },
-  issue: { icon: IssueOpenedIcon, one: "issue", many: "issues" },
-  review: { icon: CommentDiscussionIcon, one: "review", many: "reviews" },
-  star: { icon: StarIcon, one: "star", many: "stars" },
-  fork: { icon: RepoForkedIcon, one: "fork", many: "forks" },
-  release: { icon: TagIcon, one: "release", many: "releases" },
-  create: { icon: PlusIcon, one: "create", many: "creates" },
-  other: { icon: BroadcastIcon, one: "event", many: "events" },
+const BUCKET: Record<Bucket, { icon: LucideIcon; one: string; many: string }> = {
+  push: { icon: GitCommitHorizontal, one: "push", many: "pushes" },
+  pr: { icon: GitPullRequest, one: "PR", many: "PRs" },
+  issue: { icon: CircleDot, one: "issue", many: "issues" },
+  review: { icon: MessageSquare, one: "review", many: "reviews" },
+  star: { icon: Star, one: "star", many: "stars" },
+  fork: { icon: GitFork, one: "fork", many: "forks" },
+  release: { icon: Tag, one: "release", many: "releases" },
+  create: { icon: Plus, one: "create", many: "creates" },
+  other: { icon: Activity, one: "event", many: "events" },
 };
 
 type DayCell = {
@@ -53,11 +53,6 @@ type Summary = {
   bestDay: { count: number; label: string } | null;
 };
 
-export type ProfileActivityProps = {
-  events: GitHubEvent[] | undefined;
-  isLoading: boolean;
-};
-
 /**
  * Activity pulse-line. Not a card — a flat band on the page surface, sitting
  * inline in the profile flow as architecture rather than as a widget.
@@ -70,12 +65,20 @@ export type ProfileActivityProps = {
  * Caption beneath morphs from aggregate stats to typed event-breakdown when
  * a cell is hovered or pinned. Click to pin.
  */
-export function ProfileActivity({ events, isLoading }: ProfileActivityProps) {
-  const data = useMemo(() => buildRibbon(events), [events]);
+export function ProfileActivity({ events }: { events: SectionQuery<GitHubEvent[]> }) {
+  const data = useMemo(() => buildRibbon(events.data), [events.data]);
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const [pinnedKey, setPinnedKey] = useState<string | null>(null);
 
-  if (isLoading) return <ActivitySkeleton />;
+  if (!events.data) {
+    return events.error ? (
+      <SectionError what="activity" error={events.error} onRetry={events.refetch} />
+    ) : (
+      <ActivitySkeleton />
+    );
+  }
+  // GitHub stops at 300 events, so a busy month is cut short.
+  const capped = events.data.length >= MAX_EVENTS;
 
   const activeKey = pinnedKey ?? hoveredKey;
   const active = activeKey ? (data.byKey.get(activeKey) ?? null) : null;
@@ -84,7 +87,7 @@ export function ProfileActivity({ events, isLoading }: ProfileActivityProps) {
   return (
     <section aria-label="Public activity" className="flex flex-col gap-2.5">
       {data.summary.total === 0 ? (
-        <p className="text-caption text-(--color-fg-faint)">no public events in the last 30 days</p>
+        <p className="text-ui text-muted-foreground">No public activity in the last 30 days.</p>
       ) : (
         <>
           <div
@@ -137,7 +140,7 @@ export function ProfileActivity({ events, isLoading }: ProfileActivityProps) {
             {active ? (
               <ActiveLine cell={active} pinned={isPinned} />
             ) : (
-              <SummaryLine summary={data.summary} />
+              <SummaryLine summary={data.summary} capped={capped} />
             )}
           </p>
         </>
@@ -148,7 +151,7 @@ export function ProfileActivity({ events, isLoading }: ProfileActivityProps) {
 
 // ─── Caption variants ─────────────────────────────────────────────────────
 
-function SummaryLine({ summary }: { summary: Summary }) {
+function SummaryLine({ summary, capped }: { summary: Summary; capped: boolean }) {
   return (
     <span className="block truncate">
       <span className="font-medium tabular-nums text-foreground">{summary.total}</span> events{" "}
@@ -163,7 +166,9 @@ function SummaryLine({ summary }: { summary: Summary }) {
         </>
       )}{" "}
       <span className="text-[color:var(--color-fg-faint)]">·</span>{" "}
-      <span className="text-[color:var(--color-fg-faint)]">last 30 days</span>
+      <span className="text-[color:var(--color-fg-faint)]">
+        {capped ? "GitHub keeps only the latest 300" : "last 30 days"}
+      </span>
     </span>
   );
 }

@@ -2,23 +2,37 @@ import {
   infiniteQueryOptions,
   queryOptions,
   useInfiniteQuery,
-  useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
+import { useRepo } from "@/app/hooks/useRepo";
 import { useRepoFile } from "@/app/hooks/useRepoFile";
+import { useCanMutate } from "@/app/lib/connectivity";
 import { useLiveInterval } from "@/app/lib/freshness";
 import { getGitHubClient } from "@/app/lib/github/client";
+import { errorStatus } from "@/app/lib/github/errors";
+import { fetchAllPages } from "@/app/lib/github/paginate";
 import { retrySessionExpiry } from "@/app/lib/query";
 import { useAuthStore } from "@/app/stores/auth";
 import { parseDispatchInputs } from "./lib/parseDispatchInputs";
+import { isWatched } from "./lib/runWatch";
 import {
+  type Annotation,
+  AnnotationSchema,
+  type Approval,
+  ApprovalSchema,
   type Artifact,
   ArtifactsResponseSchema,
+  type CachesPage,
+  CachesResponseSchema,
+  CacheUsageSchema,
+  EnvironmentsResponseSchema,
   type Job,
   JobSchema,
   JobsResponseSchema,
+  type PendingDeployment,
+  PendingDeploymentSchema,
   type Workflow,
   type WorkflowRun,
   WorkflowRunSchema,
@@ -37,6 +51,10 @@ export const actionsKeys = {
     ["actions-artifacts", owner, repo, runId] as const,
   logs: (owner: string, repo: string, jobId: number) =>
     ["actions-logs", owner, repo, jobId] as const,
+  counts: (owner: string, repo: string) => ["actions-run-count", owner, repo] as const,
+  deployments: (owner: string, repo: string, runId: number) =>
+    ["actions-deployments", owner, repo, runId] as const,
+  caches: (owner: string, repo: string) => ["actions-caches", owner, repo] as const,
 };
 
 export const RUN_STATUSES = [
@@ -128,14 +146,37 @@ export function useWorkflowRuns(owner: string, repo: string, filters: RunsFilter
   return useInfiniteQuery({
     ...workflowRunsQueryOptions(owner, repo, filters),
     enabled: !!token && !!owner && !!repo,
-    // Idle lists also refresh so newly dispatched runs can appear. Only the
-    // first page polls: refetching re-reads every loaded page.
+    // Idle lists also refresh so newly dispatched runs can appear. A refresh
+    // re-reads every loaded page, so the more there are the slower it gets.
     refetchInterval: (q) => {
       const pages = q.state.data?.pages ?? [];
-      if (pages.length > 1) return false;
+      if (pages.length > 5) return false;
       return pages.some((page) => page.some((run) => run.status !== "completed"))
-        ? live("ci", 5_000)
-        : live("changing", 30_000);
+        ? live("ci", Math.max(5_000, (pages.length - 1) * 10_000))
+        : live("changing", Math.max(30_000, pages.length * 20_000));
+    },
+  });
+}
+
+/** How many runs match. Asks for one, because only the total is of interest. */
+export function useRunCount(owner: string, repo: string, filters: RunsFilters, enabled = true) {
+  const token = useAuthStore((s) => s.token);
+  return useQuery({
+    ...requestOptions,
+    queryKey: [...actionsKeys.counts(owner, repo), filters],
+    staleTime: 60_000,
+    enabled: enabled && !!token && !!owner && !!repo,
+    queryFn: async ({ signal }): Promise<number> => {
+      const { workflowId, ...rest } = filters;
+      const base = { owner, repo, ...rest, per_page: 1, request: { signal } };
+      const client = getGitHubClient();
+      const res = workflowId
+        ? await client.request("GET /repos/{owner}/{repo}/actions/workflows/{workflow_id}/runs", {
+            ...base,
+            workflow_id: workflowId,
+          })
+        : await client.request("GET /repos/{owner}/{repo}/actions/runs", base);
+      return WorkflowRunsResponseSchema.parse(res.data).total_count;
     },
   });
 }
@@ -167,7 +208,34 @@ export function useWorkflowRun(owner: string, repo: string, runId: number) {
     // A finished run still refreshes at the tab's cadence so a rerun started
     // elsewhere (or still propagating) shows up.
     refetchInterval: (q) =>
-      live(q.state.data && q.state.data.status !== "completed" ? "ci" : "changing"),
+      live(
+        isWatched(runId) || (q.state.data && q.state.data.status !== "completed")
+          ? "ci"
+          : "changing",
+      ),
+  });
+}
+
+/** An earlier attempt of a run. It is over, so it never changes. */
+export function useRunAttempt(
+  owner: string,
+  repo: string,
+  runId: number,
+  attempt: number | undefined,
+) {
+  const token = useAuthStore((s) => s.token);
+  return useQuery({
+    ...requestOptions,
+    queryKey: [...actionsKeys.run(owner, repo, runId), "attempt", attempt],
+    staleTime: Number.POSITIVE_INFINITY,
+    enabled: !!token && validId(runId) && !!attempt,
+    queryFn: async ({ signal }): Promise<WorkflowRun> => {
+      const res = await getGitHubClient().request(
+        "GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}",
+        { owner, repo, run_id: runId, attempt_number: attempt ?? 1, request: { signal } },
+      );
+      return WorkflowRunSchema.parse(res.data);
+    },
   });
 }
 
@@ -293,14 +361,16 @@ export const jobLogsQueryOptions = (
   { isLive = false, pollUntil }: { isLive?: boolean; pollUntil?: number } = {},
 ) =>
   queryOptions<string>({
-    queryKey: actionsKeys.logs(owner, repo, jobId),
+    // What a running job returned is never taken for the finished log.
+    queryKey: [...actionsKeys.logs(owner, repo, jobId), isLive ? "live" : "final"],
     staleTime: isLive ? 0 : Infinity,
     gcTime: 10 * 60_000,
     retry: retrySessionExpiry,
     refetchInterval: (q) => {
       const status = (q.state.error as { status?: number } | null)?.status;
       if (status === 401 || status === 403 || status === 410 || status === 429) return false;
-      if (isLive) return 5_000;
+      // GitHub publishes the text when the job ends, so there is no hurry.
+      if (isLive) return 15_000;
       return pollUntil &&
         Date.now() < pollUntil &&
         (!q.state.data || q.state.isInvalidated || q.state.status === "error")
@@ -337,81 +407,204 @@ export function useJobLogs(
   }: { isLive?: boolean; enabled?: boolean; pollUntil?: number } = {},
 ) {
   const token = useAuthStore((s) => s.token);
-  const qc = useQueryClient();
-  // A final download is required even when a partial live log is cached forever.
-  useEffect(() => {
-    if (enabled && !isLive)
-      void qc.invalidateQueries({ queryKey: actionsKeys.logs(owner, repo, jobId) });
-  }, [qc, owner, repo, jobId, enabled, isLive]);
   return useQuery({
     ...jobLogsQueryOptions(owner, repo, jobId, { isLive, pollUntil }),
     enabled: enabled && !!token && validId(jobId),
   });
 }
 
-type RunCommand = "rerun" | "rerun-failed-jobs" | "cancel";
-function useRunCommand(owner: string, repo: string, command: RunCommand) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationKey: ["actions-command", owner, repo],
-    mutationFn: async (runId: number) => {
-      await getGitHubClient().request(
-        `POST /repos/{owner}/{repo}/actions/runs/{run_id}/${command}`,
-        {
-          owner,
-          repo,
-          run_id: runId,
-        },
+// ─── Why a job failed ──────────────────────────────────────────────────────
+
+/** A job's id is also its check run's id, which is where annotations live. */
+export function useJobAnnotations(owner: string, repo: string, jobId: number, enabled = true) {
+  const token = useAuthStore((s) => s.token);
+  return useQuery({
+    ...requestOptions,
+    queryKey: ["actions-annotations", owner, repo, jobId],
+    staleTime: 5 * 60_000,
+    enabled: enabled && !!token && validId(jobId),
+    queryFn: async ({ signal }): Promise<Annotation[]> => {
+      const res = await getGitHubClient().request(
+        "GET /repos/{owner}/{repo}/check-runs/{check_run_id}/annotations",
+        { owner, repo, check_run_id: jobId, per_page: 50, request: { signal } },
       );
-    },
-    onSuccess: async (_, runId) => {
-      // Reconcile the accepted command; the run's live polling follows
-      // propagation. A detached polling loop would keep fetching hidden tabs.
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: actionsKeys.run(owner, repo, runId) }),
-        qc.invalidateQueries({ queryKey: actionsKeys.jobs(owner, repo, runId) }),
-        qc.invalidateQueries({ queryKey: actionsKeys.artifacts(owner, repo, runId) }),
-        qc.invalidateQueries({ queryKey: ["actions-runs", owner, repo] }),
-      ]);
+      return AnnotationSchema.array().parse(res.data);
     },
   });
 }
-export const useRerunRun = (owner: string, repo: string) => useRunCommand(owner, repo, "rerun");
-export const useRerunFailedJobs = (owner: string, repo: string) =>
-  useRunCommand(owner, repo, "rerun-failed-jobs");
-export const useCancelRun = (owner: string, repo: string) => useRunCommand(owner, repo, "cancel");
 
-export function useWorkflowDispatchSchema(owner: string, repo: string, path: string | undefined) {
-  const file = useRepoFile(owner, repo, path ?? "");
+// ─── Deployment reviews ────────────────────────────────────────────────────
+
+export function usePendingDeployments(
+  owner: string,
+  repo: string,
+  runId: number,
+  waiting: boolean,
+) {
+  const token = useAuthStore((s) => s.token);
+  const live = useLiveInterval();
+  return useQuery({
+    ...requestOptions,
+    queryKey: [...actionsKeys.deployments(owner, repo, runId), "pending"],
+    staleTime: 10_000,
+    enabled: waiting && !!token && validId(runId),
+    refetchInterval: () => live(waiting && "ci"),
+    queryFn: async ({ signal }): Promise<PendingDeployment[]> => {
+      const res = await getGitHubClient().request(
+        "GET /repos/{owner}/{repo}/actions/runs/{run_id}/pending_deployments",
+        { owner, repo, run_id: runId, request: { signal } },
+      );
+      return PendingDeploymentSchema.array().parse(res.data);
+    },
+  });
+}
+
+export function useApprovals(owner: string, repo: string, runId: number, enabled = true) {
+  const token = useAuthStore((s) => s.token);
+  return useQuery({
+    ...requestOptions,
+    queryKey: [...actionsKeys.deployments(owner, repo, runId), "approvals"],
+    staleTime: 60_000,
+    enabled: enabled && !!token && validId(runId),
+    queryFn: async ({ signal }): Promise<Approval[]> => {
+      const res = await getGitHubClient().request(
+        "GET /repos/{owner}/{repo}/actions/runs/{run_id}/approvals",
+        { owner, repo, run_id: runId, request: { signal } },
+      );
+      return ApprovalSchema.array().parse(res.data);
+    },
+  });
+}
+
+export function useEnvironments(owner: string, repo: string, enabled = true) {
+  const token = useAuthStore((s) => s.token);
+  return useQuery({
+    ...requestOptions,
+    queryKey: ["repo-environments", owner, repo],
+    staleTime: 5 * 60_000,
+    enabled: enabled && !!token,
+    queryFn: ({ signal }): Promise<string[]> =>
+      fetchAllPages(
+        (page) =>
+          getGitHubClient().request("GET /repos/{owner}/{repo}/environments", {
+            owner,
+            repo,
+            per_page: 100,
+            page,
+            request: { signal },
+          }),
+        (data) => EnvironmentsResponseSchema.parse(data).environments.map((e) => e.name),
+      ),
+  });
+}
+
+// ─── Repository state ──────────────────────────────────────────────────────
+
+/** Whether Actions is on. Only admins may ask, so everyone else gets null. */
+export function useActionsEnabled(owner: string, repo: string, enabled: boolean) {
+  const token = useAuthStore((s) => s.token);
+  return useQuery({
+    ...requestOptions,
+    queryKey: ["actions-permissions", owner, repo],
+    staleTime: 5 * 60_000,
+    enabled: enabled && !!token,
+    queryFn: async ({ signal }): Promise<boolean | null> => {
+      try {
+        const res = await getGitHubClient().request(
+          "GET /repos/{owner}/{repo}/actions/permissions",
+          { owner, repo, request: { signal } },
+        );
+        return (res.data as { enabled: boolean }).enabled;
+      } catch (error) {
+        if (errorStatus(error) === 403 || errorStatus(error) === 404) return null;
+        throw error;
+      }
+    },
+  });
+}
+
+/** Whether this account may change runs and workflows here, and if not, why. */
+export function useActionsAccess(owner: string, repo: string) {
+  const { canMutate, reason } = useCanMutate();
+  const permissions = useRepo(owner, repo).data?.permissions;
+  if (!canMutate) return { canWrite: false, reason };
+  // Unknown permissions are left to GitHub to judge.
+  if (permissions && !permissions.push)
+    return { canWrite: false, reason: `You need write access to ${owner}/${repo} to do this.` };
+  return { canWrite: true, reason: undefined };
+}
+
+// ─── Caches ────────────────────────────────────────────────────────────────
+
+const CACHES_PER_PAGE = 50;
+export type CacheFilters = {
+  key?: string;
+  ref?: string;
+  sort: "last_accessed_at" | "size_in_bytes" | "created_at";
+};
+export function useCaches(owner: string, repo: string, filters: CacheFilters) {
+  const token = useAuthStore((s) => s.token);
+  return useInfiniteQuery({
+    ...requestOptions,
+    queryKey: [...actionsKeys.caches(owner, repo), "list", filters],
+    staleTime: 30_000,
+    enabled: !!token,
+    initialPageParam: 1,
+    getNextPageParam: (last: CachesPage, _all, page) =>
+      last.actions_caches.length < CACHES_PER_PAGE ? undefined : page + 1,
+    queryFn: async ({ pageParam, signal }): Promise<CachesPage> => {
+      const res = await getGitHubClient().request("GET /repos/{owner}/{repo}/actions/caches", {
+        owner,
+        repo,
+        ...filters,
+        direction: "desc",
+        per_page: CACHES_PER_PAGE,
+        page: pageParam,
+        request: { signal },
+      });
+      return CachesResponseSchema.parse(res.data);
+    },
+  });
+}
+
+export function useCacheUsage(owner: string, repo: string) {
+  const token = useAuthStore((s) => s.token);
+  return useQuery({
+    ...requestOptions,
+    queryKey: [...actionsKeys.caches(owner, repo), "usage"],
+    staleTime: 60_000,
+    enabled: !!token,
+    queryFn: async ({ signal }) => {
+      const res = await getGitHubClient().request("GET /repos/{owner}/{repo}/actions/cache/usage", {
+        owner,
+        repo,
+        request: { signal },
+      });
+      return CacheUsageSchema.parse(res.data);
+    },
+  });
+}
+
+// ─── What starts a workflow ────────────────────────────────────────────────
+
+/** The workflow file at a ref (default branch when left out), read for its triggers. */
+export function useWorkflowDispatchSchema(
+  owner: string,
+  repo: string,
+  path: string | undefined,
+  ref?: string,
+  enabled = true,
+) {
+  const file = useRepoFile(owner, repo, path ?? "", ref, { enabled });
   const schema = useMemo(
     () => (file.data ? parseDispatchInputs(file.data.content) : null),
     [file.data],
   );
-  return { schema, isPending: file.isPending, isError: file.isError };
-}
-export function useDispatchWorkflow(owner: string, repo: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: async (vars: {
-      workflowId: number;
-      ref: string;
-      inputs?: Record<string, string | boolean | number>;
-    }) => {
-      await getGitHubClient().request(
-        "POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches",
-        {
-          owner,
-          repo,
-          workflow_id: vars.workflowId,
-          ref: vars.ref,
-          inputs: vars.inputs
-            ? Object.fromEntries(Object.entries(vars.inputs).map(([k, v]) => [k, String(v)]))
-            : undefined,
-        },
-      );
-    },
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["actions-runs", owner, repo] });
-    },
-  });
+  return {
+    schema,
+    isPending: file.isPending,
+    isError: file.isError,
+    error: file.error,
+    refetch: file.refetch,
+  };
 }

@@ -63,7 +63,7 @@ export function UserMenu({
               <button
                 type="button"
                 aria-label="Open user menu"
-                className="flex h-7 min-w-0 items-center gap-2 rounded-md px-1.5 text-ui font-medium outline-none hover:bg-accent focus-visible:ring-1 focus-visible:ring-foreground/15 aria-expanded:bg-accent"
+                className="flex h-7 min-w-0 items-center gap-2 rounded-md px-1.5 text-ui font-medium outline-none hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring aria-expanded:bg-accent"
               >
                 {avatarUrl ? (
                   <Avatar login={login ?? "User avatar"} avatarUrl={avatarUrl} size="sm" />

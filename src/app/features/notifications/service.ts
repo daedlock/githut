@@ -1,4 +1,5 @@
 import { isCancelledError, useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { assertCanMutate } from "@/app/lib/connectivity";
@@ -7,6 +8,7 @@ import { queryClient } from "@/app/lib/query";
 import { accountStorage, followAccount } from "@/app/stores/accountStorage";
 import { useAuthStore } from "@/app/stores/auth";
 import { getRateBackoff } from "@/app/stores/rateLimit";
+import { alertsActive } from "./alerts";
 import {
   appendPage,
   fetchNotificationPage,
@@ -14,7 +16,9 @@ import {
   mergeFirstPage,
   type Notification,
   type NotificationFeed,
+  nextNotificationPage,
 } from "./api";
+import { inboxItems, markKeptRead, useTriageStore } from "./triage";
 
 export const NOTIFICATIONS_KEY = ["notifications", "workspace"] as const;
 export type NotificationAction = "read" | "unread" | "done" | "unsubscribe";
@@ -77,8 +81,12 @@ export function pruneUnreadOverrides(
 
 /** A poll asks for page 1 only and keeps any older pages already loaded. */
 async function pollFirstPage(signal?: AbortSignal): Promise<NotificationFeed> {
+  const fetchedAt = Date.now();
   const first = await fetchNotificationPage(1, signal);
-  const feed = mergeFirstPage(first, queryClient.getQueryData<NotificationFeed>(NOTIFICATIONS_KEY));
+  const feed = {
+    ...mergeFirstPage(first, queryClient.getQueryData<NotificationFeed>(NOTIFICATIONS_KEY)),
+    fetchedAt,
+  };
   const { unread, busy } = useNotificationState.getState();
   if (!busy.length) {
     const pruned = pruneUnreadOverrides(unread, feed);
@@ -99,14 +107,27 @@ export function useNotifications() {
   );
 }
 
+/** The feed as the Inbox shows it: without what you snoozed or just marked Done. */
+export function useInboxItems(): Notification[] | undefined {
+  // Not `data`: every poll changes it, even when no thread did.
+  const feed = useNotifications().data?.items;
+  const snoozed = useTriageStore((state) => state.snoozed);
+  const leaving = useTriageStore((state) => state.leaving);
+  const kept = useTriageStore((state) => state.kept);
+  return useMemo(
+    () => feed && inboxItems(feed, { snoozed, leaving, kept }),
+    [feed, snoozed, leaving, kept],
+  );
+}
+
 /** Counts what the Inbox opens on (Participating), so the sidebar and list agree. */
 export function useNotificationUnreadCount(
   filter: "participating" | "all" = "participating",
 ): number {
-  const { data } = useNotifications();
+  const items = useInboxItems();
   const unread = useNotificationState((state) => state.unread);
   return (
-    data?.items.filter(
+    items?.filter(
       (item) => (filter === "all" || isParticipating(item)) && (item.unread || unread[item.id]),
     ).length ?? 0
   );
@@ -120,7 +141,8 @@ export function loadMoreNotifications(): Promise<void> {
     const feed = queryClient.getQueryData<NotificationFeed>(NOTIFICATIONS_KEY);
     if (!feed?.hasMore) return;
     const token = useAuthStore.getState().token;
-    const next = await fetchNotificationPage(feed.pages + 1);
+    const page = nextNotificationPage(feed);
+    const next = await fetchNotificationPage(page);
     if (useAuthStore.getState().token !== token) return;
     queryClient.setQueryData<NotificationFeed>(
       NOTIFICATIONS_KEY,
@@ -142,7 +164,9 @@ export async function refreshNotifications(now = Date.now()): Promise<void> {
     !token ||
     expired ||
     // Same signal TanStack Query uses to pause polling in a hidden window.
-    (typeof document !== "undefined" &&
+    // Browser alerts are for exactly that window, so they keep it going.
+    (!alertsActive() &&
+      typeof document !== "undefined" &&
       (document.hidden || document.visibilityState === "hidden")) ||
     (typeof navigator !== "undefined" && navigator.onLine === false)
   )
@@ -192,6 +216,45 @@ export function startNotificationPolling(): () => void {
   };
 }
 
+/**
+ * GitHub's own "mark all as read", for every notification up to now or for
+ * one repository. It answers before the work is finished, so the loaded rows
+ * are updated here instead of being fetched again too early.
+ */
+export async function markEverythingRead(repo?: string): Promise<void> {
+  assertCanMutate();
+  const token = useAuthStore.getState().token;
+  const at = new Date().toISOString();
+  await queryClient.cancelQueries({ queryKey: NOTIFICATIONS_KEY });
+  await getGitHubClient().request(
+    repo ? `PUT /repos/${repo}/notifications` : "PUT /notifications",
+    {
+      last_read_at: at,
+      ...(repo ? {} : { read: true }),
+    },
+  );
+  if (useAuthStore.getState().token !== token) return;
+  const covers = (item: Notification) =>
+    item.updated_at <= at &&
+    (!repo || item.repository.full_name.toLowerCase() === repo.toLowerCase());
+  const feed = queryClient.getQueryData<NotificationFeed>(NOTIFICATIONS_KEY);
+  // Threads moved back to the Inbox here aren't in the feed.
+  const kept = Object.values(useTriageStore.getState().kept).map((record) => record.item);
+  const covered = new Set([...(feed?.items ?? []), ...kept].filter(covers).map((item) => item.id));
+  queryClient.setQueryData<NotificationFeed>(
+    NOTIFICATIONS_KEY,
+    (current) =>
+      current && {
+        ...current,
+        items: current.items.map((item) => (covers(item) ? { ...item, unread: false } : item)),
+      },
+  );
+  useTriageStore.setState((state) => markKeptRead(state, [...covered]));
+  useNotificationState.setState((state) => ({
+    unread: Object.fromEntries(Object.entries(state.unread).filter(([id]) => !covered.has(id))),
+  }));
+}
+
 /** Optimistic per-thread updates, with rollback limited to the failed IDs. */
 export async function runNotificationAction(
   ids: string[],
@@ -223,6 +286,7 @@ export async function runNotificationAction(
       (current) =>
         current && {
           ...current,
+          ...(action === "done" ? { removed: (current.removed ?? 0) + targets.length } : {}),
           items:
             action === "done"
               ? current.items.filter((item) => !targetSet.has(item.id))

@@ -21,6 +21,7 @@ import { type PickerItem, SidebarPicker } from "@/app/features/pulls/components/
 import { useDebouncedValue } from "@/app/hooks/useDebouncedValue";
 import { cn } from "@/app/lib/cn";
 import type { SearchHit } from "../data/api";
+import { errorText } from "../data/errors";
 import type { CreateDestination } from "../data/mutations";
 import { useIssueSearch, useViewerRepos } from "../data/queries";
 
@@ -38,6 +39,7 @@ export function Composer({
   caption,
   variant = "row",
   prioritySlot = false,
+  idColumn = true,
 }: {
   lead: ReactNode;
   linkedRepos: string[];
@@ -49,6 +51,8 @@ export function Composer({
   variant?: "row" | "card";
   /** Row variant: the list shows a Priority column, so keep its slot for alignment. */
   prioritySlot?: boolean;
+  /** Row variant: the list shows an ID column for the destination to sit in. */
+  idColumn?: boolean;
 }) {
   const [title, setTitle] = useState("");
   const input = useRef<HTMLInputElement>(null);
@@ -60,7 +64,7 @@ export function Composer({
     : URL_RE.test(title.trim())
       ? title.trim()
       : null;
-  const debounced = useDebouncedValue(existingQuery ?? "", 200);
+  const debounced = useDebouncedValue(existingQuery ?? "", 300);
   const q = useMemo(() => {
     if (!debounced) return "";
     const m = debounced.match(URL_RE);
@@ -82,7 +86,6 @@ export function Composer({
     }));
     const others = (repos.data ?? [])
       .filter((r) => !linkedRepos.includes(r.nameWithOwner))
-      .slice(0, 30)
       .map((r) => ({
         id: `issue:${r.nameWithOwner}`,
         label: r.nameWithOwner,
@@ -208,7 +211,9 @@ export function Composer({
                       "text-muted-foreground",
                       // Row: fills the ID column; pl-4 skips the state-glyph slot so the
                       // label starts where row IDs ("Draft", repo#n) start.
+                      variant === "row" && !idColumn && "order-last shrink-0",
                       variant === "row" &&
+                        idColumn &&
                         "w-(--id-w) shrink-0 justify-start pr-1 pl-4 @max-[480px]/canvas:order-last @max-[480px]/canvas:w-auto @max-[480px]/canvas:pl-2",
                     )}
                   >
@@ -240,7 +245,11 @@ export function Composer({
             <CommandList className="max-h-72">
               {search.isFetching && !hits.length ? (
                 <div className="px-2 py-1.5 text-caption text-muted-foreground">Searching…</div>
-              ) : (
+              ) : search.isError ? (
+                <div role="alert" className="px-2 py-1.5 text-caption text-destructive">
+                  {errorText(search.error, "Couldn't search GitHub")}
+                </div>
+              ) : debounced !== existingQuery ? null : (
                 <CommandEmpty>No matching issues or pull requests</CommandEmpty>
               )}
               <CommandGroup heading="Add existing">

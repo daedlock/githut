@@ -41,6 +41,7 @@ import {
 import { Input } from "@/app/components/ui/input";
 import { SubTabs } from "@/app/components/ui/SubTabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/app/components/ui/tooltip";
+import { cn } from "@/app/lib/cn";
 import type { Layout, View } from "../data/types";
 
 export const LAYOUT_ICON: Record<Layout, typeof List> = {
@@ -55,6 +56,9 @@ export const LAYOUT_LABEL: Record<Layout, string> = {
 };
 const LAYOUTS: Layout[] = ["TABLE_LAYOUT", "BOARD_LAYOUT", "ROADMAP_LAYOUT"];
 
+/** The view being named after it was made: opening it can mount these tabs afresh. */
+let newViewId: string | null = null;
+
 export function ViewTabs({
   views,
   activeKey,
@@ -67,7 +71,9 @@ export function ViewTabs({
   onLayout,
   onDelete,
   onCopyLink,
+  className,
 }: {
+  className?: string;
   views: View[];
   /** "overview" or a view number. */
   activeKey: string;
@@ -81,7 +87,15 @@ export function ViewTabs({
   onDelete: (view: View) => void;
   onCopyLink: (view: View) => void;
 }) {
-  const [renaming, setRenaming] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(newViewId);
+  // The menu holds focus until it has closed, so the name field waits for that.
+  const renameAfterMenu = useRef<string | null>(null);
+  const onMenuClosed = (e: Event) => {
+    if (!renameAfterMenu.current) return;
+    e.preventDefault();
+    setRenaming(renameAfterMenu.current);
+    renameAfterMenu.current = null;
+  };
 
   const viewMenu = (v: View, kind: "context" | "dropdown") => {
     const Item = kind === "context" ? ContextMenuItem : DropdownMenuItem;
@@ -93,7 +107,11 @@ export function ViewTabs({
       <>
         {canEdit && (
           <>
-            <Item onSelect={() => setRenaming(v.id)}>
+            <Item
+              onSelect={() => {
+                renameAfterMenu.current = v.id;
+              }}
+            >
               <Pencil />
               Rename
             </Item>
@@ -143,7 +161,7 @@ export function ViewTabs({
   return (
     <SubTabs
       label="Project views"
-      className="py-2"
+      className={cn("py-0", className)}
       iconClassName="@max-sm/pane:hidden"
       tabs={[
         {
@@ -173,6 +191,7 @@ export function ViewTabs({
                 <RenameInput
                   initial={v.name}
                   onDone={(name) => {
+                    newViewId = null;
                     setRenaming(null);
                     if (name && name !== v.name) onRename(v, name);
                   }}
@@ -196,22 +215,29 @@ export function ViewTabs({
             wrap: (tab: React.ReactNode) => (
               <ContextMenu>
                 <ContextMenuTrigger asChild>{tab}</ContextMenuTrigger>
-                <ContextMenuContent className="w-48">{viewMenu(v, "context")}</ContextMenuContent>
+                <ContextMenuContent className="w-48" onCloseAutoFocus={onMenuClosed}>
+                  {viewMenu(v, "context")}
+                </ContextMenuContent>
               </ContextMenu>
             ),
             menu: (
               <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={`${v.name} view actions`}
-                    className="size-5"
-                  >
-                    <MoreHorizontal />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="w-48">
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={`${v.name} view actions`}
+                        className="text-muted-foreground"
+                      >
+                        <MoreHorizontal />
+                      </Button>
+                    </DropdownMenuTrigger>
+                  </TooltipTrigger>
+                  <TooltipContent>View actions</TooltipContent>
+                </Tooltip>
+                <DropdownMenuContent align="start" className="w-48" onCloseAutoFocus={onMenuClosed}>
                   {viewMenu(v, "dropdown")}
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -240,11 +266,13 @@ export function ViewTabs({
                     key={l}
                     onSelect={async () => {
                       const view = await onCreate(l);
-                      if (view) setRenaming(view.id);
+                      if (!view) return;
+                      newViewId = view.id;
+                      setRenaming(view.id);
                     }}
                   >
                     <I />
-                    New {LAYOUT_LABEL[l]} view
+                    New {LAYOUT_LABEL[l].toLowerCase()} view
                   </DropdownMenuItem>
                 );
               })}

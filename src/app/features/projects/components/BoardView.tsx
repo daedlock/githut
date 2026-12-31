@@ -28,7 +28,9 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronsLeftRight,
+  Columns3,
   EyeOff,
+  Gauge,
   Lock,
   MoreHorizontal,
   Plus,
@@ -43,17 +45,31 @@ import {
   useRef,
   useState,
 } from "react";
+import { EmptyState } from "@/app/components/PageState";
 import { Avatar } from "@/app/components/ui/avatar";
 import { Button } from "@/app/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/app/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/app/components/ui/dropdown-menu";
+import { Input } from "@/app/components/ui/input";
+import { Skeleton } from "@/app/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/app/components/ui/tooltip";
+import { LabelPill } from "@/app/features/issues/components/LabelPill";
+import { TipButton } from "@/app/features/pulls/components/TipButton";
 import type { BarNotice } from "@/app/features/repo/components/BulkActionBar";
 import { BulkRowCheckbox, useBulkRow } from "@/app/features/repo/components/BulkSelection";
 import { GroupHeader } from "@/app/features/repo/components/GroupedList";
@@ -62,11 +78,13 @@ import { cn } from "@/app/lib/cn";
 import { DURATION, EASE_CSS } from "@/app/lib/motion";
 import type { Item } from "../data/types";
 import { groupItems, type ItemGroup } from "../model/grouping";
+import { useLaneLimits } from "../model/laneLimits";
+import { hasEditor } from "../model/schema";
 import type { ProjectViewState } from "../useProjectView";
 import { chipContent } from "./fields";
 import { GroupLead } from "./GroupLead";
 import { ItemId, itemIdentifier, MetaDot, PriorityIcon } from "./glyphs";
-import { type EditTarget, itemAccessibleName, type RowConfig } from "./ItemRow";
+import { type EditTarget, itemAccessibleName, ProgressRing, type RowConfig } from "./ItemRow";
 
 const NONE_LANE = "__none";
 const SEP = "\u0001";
@@ -105,6 +123,8 @@ export interface BoardViewProps {
   onNotify: (n: Omit<BarNotice, "id">) => void;
   /** With swimlanes, the composer opens in the first band only. */
   firstBandKey?: string;
+  /** More items are still arriving, so an empty lane isn't known to be empty. */
+  loading?: boolean;
   /** Phone width: one lane at a time behind a lane picker (§3). */
   phone?: boolean;
 }
@@ -315,7 +335,8 @@ export function BoardView(props: BoardViewProps) {
       // The card returns to where it was (§11 server reject).
       settle(false);
     } finally {
-      setDragLanes(null);
+      // A newer drag has lanes of its own.
+      setDragLanes((cur) => (cur === nextLanes ? null : cur));
     }
   };
 
@@ -489,18 +510,55 @@ export function BoardView(props: BoardViewProps) {
   );
 
   const laneProps = { ...props, firstBandKey: bands[0]?.key };
+  /** Items in a lane across every band, following the card being dragged. */
+  const cellCount = (g: ItemGroup) =>
+    bands.reduce((n, band) => n + (lanes[cellKey(band, g.key)]?.length ?? 0), 0);
+  // A hidden lane's option may have been deleted since; those stay out of the list.
+  const hiddenLanes = groups.filter((g) => hidden.has(g.key));
   const hiddenButton =
-    hidden.size > 0 ? (
-      <Button
-        variant="ghost"
-        size="sm"
-        className="shrink-0 text-muted-foreground"
-        onClick={() => props.onHide([...hidden], false)}
-      >
-        <EyeOff data-icon="inline-start" />
-        {hidden.size} hidden
-      </Button>
+    hiddenLanes.length > 0 ? (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="sm" className="mt-1.5 shrink-0 text-muted-foreground">
+            <EyeOff data-icon="inline-start" />
+            {hiddenLanes.length} hidden
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="w-56">
+          {hiddenLanes.map((g) => (
+            <DropdownMenuItem key={g.key} onSelect={() => props.onHide([g.key], false)}>
+              <GroupLead group={g} />
+              <span className="truncate">{g.label}</span>
+              <span className="ml-auto text-caption tabular-nums text-muted-foreground">
+                {g.items.length}
+              </span>
+            </DropdownMenuItem>
+          ))}
+          {hiddenLanes.length > 1 && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => props.onHide([...hidden], false)}>
+                Show all
+              </DropdownMenuItem>
+            </>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
     ) : null;
+
+  if (!lanesShown.length && !props.loading)
+    return (
+      <EmptyState
+        icon={Columns3}
+        title={hiddenLanes.length ? "Nothing in the lanes you can see" : "Nothing in this view"}
+        description={
+          hiddenLanes.length
+            ? "The lanes with items are hidden."
+            : "No items match, and empty lanes are turned off in Display."
+        }
+        action={hiddenButton}
+      />
+    );
 
   return (
     <div className="@container/canvas h-full">
@@ -519,12 +577,13 @@ export function BoardView(props: BoardViewProps) {
       >
         {bands.length === 1 && !bands[0] ? (
           <div
-            className="flex h-full items-start gap-3 px-4 pt-2 pb-6 @xl/pane:px-6"
+            className="flex h-full items-start gap-3 px-4 pt-2 pb-6 @3xl/pane:px-6"
             {...swipeProps}
           >
             {lanesRendered.map((g) => (
               <Lane
                 key={g.key}
+                count={cellCount(g)}
                 cell={g.key}
                 group={g}
                 ids={lanes[g.key] ?? []}
@@ -548,7 +607,7 @@ export function BoardView(props: BoardViewProps) {
             {!props.phone && hiddenButton}
           </div>
         ) : (
-          <div className="flex w-max min-w-full flex-col gap-4 px-4 pt-2 pb-6 @xl/pane:px-6">
+          <div className="flex w-max min-w-full flex-col gap-4 px-4 pt-2 pb-6 @3xl/pane:px-6">
             {/* Lane titles once, sticky above every band. */}
             <div className="sticky top-0 z-30 flex gap-3 bg-background">
               {lanePicker ? (
@@ -561,7 +620,7 @@ export function BoardView(props: BoardViewProps) {
                   key={g.key}
                   className={cn(
                     // Lane padding (6px) + header padding (12px): titles sit over the card text.
-                    "flex h-10 shrink-0 items-center gap-2 text-ui font-medium",
+                    "group/lane flex h-10 shrink-0 items-center gap-2 text-ui font-medium",
                     collapsed.has(g.key)
                       ? "w-10 justify-center"
                       : "w-72 px-4.5 @max-[480px]/canvas:w-[calc(100cqw-2rem)]",
@@ -571,9 +630,18 @@ export function BoardView(props: BoardViewProps) {
                   {!collapsed.has(g.key) && (
                     <>
                       <span className="truncate">{g.label}</span>
-                      <span className="text-caption tabular-nums text-muted-foreground">
-                        {g.items.length}
-                      </span>
+                      <LaneCount
+                        viewKey={state.prefKey}
+                        lane={g}
+                        count={cellCount(g)}
+                        loading={props.loading}
+                      />
+                      {props.sumLabel(g) && (
+                        <span className="text-caption tabular-nums text-muted-foreground">
+                          {props.sumLabel(g)}
+                        </span>
+                      )}
+                      <LaneMenu group={g} props={laneProps} className="ml-auto" />
                     </>
                   )}
                 </div>
@@ -589,7 +657,7 @@ export function BoardView(props: BoardViewProps) {
                   aria-label={`${band.label}, ${band.items.length} items`}
                   className="flex flex-col gap-2"
                 >
-                  <div className="sticky left-4 w-[calc(100cqw-2rem)] @xl/pane:left-6 @xl/pane:w-[calc(100cqw-3rem)]">
+                  <div className="sticky left-4 w-[calc(100cqw-2rem)] @3xl/pane:left-6 @3xl/pane:w-[calc(100cqw-3rem)]">
                     <GroupHeader
                       id={`band-${band.key}`}
                       contentId={`band-${band.key}-lanes`}
@@ -612,6 +680,7 @@ export function BoardView(props: BoardViewProps) {
                         return (
                           <Lane
                             key={key}
+                            count={lanes[key]?.length ?? 0}
                             cell={key}
                             group={g}
                             band={band}
@@ -650,6 +719,7 @@ export function BoardView(props: BoardViewProps) {
 
 function Lane({
   cell,
+  count,
   group,
   band,
   ids,
@@ -664,6 +734,7 @@ function Lane({
 }: {
   /** The droppable cell: the lane, or band × lane with swimlanes. */
   cell: string;
+  count: number;
   /** Phone: the lane picker takes the title's place. */
   picker?: ReactNode;
   className?: string;
@@ -685,20 +756,23 @@ function Lane({
         type="button"
         onClick={() => props.onCollapse([group.key], false)}
         aria-label={`Expand ${group.label}`}
-        className="flex w-10 shrink-0 flex-col items-center gap-2 self-stretch rounded-lg bg-muted/60 py-3 outline-none transition-colors duration-120 hover:bg-muted focus-visible:ring-1 focus-visible:ring-foreground/15"
+        className="flex w-10 shrink-0 flex-col items-center gap-2 self-stretch rounded-lg bg-muted/60 py-3 outline-none transition-colors duration-120 hover:bg-muted focus-visible:ring-1 focus-visible:ring-ring"
       >
         <GroupLead group={group} />
         <span className="text-caption tabular-nums text-muted-foreground">
-          {group.items.length}
+          {props.loading && !count ? "…" : count}
         </span>
         <span className="text-ui font-medium [writing-mode:vertical-rl]">{group.label}</span>
       </button>
     );
+  // Width follows the saved items, not the drag preview, so lanes never resize under a drag.
+  const narrow = showHeader && !picker && !group.items.length && props.composerGroup !== group.key;
   return (
     <section
-      aria-label={`${group.label}, ${group.items.length} items`}
+      aria-label={`${group.label}, ${count} items`}
       className={cn(
-        "flex max-h-full w-72 shrink-0 snap-start flex-col rounded-lg bg-muted/60 p-1.5 transition-colors duration-120 @max-[480px]/canvas:w-[calc(100cqw-2rem)]",
+        "flex max-h-full shrink-0 snap-start flex-col rounded-lg bg-muted/60 p-1.5 transition-colors duration-120 @max-[480px]/canvas:w-[calc(100cqw-2rem)]",
+        narrow ? "w-52" : "w-72",
         isOver && accepts && "bg-accent/60",
         dragging && !accepts && "cursor-not-allowed",
         className,
@@ -715,9 +789,12 @@ function Lane({
             <>
               <GroupLead group={group} />
               <h3 className="min-w-0 truncate text-ui font-medium">{group.label}</h3>
-              <span className="text-caption tabular-nums text-muted-foreground">
-                {group.items.length}
-              </span>
+              <LaneCount
+                viewKey={props.state.prefKey}
+                lane={group}
+                count={count}
+                loading={props.loading}
+              />
             </>
           )}
           {sum && !picker && (
@@ -734,40 +811,7 @@ function Lane({
               <TooltipContent>Items can't be moved into this lane</TooltipContent>
             </Tooltip>
           )}
-          <span
-            className={cn(
-              "flex items-center opacity-0 transition-opacity duration-120 group-hover/lane:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100",
-              !picker && "ml-auto",
-            )}
-          >
-            {props.canEdit && group.value && (
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={`New item in ${group.label}`}
-                onClick={() => props.onAddInGroup(group)}
-              >
-                <Plus />
-              </Button>
-            )}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon-xs" aria-label={`${group.label} lane actions`}>
-                  <MoreHorizontal />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-44">
-                <DropdownMenuItem onSelect={() => props.onCollapse([group.key], true)}>
-                  <ChevronsLeftRight />
-                  Collapse lane
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => props.onHide([group.key], true)}>
-                  <EyeOff />
-                  Hide lane
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </span>
+          <LaneMenu group={group} props={props} className={picker ? undefined : "ml-auto"} />
         </div>
       )}
       <div
@@ -777,6 +821,12 @@ function Lane({
         {props.composerGroup === group.key &&
           (!band || band.key === props.firstBandKey) &&
           props.renderComposer(group)}
+        {props.loading && !ids.length && showHeader && (
+          <div aria-hidden className="flex flex-col gap-1.5">
+            <Skeleton className="h-20 rounded-lg" />
+            <Skeleton className="h-20 rounded-lg opacity-60" />
+          </div>
+        )}
         <SortableContext items={ids} strategy={verticalListSortingStrategy}>
           {ids.map((id) => {
             const item = byId.get(id);
@@ -795,6 +845,132 @@ function Lane({
         </SortableContext>
       </div>
     </section>
+  );
+}
+
+/** "4", or "4 / 3" once the lane has a limit; over it, the count turns red. */
+function LaneCount({
+  viewKey,
+  lane,
+  count,
+  loading,
+}: {
+  viewKey: string;
+  lane: ItemGroup;
+  count: number;
+  loading?: boolean;
+}) {
+  const limit = useLaneLimits((s) => s.limits[viewKey]?.[lane.key]);
+  const over = limit != null && count > limit;
+  return (
+    <span
+      className={cn(
+        "shrink-0 text-caption font-normal tabular-nums",
+        over ? "text-destructive" : "text-muted-foreground",
+      )}
+    >
+      {loading && !count ? "…" : count}
+      {limit != null && ` / ${limit}`}
+      {over && <span className="sr-only">, over the limit</span>}
+    </span>
+  );
+}
+
+function LaneMenu({
+  group,
+  props,
+  className,
+}: {
+  group: ItemGroup;
+  props: BoardViewProps;
+  className?: string;
+}) {
+  const view = props.state.prefKey;
+  const limit = useLaneLimits((s) => s.limits[view]?.[group.key]);
+  const setLimit = useLaneLimits((s) => s.setLimit);
+  const [editing, setEditing] = useState(false);
+  return (
+    <span
+      className={cn(
+        "flex items-center opacity-0 transition-opacity duration-120 group-hover/lane:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100 [@media(hover:none)]:opacity-100",
+        className,
+      )}
+    >
+      {props.canEdit && group.value && (
+        <TipButton
+          icon={Plus}
+          label={`New item in ${group.label}`}
+          onClick={() => props.onAddInGroup(group)}
+        />
+      )}
+      <DropdownMenu>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon-xs" aria-label={`${group.label} lane actions`}>
+                <MoreHorizontal />
+              </Button>
+            </DropdownMenuTrigger>
+          </TooltipTrigger>
+          <TooltipContent>Lane actions</TooltipContent>
+        </Tooltip>
+        <DropdownMenuContent align="end" className="w-44">
+          <DropdownMenuItem onSelect={() => setEditing(true)}>
+            <Gauge />
+            {limit == null ? "Set item limit" : "Change item limit"}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          {!props.phone && (
+            <DropdownMenuItem onSelect={() => props.onCollapse([group.key], true)}>
+              <ChevronsLeftRight />
+              Collapse lane
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onSelect={() => props.onHide([group.key], true)}>
+            <EyeOff />
+            Hide lane
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Dialog open={editing} onOpenChange={setEditing}>
+        <DialogContent className="max-w-96">
+          <form
+            className="flex flex-col gap-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const raw = new FormData(e.currentTarget).get("limit");
+              setLimit(view, group.key, raw ? Number(raw) : null);
+              setEditing(false);
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>Item limit for {group.label}</DialogTitle>
+              <DialogDescription>
+                The count turns red above this number. Nothing is blocked. The limit stays on this
+                device, because GitHub's API can't store it.
+              </DialogDescription>
+            </DialogHeader>
+            <Input
+              name="limit"
+              type="number"
+              min={1}
+              step={1}
+              inputMode="numeric"
+              autoFocus
+              defaultValue={limit}
+              placeholder="No limit"
+              aria-label="Item limit"
+            />
+            <DialogFooter>
+              <Button type="button" variant="ghost" onClick={() => setEditing(false)}>
+                Cancel
+              </Button>
+              <Button type="submit">Save</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </span>
   );
 }
 
@@ -845,27 +1021,21 @@ function LanePicker({
         </DropdownMenuContent>
       </DropdownMenu>
       <span className="ml-auto flex shrink-0 items-center">
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Previous lane"
+        <TipButton
+          icon={ChevronLeft}
+          label="Previous lane"
           disabled={index === 0}
           onClick={() => onPick(index - 1)}
-        >
-          <ChevronLeft />
-        </Button>
+        />
         <span className="px-0.5 text-caption tabular-nums text-muted-foreground">
           {index + 1} of {lanes.length}
         </span>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Next lane"
+        <TipButton
+          icon={ChevronRight}
+          label="Next lane"
           disabled={index === lanes.length - 1}
           onClick={() => onPick(index + 1)}
-        >
-          <ChevronRight />
-        </Button>
+        />
       </span>
     </>
   );
@@ -881,7 +1051,7 @@ const SortableCard = memo(function SortableCard({
   focused: boolean;
 }) {
   const disabled = !props.canEdit || item.content.type === "Redacted";
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: item.id,
     disabled,
     transition: props.reduced ? null : { duration: DURATION.base, easing: EASE_CSS },
@@ -900,7 +1070,6 @@ const SortableCard = memo(function SortableCard({
         contentVisibility: isDragging ? undefined : "auto",
         containIntrinsicSize: "auto 96px",
       }}
-      {...attributes}
       {...listeners}
       tabIndex={-1}
       {...(restricted ? {} : bulk?.rowProps)}
@@ -910,10 +1079,10 @@ const SortableCard = memo(function SortableCard({
       )}
     >
       {!restricted && bulk && (
-        <div className="[&>div]:top-2 [&>div]:left-2">
+        <div className="[&>div]:top-3 [&>div]:left-3">
           <BulkRowCheckbox
             number={item.key}
-            label={`Select ${itemIdentifier(item.content, props.config.projectOwner) || item.content.title}`}
+            label={`Select ${`${itemIdentifier(item.content, props.config.projectOwner)} ${item.content.title}`.trim()}`}
           />
         </div>
       )}
@@ -924,6 +1093,7 @@ const SortableCard = memo(function SortableCard({
             config={props.config}
             focused={focused}
             selected={!!bulk?.selected}
+            selecting={!restricted && !!bulk?.active}
             current={props.panelItemId === item.id}
             departing={props.departing.get(item.id)}
           />
@@ -939,6 +1109,7 @@ const CardBody = memo(function CardBody({
   config,
   focused,
   selected,
+  selecting,
   current,
   departing,
   overlay,
@@ -947,6 +1118,8 @@ const CardBody = memo(function CardBody({
   config: RowConfig;
   focused?: boolean;
   selected?: boolean;
+  /** Some card is selected, so every card shows its checkbox. */
+  selecting?: boolean;
   current?: boolean;
   departing?: string;
   overlay?: boolean;
@@ -956,7 +1129,6 @@ const CardBody = memo(function CardBody({
   const restricted = c.type === "Redacted";
   const priority = schema.priority;
   const pv = priority ? item.values[priority.id] : undefined;
-  const closed = c.state === "CLOSED" || c.state === "MERGED";
   return (
     <div
       className={cn(
@@ -966,19 +1138,22 @@ const CardBody = memo(function CardBody({
         overlay && "bg-popover shadow-lg ring-foreground/10",
       )}
     >
-      <div className="flex min-w-0 items-center gap-2">
+      <div
+        className={cn(
+          "flex min-w-0 items-center gap-2",
+          // The checkbox takes the start of this line while it shows.
+          selecting
+            ? "pl-6"
+            : "group-hover/bulk:pl-6 group-focus-within/bulk:pl-6 [@media(hover:none)]:group-data-bulk-row/bulk:pl-6",
+        )}
+      >
         {restricted ? (
           <span className="flex items-center gap-1 text-caption text-muted-foreground">
             <Lock className="size-3" aria-hidden />
             Restricted item
           </span>
         ) : (
-          <ItemId
-            content={c}
-            projectOwner={config.projectOwner}
-            reserveSlot={false}
-            className="min-w-0"
-          />
+          <ItemId content={c} projectOwner={config.projectOwner} className="min-w-0" />
         )}
         {config.showAssignees && c.assignees.length > 0 && (
           <span className="ml-auto flex shrink-0 -space-x-1.5">
@@ -1009,9 +1184,9 @@ const CardBody = memo(function CardBody({
           }}
           className={cn(
             "line-clamp-2 text-ui font-medium outline-none",
-            closed || departing ? "text-muted-foreground" : "text-foreground",
+            departing ? "text-muted-foreground" : "text-foreground",
             "after:absolute after:inset-0 after:rounded-lg after:content-['']",
-            "focus-visible:after:ring-1 focus-visible:after:ring-foreground/20",
+            "focus-visible:after:ring-1 focus-visible:after:ring-ring",
           )}
         >
           {c.title}
@@ -1047,8 +1222,9 @@ function CardChips({
     .map((f) => ({ f, chip: chipContent(config.schema, f, item) }))
     .filter((x) => x.chip);
   const c = item.content;
-  const labelDots = config.showLabels ? c.labels.slice(0, 4) : [];
-  if (!priority && !chips.length && !labelDots.length && !(config.showSubIssues && c.subIssues))
+  const labels = config.showLabels ? c.labels.slice(0, 3) : [];
+  const moreLabels = c.labels.length + c.moreLabels - labels.length;
+  if (!priority && !chips.length && !labels.length && !(config.showSubIssues && c.subIssues))
     return null;
   return (
     <div className="relative z-20 flex flex-wrap items-center gap-1">
@@ -1058,7 +1234,7 @@ function CardChips({
           key={f.id}
           type="button"
           tabIndex={-1}
-          disabled={!config.canEdit}
+          disabled={!config.canEdit || !hasEditor(f)}
           aria-label={`${f.name}: ${chip!.text}`}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => {
@@ -1066,7 +1242,7 @@ function CardChips({
             config.onEdit(item, { kind: "field", fieldId: f.id }, e.currentTarget);
           }}
           className={cn(
-            "inline-flex h-5 max-w-36 items-center gap-1 rounded-md px-1 text-caption tabular-nums text-muted-foreground outline-none transition-colors duration-120 hover:bg-muted hover:text-foreground disabled:pointer-events-none",
+            "inline-flex h-5 max-w-36 items-center gap-1 rounded-md px-1 first:-ml-1 text-caption tabular-nums text-muted-foreground outline-none transition-colors duration-120 hover:bg-muted hover:text-foreground disabled:pointer-events-none",
             chip!.tone,
           )}
         >
@@ -1074,20 +1250,25 @@ function CardChips({
           <span className="truncate">{chip!.text}</span>
         </button>
       ))}
-      {labelDots.length > 0 && (
+      {config.showSubIssues && c.subIssues && (
+        <span className="inline-flex h-5 items-center gap-1 px-1 text-caption tabular-nums text-muted-foreground first:pl-0">
+          <ProgressRing value={c.subIssues.completed / c.subIssues.total} />
+          {c.subIssues.completed}/{c.subIssues.total}
+          <span className="sr-only">sub-issues done</span>
+        </span>
+      )}
+      {labels.map((l) => (
+        <LabelPill key={l.id} label={l} size="xs" className="max-w-32 truncate" />
+      ))}
+      {labels.length > 0 && moreLabels > 0 && (
         <span
-          className="inline-flex h-5 items-center gap-0.5 px-1"
-          title={c.labels.map((l) => l.name).join(", ")}
+          className="px-0.5 text-caption tabular-nums text-muted-foreground"
+          title={c.labels
+            .slice(3)
+            .map((l) => l.name)
+            .join(", ")}
         >
-          {labelDots.map((l) => (
-            <span
-              key={l.id}
-              aria-hidden
-              className="size-2 rounded-full"
-              style={{ backgroundColor: `#${l.color}` }}
-            />
-          ))}
-          <span className="sr-only">Labels: {c.labels.map((l) => l.name).join(", ")}</span>
+          +{moreLabels}
         </span>
       )}
     </div>

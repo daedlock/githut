@@ -1,1323 +1,678 @@
 import { useQueryClient } from "@tanstack/react-query";
-import type { LucideIcon } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
 import {
-  AlertCircle,
-  CheckCircle2,
+  AlertTriangle,
+  Check,
+  ChevronDown,
   ChevronRight,
   Circle,
-  CircleDot,
   Clock,
+  Copy,
   GitMerge,
   GitPullRequestClosed,
-  Loader2,
-  MinusCircle,
+  GitPullRequestDraft,
+  type LucideIcon,
   RefreshCcw,
   RotateCcw,
-  ShieldAlert,
-  ShieldCheck,
   Trash2,
-  XCircle,
+  Undo2,
+  X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { Button } from "@/app/components/ui/button";
-import { CheckRunPeek } from "@/app/features/pulls/components/CheckRunPeek";
-import { PrMergeDialog } from "@/app/features/pulls/components/PrMergeDialog";
 import {
-  type CheckRun,
-  isMergeabilityPollExhausted,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/app/components/ui/collapsible";
+import { ConfirmDialog } from "@/app/components/ui/confirm-dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/app/components/ui/dropdown-menu";
+import { Field, FieldLabel } from "@/app/components/ui/field";
+import { Input } from "@/app/components/ui/input";
+import { useDequeuePr, useEnqueuePr, useRevertPr } from "@/app/features/pulls/actions";
+import { CheckGlyph } from "@/app/features/pulls/components/CheckGlyph";
+import { CheckRunRow, MissingCheckRow, StatusRow } from "@/app/features/pulls/components/CheckRow";
+import { type MergeIntent, PrMergeDialog } from "@/app/features/pulls/components/PrMergeDialog";
+import { TipButton } from "@/app/features/pulls/components/TipButton";
+import {
   type MergeMethod,
-  type PrChecksData,
-  type PrMergeStatusData,
   pullsKeys,
-  resetMergeabilityPoll,
   useDeletePrHeadRef,
   useMergePr,
-  usePrChecks,
-  usePrMergeStatus,
   useRestorePrHeadRef,
   useSetPrAutoMerge,
+  useSetPrDraft,
   useTogglePrState,
   useUpdatePrBranch,
 } from "@/app/features/pulls/hooks";
 import {
-  type BypassReason,
-  type BypassStatus,
-  buildCheckBreakdown,
-  type CheckBreakdown,
-  type CheckSummary,
-  evaluateMergeReadiness,
-  hasLiveChecks,
-  type MergeabilityState,
-  resolveMergeability,
-  summarizeChecks,
-} from "@/app/features/pulls/lib/mergeReadiness";
-import { toUiState } from "@/app/features/pulls/lib/prStatus";
+  type CheckBucket,
+  checkRunBucket,
+  dedupeLatestCheckRuns,
+  statusBucket,
+  summaryCounts,
+  summaryState,
+  summaryTitle,
+} from "@/app/features/pulls/lib/checkSummary";
+import { hasLiveChecks } from "@/app/features/pulls/lib/mergeReadiness";
+import type {
+  MergeTone,
+  Requirement,
+  RequirementStatus,
+} from "@/app/features/pulls/lib/mergeRequirements";
 import type { PullRequest } from "@/app/features/pulls/schemas";
-import { useRepo } from "@/app/hooks/useRepo";
+import { useMergeState } from "@/app/features/pulls/useMergeState";
 import { cn } from "@/app/lib/cn";
 import { useCanMutate } from "@/app/lib/connectivity";
 import { evictETagsForRepo } from "@/app/lib/github/client";
-import { formatRelativeTime } from "@/app/lib/time";
+import { describeError } from "@/app/lib/github/errors";
 
-export function PrMergeBox({ owner, repo, pr }: { owner: string; repo: string; pr: PullRequest }) {
-  const state = toUiState(pr);
+type Props = { owner: string; repo: string; pr: PullRequest };
+type MergeState = ReturnType<typeof useMergeState>;
+
+/** Where the header's status line scrolls to. */
+export const MERGE_BOX_ID = "merge";
+
+export function PrMergeBox({ owner, repo, pr }: Props) {
+  const merge = useMergeState(owner, repo, pr);
   const queryClient = useQueryClient();
-  const repoQuery = useRepo(owner, repo);
-  const merge = useMergePr(owner, repo, pr.number);
-  const toggleState = useTogglePrState(owner, repo, pr.number);
-  const { canMutate, reason: cannotMutateReason } = useCanMutate();
-  const checksQuery = usePrChecks(owner, repo, pr.head.sha);
-  const mergeStatusQuery = usePrMergeStatus(owner, repo, pr.number, pr.base.ref);
-  const updateBranch = useUpdatePrBranch(owner, repo, pr.number);
-  const autoMerge = useSetPrAutoMerge(owner, repo, pr.number);
-  const deleteHeadRef = useDeletePrHeadRef(owner, repo, pr.number);
-  const restoreHeadRef = useRestorePrHeadRef(owner, repo, pr.number);
-  const [mergeOpen, setMergeOpen] = useState(false);
-  const [autoMergeOpen, setAutoMergeOpen] = useState(false);
-  const [checksExpanded, setChecksExpanded] = useState(false);
-
-  const mergeStatus = mergeStatusQuery.data;
-  const allowedMethods = useMemo(() => allowedMergeMethods(repoQuery.data), [repoQuery.data]);
-  const checkBreakdown = useMemo(
-    () => buildCheckBreakdown(checksQuery.data, mergeStatus),
-    [checksQuery.data, mergeStatus],
-  );
 
   // When live CI checks finish, refresh PR detail + mergeStatus so the merge box
   // immediately transitions out of BLOCKED/pending without hanging on stale data.
-  const checksLive = hasLiveChecks(checksQuery.data);
-  const prevChecksLiveRef = useRef<{ sha: string; live: boolean }>({
-    sha: pr.head.sha,
-    live: checksLive,
-  });
+  const checksLive = hasLiveChecks(merge.checksQuery.data);
+  const prevChecksLiveRef = useRef({ sha: pr.head.sha, live: checksLive });
   useEffect(() => {
     const prev = prevChecksLiveRef.current;
     prevChecksLiveRef.current = { sha: pr.head.sha, live: checksLive };
     if (prev.sha === pr.head.sha && prev.live && !checksLive) {
       evictETagsForRepo(owner, repo);
-      void Promise.all([
-        queryClient.invalidateQueries({ queryKey: pullsKeys.detail(owner, repo, pr.number) }),
-        queryClient.invalidateQueries({ queryKey: pullsKeys.mergeStatus(owner, repo, pr.number) }),
-      ]);
+      for (const queryKey of [
+        pullsKeys.detail(owner, repo, pr.number),
+        pullsKeys.mergeStatus(owner, repo, pr.number),
+      ])
+        void queryClient.invalidateQueries({ queryKey });
     }
   }, [checksLive, owner, pr.head.sha, pr.number, queryClient, repo]);
 
-  const handleRefreshStatus = () => {
-    evictETagsForRepo(owner, repo);
-    resetMergeabilityPoll(owner, repo, pr.number);
-    void Promise.all([
-      queryClient.invalidateQueries({ queryKey: pullsKeys.detail(owner, repo, pr.number) }),
-      queryClient.invalidateQueries({ queryKey: pullsKeys.mergeStatus(owner, repo, pr.number) }),
-      queryClient.invalidateQueries({ queryKey: pullsKeys.checks(owner, repo, pr.head.sha) }),
-    ]);
+  if (merge.state === "merged")
+    return <MergedBox owner={owner} repo={repo} pr={pr} merge={merge} />;
+  if (merge.state === "closed")
+    return <ClosedBox owner={owner} repo={repo} pr={pr} merge={merge} />;
+  return <OpenBox owner={owner} repo={repo} pr={pr} merge={merge} />;
+}
+
+// ─── Open ──────────────────────────────────────────────────────────────────
+
+const TONE_COLOR: Record<MergeTone, string> = {
+  ready: "--color-success",
+  blocked: "--color-danger",
+  waiting: "--color-warning",
+  quiet: "--color-fg-faint",
+};
+
+const TONE_ICON: Record<MergeTone, LucideIcon> = {
+  ready: Check,
+  blocked: X,
+  waiting: Clock,
+  quiet: GitPullRequestDraft,
+};
+
+function OpenBox({ owner, repo, pr, merge }: Props & { merge: MergeState }) {
+  const { state, mergeStatus, readiness, requirements, verdict, allowedMethods } = merge;
+  const { canMutate, reason } = useCanMutate();
+  const doMerge = useMergePr(owner, repo, pr.number);
+  const autoMerge = useSetPrAutoMerge(owner, repo, pr.number);
+  const updateBranch = useUpdatePrBranch(owner, repo, pr.number);
+  const enqueue = useEnqueuePr(owner, repo, pr.number);
+  const dequeue = useDequeuePr(owner, repo, pr.number);
+  const toggleState = useTogglePrState(owner, repo, pr.number);
+  const setDraft = useSetPrDraft(owner, repo, pr.number);
+  const [dialog, setDialog] = useState<MergeIntent | null>(null);
+  // Which dialog the closing animation still shows.
+  const lastIntent = useRef<MergeIntent>("merge");
+  if (dialog) lastIntent.current = dialog;
+
+  const isDraft = state === "draft";
+  const queue = mergeStatus?.mergeQueueEnabled ?? false;
+  const queued = mergeStatus?.mergeQueueEntry ?? null;
+  const auto = mergeStatus?.autoMergeRequest ?? null;
+  const canAuto =
+    !auto &&
+    !queued &&
+    !isDraft &&
+    !merge.hasConflicts &&
+    !readiness.canMergeNow &&
+    allowedMethods.length > 0 &&
+    !!mergeStatus?.viewerCanEnableAutoMerge;
+  const canUpdate =
+    merge.isBehind && !merge.hasConflicts && (mergeStatus?.viewerCanUpdateBranch ?? false);
+
+  const openDialog = (intent: MergeIntent) => {
+    doMerge.reset();
+    autoMerge.reset();
+    setDialog(intent);
   };
 
-  if (state === "merged") {
-    return (
-      <TerminalBox
-        tone="merged"
-        icon={GitMerge}
-        title="Merged and closed"
-        detail={pr.merged_by ? `by ${pr.merged_by.login}` : undefined}
-        actions={
-          <HeadBranchActions
-            pr={pr}
-            mergeStatus={mergeStatus}
-            deletePending={deleteHeadRef.isPending}
-            restorePending={restoreHeadRef.isPending}
-            onDelete={() => deleteHeadRef.mutate({ pr })}
-            onRestore={() => restoreHeadRef.mutate({ pullRequestId: pr.node_id })}
-          />
-        }
-      />
-    );
-  }
+  return (
+    <Box tone={TONE_COLOR[verdict.tone]}>
+      <div className="flex items-start gap-3 px-4 py-3">
+        <Mark color={TONE_COLOR[verdict.tone]} icon={TONE_ICON[verdict.tone]} />
+        <div className="min-w-0 flex-1">
+          <p className="text-body font-medium text-foreground">{verdict.title}</p>
+          {verdict.detail && <p className="text-ui text-muted-foreground">{verdict.detail}</p>}
+        </div>
+        <TipButton
+          icon={RefreshCcw}
+          label="Refresh merge status"
+          size="icon-sm"
+          disabled={merge.refreshing}
+          iconClassName={cn(merge.refreshing && "animate-spin motion-reduce:animate-none")}
+          onClick={() => void merge.refresh()}
+        />
+      </div>
 
-  if (state === "closed") {
-    return (
-      <TerminalBox
-        tone="danger"
-        icon={GitPullRequestClosed}
-        title="Closed"
-        actions={
+      {(requirements.length > 0 || merge.mergeStatusQuery.isError) && (
+        <ul className="flex flex-col gap-2 border-t border-border px-4 py-3">
+          {merge.mergeStatusQuery.isError && (
+            <RequirementRow
+              status="warn"
+              label="Couldn't load the branch rules"
+              detail={`${describeError(merge.mergeStatusQuery.error)} GitHub still checks them when you merge.`}
+            />
+          )}
+          {requirements.map((item) => (
+            <RequirementRow key={item.id} {...item} />
+          ))}
+        </ul>
+      )}
+
+      {merge.hasConflicts && <ConflictHelp pr={pr} owner={owner} repo={repo} />}
+
+      <ChecksSection owner={owner} repo={repo} merge={merge} />
+
+      {auto && (
+        <Strip
+          icon={Clock}
+          text={`${METHOD_NAME[auto.mergeMethod]} is set to happen once the requirements are met${
+            auto.enabledBy ? `, turned on by ${auto.enabledBy.login}` : ""
+          }.`}
+        >
+          {mergeStatus?.viewerCanDisableAutoMerge && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={autoMerge.isPending || !canMutate}
+              title={reason}
+              onClick={() => autoMerge.mutate({ pullRequestId: pr.node_id, enabled: false })}
+            >
+              Turn off
+            </Button>
+          )}
+        </Strip>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2 border-t border-border px-4 py-3">
+        {queued ? (
           <Button
             size="sm"
             variant="outline"
-            disabled={toggleState.isPending || !canMutate}
-            title={cannotMutateReason}
-            onClick={() => toggleState.mutate({ state: "open" })}
+            disabled={dequeue.isPending || !canMutate}
+            title={reason}
+            onClick={() => dequeue.mutate({ pullRequestId: pr.node_id })}
           >
-            Reopen
+            Remove from queue
           </Button>
-        }
-      />
-    );
-  }
+        ) : isDraft ? (
+          readiness.canWrite && (
+            <Button
+              size="sm"
+              disabled={setDraft.isPending || !canMutate}
+              title={reason}
+              onClick={() => setDraft.mutate({ draft: false, nodeId: pr.node_id })}
+            >
+              Ready for review
+            </Button>
+          )
+        ) : (
+          <>
+            {readiness.canMergeNow && (
+              <Button
+                size="sm"
+                disabled={doMerge.isPending || enqueue.isPending || !canMutate}
+                title={reason}
+                onClick={() =>
+                  queue
+                    ? enqueue.mutate({ pullRequestId: pr.node_id, expectedHeadOid: pr.head.sha })
+                    : openDialog("merge")
+                }
+              >
+                <GitMerge data-icon="inline-start" />
+                {queue ? "Add to merge queue" : "Merge"}
+              </Button>
+            )}
+            {canAuto && (
+              <Button
+                size="sm"
+                disabled={!canMutate}
+                title={reason}
+                onClick={() => openDialog("auto-merge")}
+              >
+                <Clock data-icon="inline-start" />
+                Merge when ready
+              </Button>
+            )}
+            {readiness.canBypassRequirements && !merge.checksQuery.isPending && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={doMerge.isPending || !canMutate}
+                title={reason}
+                onClick={() => openDialog("bypass")}
+              >
+                <AlertTriangle data-icon="inline-start" />
+                {requirements.some((item) => item.blocksMerge) ? "Bypass and merge" : "Try merging"}
+              </Button>
+            )}
+          </>
+        )}
 
-  const mergeability = resolveMergeability(pr, mergeStatus);
-  const hasConflicts = mergeability === "conflicting";
-  const isCheckingMergeability = mergeability === "checking";
-  const mergeabilityTimedOut =
-    isCheckingMergeability && isMergeabilityPollExhausted(owner, repo, pr.number, pr.head.sha);
-  const isBehind = pr.mergeable_state === "behind" || mergeStatus?.mergeStateStatus === "BEHIND";
+        {canUpdate && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={updateBranch.isPending || !canMutate}
+                title={reason}
+              >
+                {updateBranch.isPending ? "Updating" : "Update branch"}
+                <ChevronDown data-icon="inline-end" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              {(["merge", "rebase"] as const).map((method) => (
+                <DropdownMenuItem
+                  key={method}
+                  onSelect={() =>
+                    updateBranch.mutate({
+                      pullRequestId: pr.node_id,
+                      expectedHeadSha: pr.head.sha,
+                      method,
+                    })
+                  }
+                >
+                  {method === "merge"
+                    ? `Merge ${pr.base.ref} into this branch`
+                    : `Rebase this branch onto ${pr.base.ref}`}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
 
-  const previewReadiness = evaluateMergeReadiness({
-    state,
-    mergeability,
-    mergeabilityTimedOut,
-    blockedByRequirements: true,
-    allowedMethods,
-    repoPermissions: repoQuery.data?.permissions,
-    mergeStatus,
-  });
+        {/* The author can close their own; anyone else needs write access. GitHub has the last word. */}
+        <Button
+          size="sm"
+          variant="ghost"
+          className="ml-auto"
+          disabled={toggleState.isPending || !canMutate}
+          title={reason}
+          onClick={() => toggleState.mutate({ state: "closed" })}
+        >
+          Close
+        </Button>
+      </div>
 
-  const requirements = buildRequirements({
-    pr,
-    state,
-    mergeStatus,
-    checksPending: checksQuery.isPending,
-    checksError: checksQuery.isError,
-    checkBreakdown,
-    hasConflicts,
-    isBehind,
-    bypassStatus: previewReadiness.bypassStatus,
-    onUpdateBranch: () => updateBranch.mutate({ expectedHeadSha: pr.head.sha }),
-    updateBranchPending: updateBranch.isPending || !canMutate,
-  });
-  const blockedByRequirements = requirements.some((item) => item.blocksMerge);
-  const readiness = evaluateMergeReadiness({
-    state,
-    mergeability,
-    mergeabilityTimedOut,
-    blockedByRequirements,
-    allowedMethods,
-    repoPermissions: repoQuery.data?.permissions,
-    mergeStatus,
-  });
-  const {
-    canMergeNow,
-    canBypassRequirements,
-    canOpenMergeDialog,
-    bypassStatus,
-    bypassReason,
-    viewerCanMerge,
-  } = readiness;
-
-  const canEnableAutoMerge =
-    repoQuery.data?.allow_auto_merge !== false &&
-    !mergeStatus?.autoMergeRequest &&
-    !!mergeStatus?.viewerCanEnableAutoMerge &&
-    state !== "draft" &&
-    !hasConflicts &&
-    allowedMethods.length > 0;
-
-  const isRefreshing = checksQuery.isFetching || mergeStatusQuery.isFetching;
-
-  const accentVar = hasConflicts
-    ? "--color-danger"
-    : canMergeNow
-      ? "--color-success"
-      : state === "draft"
-        ? "--color-fg-faint"
-        : "--color-warning";
-
-  return (
-    <div
-      className="overflow-hidden rounded-lg border"
-      style={{
-        borderColor: `color-mix(in oklab, var(${accentVar}) 40%, var(--color-border))`,
-        backgroundColor: `color-mix(in oklab, var(${accentVar}) 6%, var(--color-bg))`,
-      }}
-    >
-      <ChecksSection
+      <PrMergeDialog
+        open={dialog !== null}
+        onOpenChange={(open) => !open && setDialog(null)}
         owner={owner}
         repo={repo}
-        loading={checksQuery.isPending}
-        error={checksQuery.isError}
-        data={checksQuery.data}
-        expanded={checksExpanded}
-        onExpandedChange={setChecksExpanded}
-        breakdown={checkBreakdown}
+        pr={pr}
+        intent={dialog ?? lastIntent.current}
+        allowedMethods={allowedMethods}
+        unmet={requirements.filter((item) => item.blocksMerge).map((item) => item.label)}
+        isPending={doMerge.isPending || autoMerge.isPending}
+        error={doMerge.error ?? autoMerge.error}
+        onConfirm={(vars) => {
+          // Still clickable while it animates closed, after the merge went through.
+          if (!dialog) return;
+          const done = { onSuccess: () => setDialog(null) };
+          if (dialog === "auto-merge")
+            autoMerge.mutate(
+              {
+                ...vars,
+                pullRequestId: pr.node_id,
+                enabled: true,
+                expectedHeadOid: pr.head.sha,
+              },
+              done,
+            );
+          else
+            doMerge.mutate(
+              {
+                ...vars,
+                pullRequestId: pr.node_id,
+                expectedHeadOid: pr.head.sha,
+                bypassRequirements: dialog === "bypass",
+              },
+              done,
+            );
+        }}
       />
+    </Box>
+  );
+}
 
-      <RequirementsSection
-        requirements={requirements}
-        mergeStatusLoading={mergeStatusQuery.isPending}
-        mergeStatusError={mergeStatusQuery.isError}
-        isRefreshing={isRefreshing}
-        onRefresh={handleRefreshStatus}
-      />
+const METHOD_NAME: Record<MergeMethod, string> = {
+  merge: "A merge commit",
+  squash: "A squash merge",
+  rebase: "A rebase merge",
+};
 
-      {mergeStatus?.autoMergeRequest && (
-        <AutoMergeBanner
-          request={mergeStatus.autoMergeRequest}
-          canDisable={mergeStatus.viewerCanDisableAutoMerge}
-          disabled={autoMerge.isPending || !canMutate}
-          onDisable={() => autoMerge.mutate({ pullRequestId: pr.node_id, enabled: false })}
+const REQUIREMENT_ICON: Record<RequirementStatus, { Icon: LucideIcon; tone: string }> = {
+  pass: { Icon: Check, tone: "text-(--color-success)" },
+  fail: { Icon: X, tone: "text-(--color-danger)" },
+  pending: { Icon: Clock, tone: "text-(--color-warning)" },
+  warn: { Icon: AlertTriangle, tone: "text-(--color-warning)" },
+};
+
+function RequirementRow({
+  status,
+  label,
+  detail,
+}: Pick<Requirement, "status" | "label" | "detail">) {
+  const { Icon, tone } = REQUIREMENT_ICON[status];
+  return (
+    <li className="flex items-start gap-2.5">
+      <Icon className={cn("mt-0.5 size-4 shrink-0", tone)} strokeWidth={2.25} aria-hidden />
+      <p className="min-w-0 text-ui text-muted-foreground">
+        <span className="font-medium text-foreground">{label}</span>
+        {detail && <span className="ml-1.5">{detail}</span>}
+      </p>
+    </li>
+  );
+}
+
+/** Conflicts can't be fixed here, so hand over the commands that fix them. */
+function ConflictHelp({ owner, repo, pr }: Props) {
+  const fork = pr.head.repo && pr.head.repo.full_name !== `${owner}/${repo}`;
+  const commands = [
+    fork ? `gh pr checkout ${pr.number}` : `git fetch origin && git switch ${pr.head.ref}`,
+    fork
+      ? `git pull --no-rebase https://github.com/${owner}/${repo}.git ${pr.base.ref}`
+      : `git merge origin/${pr.base.ref}`,
+    "# fix the files Git lists, then",
+    "git commit -a",
+    "git push",
+  ].join("\n");
+  return (
+    <Collapsible className="border-t border-border">
+      <CollapsibleTrigger className="group flex w-full items-center gap-2 px-4 py-2 text-left text-ui text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
+        <ChevronRight className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
+        How to resolve the conflicts
+      </CollapsibleTrigger>
+      <CollapsibleContent className="relative px-4 pb-3">
+        <pre className="overflow-x-auto rounded-md border border-border bg-background p-3 pr-10 font-mono text-code text-foreground">
+          {commands}
+        </pre>
+        <TipButton
+          icon={Copy}
+          label="Copy commands"
+          className="absolute top-2 right-6"
+          onClick={() =>
+            void navigator.clipboard.writeText(commands).then(
+              () => toast.success("Copied"),
+              () => toast.error("Couldn't copy to the clipboard"),
+            )
+          }
         />
-      )}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
 
-      <div className="flex items-center gap-3 border-t border-border/40 px-4 py-3">
-        <ReadinessIcon
-          hasConflicts={hasConflicts}
-          checking={isCheckingMergeability && !mergeabilityTimedOut}
-          draft={state === "draft"}
-          ready={canMergeNow}
-        />
-        <div className="min-w-0 flex-1">
+// ─── Checks ────────────────────────────────────────────────────────────────
+
+const ORDER: CheckBucket[] = ["failing", "cancelled", "pending", "passing", "skipped"];
+
+function ChecksSection({ owner, repo, merge }: { owner: string; repo: string; merge: MergeState }) {
+  const { checksQuery, checks } = merge;
+  const summary = checks.all;
+  const state = summaryState(summary);
+  const [openByUser, setOpen] = useState<boolean>();
+  if (!checksQuery.data) return null;
+  if (!state && checks.missingRequired.length === 0) return null;
+
+  const rows = [
+    ...dedupeLatestCheckRuns(checksQuery.data.checkRuns).map((run) => ({
+      key: `run-${run.id}`,
+      bucket: checkRunBucket(run),
+      required: checks.requiredNames.has(run.name),
+      row: (required: boolean) => (
+        <CheckRunRow owner={owner} repo={repo} run={run} required={required} />
+      ),
+    })),
+    ...checksQuery.data.combined.statuses.map((status) => ({
+      key: `status-${status.id}`,
+      bucket: statusBucket(status.state),
+      required: checks.requiredNames.has(status.context),
+      row: (required: boolean) => <StatusRow status={status} required={required} />,
+    })),
+  ].sort(
+    (a, b) =>
+      ORDER.indexOf(a.bucket) - ORDER.indexOf(b.bucket) || Number(b.required) - Number(a.required),
+  );
+
+  return (
+    <Collapsible
+      open={openByUser ?? state === "failing"}
+      onOpenChange={setOpen}
+      className="border-t border-border"
+    >
+      <CollapsibleTrigger className="group flex w-full items-center gap-2.5 px-4 py-2.5 text-left transition-colors hover:bg-muted">
+        {state ? <CheckGlyph bucket={state} /> : <Circle className="size-4" />}
+        <span className="text-ui font-medium text-foreground">{summaryTitle(summary)}</span>
+        <span className="min-w-0 flex-1 truncate text-caption text-muted-foreground">
+          {state && state !== "passing" && state !== "skipped" ? summaryCounts(summary) : ""}
+        </span>
+        <ChevronRight className="size-3.5 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
+      </CollapsibleTrigger>
+      <CollapsibleContent className="max-h-80 overflow-y-auto border-t border-border">
+        {checks.missingRequired.map((name) => (
+          <MissingCheckRow key={name} name={name} />
+        ))}
+        {rows.map(({ key, row, required }) => (
+          <div key={key}>{row(required)}</div>
+        ))}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+// ─── Merged and closed ─────────────────────────────────────────────────────
+
+function MergedBox({ owner, repo, pr, merge }: Props & { merge: MergeState }) {
+  const { canMutate, reason } = useCanMutate();
+  const navigate = useNavigate();
+  const revert = useRevertPr(owner, repo, pr.number);
+  const [reverting, setReverting] = useState(false);
+  const [title, setTitle] = useState(`Revert "${pr.title}"`);
+
+  return (
+    <Box tone="--color-pr-merged">
+      <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+        <Mark color="--color-pr-merged" icon={GitMerge} />
+        <div className="min-w-40 flex-1">
           <p className="text-body font-medium text-foreground">
-            {readinessTitle({
-              hasConflicts,
-              mergeability,
-              mergeabilityTimedOut,
-              state,
-              canMergeNow,
-              canBypassRequirements,
-              bypassStatus,
-              bypassReason,
-              isBehind,
-              mergeStatus,
-            })}
+            Merged{pr.merged_by ? ` by ${pr.merged_by.login}` : ""}
           </p>
-          <p className="mt-0.5 text-caption text-muted-foreground">
-            {readinessDetail({
-              hasConflicts,
-              mergeability,
-              mergeabilityTimedOut,
-              state,
-              canMergeNow,
-              canBypassRequirements,
-              bypassStatus,
-              bypassReason,
-              viewerCanMerge,
-              isBehind,
-              mergeStatus,
-              allowedMethods,
-            })}
+          <p className="text-ui text-muted-foreground">
+            {merge.mergeStatus && !merge.mergeStatus.headRefExists
+              ? "The branch was deleted."
+              : `The commits are in ${pr.base.ref}.`}
           </p>
         </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          {mergeabilityTimedOut && (
-            <Button size="sm" variant="outline" onClick={handleRefreshStatus}>
-              <RefreshCcw data-icon="inline-start" />
-              Retry
-            </Button>
-          )}
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={toggleState.isPending || !canMutate}
-            title={cannotMutateReason}
-            onClick={() => toggleState.mutate({ state: "closed" })}
-          >
-            Close
-          </Button>
-          {canEnableAutoMerge && (
+        <div className="flex flex-wrap items-center gap-2">
+          <HeadBranchActions owner={owner} repo={repo} pr={pr} merge={merge} />
+          {merge.readiness.canWrite && (
             <Button
               size="sm"
               variant="outline"
               disabled={!canMutate}
-              title={cannotMutateReason}
-              onClick={() => {
-                autoMerge.reset();
-                setAutoMergeOpen(true);
-              }}
+              title={reason}
+              onClick={() => setReverting(true)}
             >
-              <Clock data-icon="inline-start" />
-              Auto-merge
-            </Button>
-          )}
-          {state !== "draft" && !hasConflicts && viewerCanMerge && (
-            <Button
-              size="sm"
-              disabled={merge.isPending || !canOpenMergeDialog || !canMutate}
-              onClick={() => {
-                merge.reset();
-                setMergeOpen(true);
-              }}
-              className={cn(
-                "border text-foreground",
-                canBypassRequirements
-                  ? "border-[color-mix(in_oklab,var(--color-warning)_50%,var(--color-border))] bg-[color-mix(in_oklab,var(--color-warning)_12%,var(--color-bg-subtle))] hover:bg-[color-mix(in_oklab,var(--color-warning)_20%,var(--color-bg-subtle))]"
-                  : "border-[color-mix(in_oklab,var(--color-success)_50%,var(--color-border))] bg-[color-mix(in_oklab,var(--color-success)_12%,var(--color-bg-subtle))] hover:bg-[color-mix(in_oklab,var(--color-success)_20%,var(--color-bg-subtle))]",
-              )}
-              title={
-                cannotMutateReason ??
-                (canOpenMergeDialog
-                  ? undefined
-                  : isCheckingMergeability && !mergeabilityTimedOut
-                    ? "Checking whether this branch can be merged cleanly"
-                    : "Resolve merge requirements first, or use a GitHub account with bypass access")
-              }
-            >
-              <GitMerge data-icon="inline-start" />
-              {canBypassRequirements ? "Bypass and merge" : "Merge"}
+              <Undo2 data-icon="inline-start" />
+              Revert
             </Button>
           )}
         </div>
       </div>
-
-      <PrMergeDialog
-        open={mergeOpen}
-        onOpenChange={setMergeOpen}
-        pr={pr}
-        isPending={merge.isPending}
-        intent={canBypassRequirements ? "admin-merge" : "merge"}
-        allowedMethods={allowedMethods}
-        errorMessage={merge.isError ? formatMutationError(merge.error) : undefined}
-        onConfirm={(vars) =>
-          merge.mutate(
-            {
-              ...vars,
-              pullRequestId: pr.node_id,
-              expectedHeadOid: pr.head.sha,
-              bypassRequirements: canBypassRequirements,
-            },
-            { onSuccess: () => setMergeOpen(false) },
-          )
-        }
-      />
-      <PrMergeDialog
-        open={autoMergeOpen}
-        onOpenChange={setAutoMergeOpen}
-        pr={pr}
-        intent="auto-merge"
-        isPending={autoMerge.isPending}
-        allowedMethods={allowedMethods}
-        errorMessage={autoMerge.isError ? formatMutationError(autoMerge.error) : undefined}
-        onConfirm={(vars) =>
-          autoMerge.mutate(
-            {
-              pullRequestId: pr.node_id,
-              enabled: true,
-              method: vars.method,
-              commitTitle: vars.commitTitle,
-              commitMessage: vars.commitMessage,
-            },
-            { onSuccess: () => setAutoMergeOpen(false) },
-          )
-        }
-      />
-    </div>
-  );
-}
-
-function TerminalBox({
-  tone,
-  icon: Icon,
-  title,
-  detail,
-  actions,
-}: {
-  tone: "merged" | "danger";
-  icon: LucideIcon;
-  title: string;
-  detail?: string;
-  actions?: React.ReactNode;
-}) {
-  const color = tone === "merged" ? "--color-pr-merged" : "--color-danger";
-  return (
-    <div
-      className="flex items-center gap-3 rounded-lg border p-4"
-      style={{
-        borderColor: `color-mix(in oklab, var(${color}) 40%, var(--color-border))`,
-        backgroundColor: `color-mix(in oklab, var(${color}) 6%, var(--color-bg))`,
-      }}
-    >
-      <div
-        className="flex size-7 shrink-0 items-center justify-center rounded-full"
-        style={{ backgroundColor: `var(${color})` }}
+      <ConfirmDialog
+        open={reverting}
+        onOpenChange={setReverting}
+        title="Revert this pull request?"
+        description={`Opens a new pull request into ${pr.base.ref} that undoes these changes. Nothing changes until you merge it.`}
+        confirmLabel="Create revert"
+        onConfirm={async () => {
+          const created = await revert.mutateAsync({
+            pullRequestId: pr.node_id,
+            title: title.trim() || `Revert "${pr.title}"`,
+            body: `Reverts ${owner}/${repo}#${pr.number}`,
+            draft: false,
+          });
+          void navigate({
+            to: "/$owner/$repo/pull/$number",
+            params: { owner, repo, number: created },
+          });
+        }}
       >
-        <Icon className="size-4 text-primary-foreground" />
-      </div>
-      <div className="min-w-0 flex-1">
-        <p className="text-body font-medium text-foreground">{title}</p>
-        {detail && <p className="mt-0.5 text-caption text-muted-foreground">{detail}</p>}
-      </div>
-      {actions}
-    </div>
+        <Field>
+          <FieldLabel htmlFor="revert-title">Title</FieldLabel>
+          <Input id="revert-title" value={title} onChange={(e) => setTitle(e.target.value)} />
+        </Field>
+      </ConfirmDialog>
+    </Box>
   );
 }
 
-function HeadBranchActions({
-  pr,
-  mergeStatus,
-  deletePending,
-  restorePending,
-  onDelete,
-  onRestore,
-}: {
-  pr: PullRequest;
-  mergeStatus: PrMergeStatusData | undefined;
-  deletePending: boolean;
-  restorePending: boolean;
-  onDelete: () => void;
-  onRestore: () => void;
-}) {
+function ClosedBox({ owner, repo, pr, merge }: Props & { merge: MergeState }) {
   const { canMutate, reason } = useCanMutate();
-  if (!mergeStatus) return null;
-  if (
-    mergeStatus.headRefExists &&
-    mergeStatus.viewerCanDeleteHeadRef &&
-    pr.head.ref !== pr.base.ref
-  ) {
+  const toggleState = useTogglePrState(owner, repo, pr.number);
+  const gone = merge.mergeStatus?.headRefExists === false;
+  return (
+    <Box tone="--color-danger">
+      <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+        <Mark color="--color-danger" icon={GitPullRequestClosed} />
+        <div className="min-w-40 flex-1">
+          <p className="text-body font-medium text-foreground">Closed without merging</p>
+          {gone && (
+            <p className="text-ui text-muted-foreground">
+              The branch was deleted. Restore it to reopen this.
+            </p>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <HeadBranchActions owner={owner} repo={repo} pr={pr} merge={merge} />
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={toggleState.isPending || !canMutate || gone}
+            title={reason}
+            onClick={() => toggleState.mutate({ state: "open" })}
+          >
+            Reopen
+          </Button>
+        </div>
+      </div>
+    </Box>
+  );
+}
+
+function HeadBranchActions({ owner, repo, pr, merge }: Props & { merge: MergeState }) {
+  const { canMutate, reason } = useCanMutate();
+  const remove = useDeletePrHeadRef(owner, repo, pr.number);
+  const restore = useRestorePrHeadRef(owner, repo, pr.number);
+  const status = merge.mergeStatus;
+  if (!status) return null;
+  if (!status.headRefExists)
     return (
       <Button
         size="sm"
         variant="outline"
-        disabled={deletePending || !canMutate}
+        disabled={restore.isPending || !canMutate}
         title={reason}
-        onClick={onDelete}
-      >
-        <Trash2 data-icon="inline-start" />
-        Delete branch
-      </Button>
-    );
-  }
-  if (!mergeStatus.headRefExists) {
-    return (
-      <Button
-        size="sm"
-        variant="outline"
-        disabled={restorePending || !canMutate}
-        title={reason}
-        onClick={onRestore}
+        onClick={() => restore.mutate({ pr })}
       >
         <RotateCcw data-icon="inline-start" />
         Restore branch
       </Button>
     );
-  }
-  return null;
-}
-
-function ChecksSection({
-  owner,
-  repo,
-  loading,
-  error,
-  data,
-  expanded,
-  onExpandedChange,
-  breakdown,
-}: {
-  owner: string;
-  repo: string;
-  loading: boolean;
-  error: boolean;
-  data: PrChecksData | undefined;
-  expanded: boolean;
-  onExpandedChange: (expanded: boolean) => void;
-  breakdown: CheckBreakdown;
-}) {
-  const total = data ? data.checkRuns.length + data.combined.statuses.length : 0;
-  const summary = data ? summarizeChecks(data) : null;
-
+  if (!status.viewerCanDeleteHeadRef) return null;
   return (
-    <>
-      <button
-        type="button"
-        onClick={() => onExpandedChange(!expanded)}
-        className={cn(
-          "flex w-full items-center gap-3 px-4 py-3 text-left",
-          "outline-none transition-colors hover:bg-[color-mix(in_oklab,var(--color-fg)_4%,transparent)]",
-        )}
-      >
-        <ChevronRight
-          className={cn(
-            "size-3.5 shrink-0 text-muted-foreground transition-transform",
-            expanded && "rotate-90",
-          )}
-        />
-        {loading ? (
-          <>
-            <Loader2 className="size-4 shrink-0 animate-spin text-muted-foreground" />
-            <span className="text-body text-muted-foreground">Loading checks…</span>
-          </>
-        ) : error ? (
-          <>
-            <AlertCircle className="size-4 shrink-0 text-[var(--color-warning)]" />
-            <span className="text-body text-muted-foreground">Could not load checks</span>
-          </>
-        ) : !summary || total === 0 ? (
-          <>
-            <Circle className="size-4 shrink-0 text-muted-foreground" />
-            <span className="text-body text-muted-foreground">No checks</span>
-          </>
-        ) : (
-          <>
-            <SummaryIcon summary={summary} />
-            <div className="flex flex-1 items-center gap-2">
-              <span className="text-body text-foreground">
-                {summary.failing > 0 ? (
-                  <>
-                    <span className="font-medium text-[var(--color-danger)]">
-                      {summary.failing} failing
-                    </span>
-                    <span className="mx-1 text-muted-foreground">·</span>
-                    <span>{summary.passing} passed</span>
-                  </>
-                ) : summary.pending > 0 ? (
-                  <>
-                    <span className="font-medium text-[var(--color-warning)]">
-                      {summary.pending} pending
-                    </span>
-                    <span className="mx-1 text-muted-foreground">·</span>
-                    <span>{summary.passing} passed</span>
-                  </>
-                ) : (
-                  <span className="font-medium text-[var(--color-success)]">All checks passed</span>
-                )}
-              </span>
-              {breakdown.required.total > 0 && (
-                <span className="rounded bg-muted px-1.5 py-0.5 text-micro text-muted-foreground">
-                  {breakdown.required.total} required
-                </span>
-              )}
-            </div>
-            {summary.total > 0 && <ProgressBar summary={summary} />}
-          </>
-        )}
-      </button>
-
-      {expanded && data && (
-        <div className="border-t border-border/40">
-          {breakdown.missingRequired.map((name) => (
-            <MissingRequiredCheckRow key={name} name={name} />
-          ))}
-          {data.checkRuns.map((run) => (
-            <CheckRunRow
-              key={run.id}
-              run={run}
-              owner={owner}
-              repo={repo}
-              required={breakdown.requiredNames.has(run.name)}
-            />
-          ))}
-          {data.combined.statuses.map((status) => (
-            <StatusRow
-              key={status.id}
-              status={status}
-              required={breakdown.requiredNames.has(status.context)}
-            />
-          ))}
-        </div>
-      )}
-    </>
-  );
-}
-
-function RequirementsSection({
-  requirements,
-  mergeStatusLoading,
-  mergeStatusError,
-  isRefreshing,
-  onRefresh,
-}: {
-  requirements: Requirement[];
-  mergeStatusLoading: boolean;
-  mergeStatusError: boolean;
-  isRefreshing: boolean;
-  onRefresh: () => void;
-}) {
-  return (
-    <div className="border-t border-border/40 px-4 py-3">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-caption font-medium uppercase tracking-wider text-muted-foreground">
-          <ShieldCheck className="size-3.5" />
-          Merge requirements
-          {mergeStatusLoading && <Loader2 className="size-3 animate-spin text-muted-foreground" />}
-        </div>
-        <button
-          type="button"
-          onClick={onRefresh}
-          disabled={isRefreshing}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-caption text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
-          title="Refresh checks, rules, and mergeability"
-        >
-          <RefreshCcw className={cn("size-3", isRefreshing && "animate-spin")} />
-          <span>Refresh</span>
-        </button>
-      </div>
-      <div className="flex flex-col gap-2">
-        {mergeStatusError && (
-          <RequirementRow
-            requirement={{
-              id: "merge-status-error",
-              status: "warn",
-              label: "Branch protection details unavailable",
-              detail:
-                "Checks and mergeability still use the REST response, but protected-branch rules could not be loaded.",
-              blocksMerge: false,
-            }}
-          />
-        )}
-        {requirements.map((requirement) => (
-          <RequirementRow key={requirement.id} requirement={requirement} />
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function AutoMergeBanner({
-  request,
-  canDisable,
-  disabled,
-  onDisable,
-}: {
-  request: NonNullable<PrMergeStatusData["autoMergeRequest"]>;
-  canDisable: boolean;
-  disabled: boolean;
-  onDisable: () => void;
-}) {
-  return (
-    <div className="flex items-center gap-3 border-t border-border/40 px-4 py-3">
-      <Clock className="size-4 shrink-0 text-[var(--color-warning)]" />
-      <div className="min-w-0 flex-1">
-        <p className="text-body font-medium text-foreground">Auto-merge enabled</p>
-        <p className="text-caption text-muted-foreground">
-          {request.mergeMethod} merge will run when requirements pass
-          {request.enabledBy ? `, enabled by ${request.enabledBy.login}` : ""}.
-        </p>
-      </div>
-      {canDisable && (
-        <Button size="xs" variant="ghost" disabled={disabled} onClick={onDisable}>
-          Disable
-        </Button>
-      )}
-    </div>
-  );
-}
-
-function ReadinessIcon({
-  hasConflicts,
-  checking,
-  draft,
-  ready,
-}: {
-  hasConflicts: boolean;
-  checking: boolean;
-  draft: boolean;
-  ready: boolean;
-}) {
-  if (hasConflicts) {
-    return (
-      <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-[var(--color-danger)]">
-        <XCircle className="size-4 text-primary-foreground" />
-      </div>
-    );
-  }
-  if (checking) {
-    return (
-      <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-[var(--color-warning)]">
-        <Loader2 className="size-4 animate-spin text-primary-foreground" />
-      </div>
-    );
-  }
-  if (draft) {
-    return (
-      <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted-foreground">
-        <Circle className="size-4 text-primary-foreground" />
-      </div>
-    );
-  }
-  return (
-    <div
-      className={cn(
-        "flex size-7 shrink-0 items-center justify-center rounded-full",
-        ready ? "bg-[var(--color-success)]" : "bg-[var(--color-warning)]",
-      )}
+    <Button
+      size="sm"
+      variant="outline"
+      disabled={remove.isPending || !canMutate}
+      title={reason}
+      onClick={() => remove.mutate({ pr })}
     >
-      {ready ? (
-        <CheckCircle2 className="size-4 text-primary-foreground" />
-      ) : (
-        <ShieldAlert className="size-4 text-primary-foreground" />
-      )}
-    </div>
+      <Trash2 data-icon="inline-start" />
+      Delete branch
+    </Button>
   );
 }
 
-type RequirementStatus = "pass" | "fail" | "pending" | "warn" | "neutral";
+// ─── Parts ─────────────────────────────────────────────────────────────────
 
-type Requirement = {
-  id: string;
-  status: RequirementStatus;
-  label: string;
-  detail: string;
-  blocksMerge: boolean;
-  action?: React.ReactNode;
-};
-
-function RequirementRow({ requirement }: { requirement: Requirement }) {
-  const config = requirementConfig(requirement.status);
-  const Icon = config.Icon;
+function Box({ tone, children }: { tone: string; children: ReactNode }) {
   return (
-    <div className="flex items-start gap-2.5">
-      <Icon className={cn("mt-0.5 size-4 shrink-0", config.tone)} />
-      <div className="min-w-0 flex-1">
-        <p className="text-ui font-medium text-foreground">{requirement.label}</p>
-        <p className="text-caption text-muted-foreground">{requirement.detail}</p>
-      </div>
-      {requirement.action}
-    </div>
+    <section
+      id={MERGE_BOX_ID}
+      aria-label="Merge status"
+      className="scroll-mt-16 overflow-hidden rounded-lg border"
+      style={{
+        borderColor: `color-mix(in oklab, var(${tone}) 40%, var(--color-border))`,
+        backgroundColor: `color-mix(in oklab, var(${tone}) 6%, var(--color-bg))`,
+      }}
+    >
+      {children}
+    </section>
   );
 }
 
-function requirementConfig(status: RequirementStatus): { Icon: LucideIcon; tone: string } {
-  switch (status) {
-    case "pass":
-      return { Icon: CheckCircle2, tone: "text-[var(--color-success)]" };
-    case "fail":
-      return { Icon: XCircle, tone: "text-[var(--color-danger)]" };
-    case "pending":
-      return { Icon: Clock, tone: "text-[var(--color-warning)]" };
-    case "warn":
-      return { Icon: AlertCircle, tone: "text-[var(--color-warning)]" };
-    default:
-      return { Icon: Circle, tone: "text-[var(--color-fg-faint)]" };
-  }
-}
-
-function buildRequirements({
-  pr,
-  state,
-  mergeStatus,
-  checksPending,
-  checksError,
-  checkBreakdown,
-  hasConflicts,
-  isBehind,
-  bypassStatus,
-  onUpdateBranch,
-  updateBranchPending,
-}: {
-  pr: PullRequest;
-  state: "open" | "closed" | "merged" | "draft";
-  mergeStatus: PrMergeStatusData | undefined;
-  checksPending: boolean;
-  checksError: boolean;
-  checkBreakdown: CheckBreakdown;
-  hasConflicts: boolean;
-  isBehind: boolean;
-  bypassStatus: BypassStatus;
-  onUpdateBranch: () => void;
-  updateBranchPending: boolean;
-}): Requirement[] {
-  const protection = mergeStatus?.protection;
-  const out: Requirement[] = [];
-
-  out.push(reviewRequirement(mergeStatus));
-  out.push(checksRequirement(checkBreakdown, checksPending, checksError, mergeStatus));
-
-  const unresolved = mergeStatus?.reviewThreads.unresolvedCount ?? 0;
-  const requiresResolution = protection?.requiresConversationResolution ?? false;
-  out.push({
-    id: "conversations",
-    status: unresolved === 0 ? "pass" : requiresResolution ? "fail" : "warn",
-    label:
-      unresolved === 0
-        ? "Conversations resolved"
-        : `${unresolved} unresolved ${unresolved === 1 ? "conversation" : "conversations"}`,
-    detail:
-      unresolved === 0
-        ? "No open review threads are blocking this pull request."
-        : requiresResolution
-          ? "Branch protection requires every review conversation to be resolved."
-          : "Unresolved threads do not appear to be required, but GitHub will still show them before merge.",
-    blocksMerge: unresolved > 0 && requiresResolution,
-  });
-
-  out.push({
-    id: "branch",
-    status: hasConflicts ? "fail" : isBehind ? "pending" : "pass",
-    label: hasConflicts
-      ? "Conflicts must be resolved"
-      : isBehind
-        ? "Branch is behind"
-        : "Branch can be merged",
-    detail: branchRequirementDetail({ pr, mergeStatus, hasConflicts, isBehind }),
-    blocksMerge: hasConflicts || (isBehind && (protection?.requiresStrictStatusChecks ?? false)),
-    action:
-      isBehind && mergeStatus?.viewerCanUpdateBranch ? (
-        <Button size="xs" variant="outline" disabled={updateBranchPending} onClick={onUpdateBranch}>
-          <RefreshCcw data-icon="inline-start" />
-          Update branch
-        </Button>
-      ) : undefined,
-  });
-
-  if (state === "draft") {
-    out.push({
-      id: "draft",
-      status: "pending",
-      label: "Draft pull request",
-      detail: "Mark this pull request as ready for review before merging.",
-      blocksMerge: true,
-    });
-  }
-
-  const alreadyBlocked = out.some((item) => item.blocksMerge);
-  if (mergeStatus?.mergeStateStatus === "BLOCKED" && !alreadyBlocked) {
-    out.push({
-      id: "blocked",
-      status: "warn",
-      label: "Blocked by repository rules",
-      detail:
-        bypassStatus === "allowed"
-          ? "GitHub reports this PR is blocked by branch protection or repository rules. Your account has permission to bypass and merge."
-          : bypassStatus === "possible"
-            ? "GitHub reports this PR is blocked by branch protection or repository rules. If your account has bypass access, you can bypass and merge."
-            : "GitHub reports this PR is blocked by branch protection, repository rules, or merge queue policy.",
-      blocksMerge: true,
-    });
-  }
-
-  if (checkBreakdown.required.total === 0 && protection?.requiresStatusChecks) {
-    out.push({
-      id: "required-checks-unknown",
-      status: "warn",
-      label: "Required checks not named",
-      detail:
-        "Branch protection requires status checks, but GitHub did not return named required contexts.",
-      blocksMerge: false,
-    });
-  }
-
-  return out;
-}
-
-function reviewRequirement(mergeStatus: PrMergeStatusData | undefined): Requirement {
-  const protection = mergeStatus?.protection;
-  const count = protection?.requiredApprovingReviewCount ?? 0;
-  const codeOwners = protection?.requiresCodeOwnerReviews ?? false;
-  const staleDismissal = protection?.dismissesStaleReviews ?? false;
-  const details = [
-    count > 0 ? `${count} approving ${count === 1 ? "review" : "reviews"}` : null,
-    codeOwners ? "code owner review" : null,
-    staleDismissal ? "stale reviews dismissed" : null,
-  ].filter(Boolean);
-
-  if (!mergeStatus) {
-    return {
-      id: "reviews",
-      status: "neutral",
-      label: "Review status unknown",
-      detail: "Branch protection review rules are still loading.",
-      blocksMerge: false,
-    };
-  }
-
-  if (mergeStatus.reviewDecision === "APPROVED") {
-    return {
-      id: "reviews",
-      status: "pass",
-      label: "Required reviews approved",
-      detail: details.length ? details.join(" · ") : "Latest reviewer decisions allow merging.",
-      blocksMerge: false,
-    };
-  }
-
-  if (mergeStatus.reviewDecision === "CHANGES_REQUESTED") {
-    return {
-      id: "reviews",
-      status: "fail",
-      label: "Changes requested",
-      detail: "At least one latest reviewer decision is requesting changes.",
-      blocksMerge: true,
-    };
-  }
-
-  if (mergeStatus.reviewDecision === "REVIEW_REQUIRED" || protection?.requiresApprovingReviews) {
-    return {
-      id: "reviews",
-      status: "pending",
-      label: "Review required",
-      detail: details.length
-        ? details.join(" · ")
-        : "A required approving review is still missing.",
-      blocksMerge: true,
-    };
-  }
-
-  return {
-    id: "reviews",
-    status: "neutral",
-    label: "No required reviews",
-    detail: "This branch does not report an approving-review requirement.",
-    blocksMerge: false,
-  };
-}
-
-function checksRequirement(
-  breakdown: CheckBreakdown,
-  checksPending: boolean,
-  checksError: boolean,
-  mergeStatus: PrMergeStatusData | undefined,
-): Requirement {
-  const required = breakdown.required;
-  const requiresChecks = mergeStatus?.protection.requiresStatusChecks ?? false;
-  if (checksError) {
-    return {
-      id: "checks",
-      status: "warn",
-      label: "Could not load status checks",
-      detail: "GitHub check runs failed to load. Click Refresh to retry.",
-      blocksMerge: requiresChecks,
-    };
-  }
-
-  if (checksPending && required.total === 0) {
-    const blocksWhileLoading =
-      !mergeStatus || requiresChecks || mergeStatus.mergeStateStatus === "BLOCKED";
-    return {
-      id: "checks",
-      status: "pending",
-      label: requiresChecks ? "Loading required checks" : "Loading checks",
-      detail: "GitHub status checks are still loading.",
-      blocksMerge: blocksWhileLoading,
-    };
-  }
-
-  if (required.total === 0) {
-    return {
-      id: "checks",
-      status: breakdown.all.failing > 0 ? "warn" : "neutral",
-      label: "No required checks",
-      detail:
-        breakdown.all.total > 0
-          ? `${breakdown.all.passing} passing · ${breakdown.all.pending} pending · ${breakdown.all.failing} failing optional checks.`
-          : "This branch does not report named required status checks.",
-      blocksMerge: false,
-    };
-  }
-
-  const blocked = required.failing > 0 || required.pending > 0 || required.missing > 0;
-  return {
-    id: "checks",
-    status: required.failing > 0 ? "fail" : blocked ? "pending" : "pass",
-    label: blocked ? "Required checks incomplete" : "Required checks passed",
-    detail: `${required.passing} passing · ${required.pending} pending · ${required.failing} failing · ${required.missing} missing`,
-    blocksMerge: blocked,
-  };
-}
-
-function branchRequirementDetail({
-  pr,
-  mergeStatus,
-  hasConflicts,
-  isBehind,
-}: {
-  pr: PullRequest;
-  mergeStatus: PrMergeStatusData | undefined;
-  hasConflicts: boolean;
-  isBehind: boolean;
-}) {
-  if (hasConflicts) return "This branch has conflicts with the base branch.";
-  if (isBehind) {
-    if (mergeStatus?.protection.requiresStrictStatusChecks) {
-      return "Branch protection requires this branch to be up to date before merging.";
-    }
-    const reasons = mergeStatus?.viewerCannotUpdateReasons ?? [];
-    return reasons.length > 0
-      ? `GitHub will not let this viewer update the branch: ${reasons.join(", ")}.`
-      : "This branch is behind the base branch and can be updated.";
-  }
-  if (mergeStatus?.mergeStateStatus === "HAS_HOOKS") {
-    return "Repository rules or merge hooks will run before merge completes.";
-  }
-  return `This branch can be merged into ${pr.base.ref}.`;
-}
-
-function readinessTitle({
-  hasConflicts,
-  mergeability,
-  mergeabilityTimedOut,
-  state,
-  canMergeNow,
-  canBypassRequirements,
-  bypassStatus,
-  bypassReason,
-  isBehind,
-  mergeStatus,
-}: {
-  hasConflicts: boolean;
-  mergeability: MergeabilityState;
-  mergeabilityTimedOut: boolean;
-  state: string;
-  canMergeNow: boolean;
-  canBypassRequirements: boolean;
-  bypassStatus: BypassStatus;
-  bypassReason: BypassReason;
-  isBehind: boolean;
-  mergeStatus: PrMergeStatusData | undefined;
-}) {
-  if (hasConflicts) return "Conflicts must be resolved";
-  if (state === "draft") return "Draft pull request";
-  if (mergeability === "checking") {
-    return mergeabilityTimedOut ? "Mergeability status unavailable" : "Checking mergeability…";
-  }
-  if (canMergeNow) return "Ready to merge";
-  if (canBypassRequirements && bypassStatus === "allowed") {
-    return bypassReason === "admin" ? "Administrator bypass available" : "Rule bypass available";
-  }
-  if (mergeStatus?.autoMergeRequest) return "Waiting for auto-merge";
-  if (isBehind) return "Branch update needed";
-  if (mergeStatus?.mergeStateStatus === "BLOCKED") return "Blocked by repository rules";
-  return "Waiting on merge requirements";
-}
-
-function readinessDetail({
-  hasConflicts,
-  mergeability,
-  mergeabilityTimedOut,
-  state,
-  canMergeNow,
-  canBypassRequirements,
-  bypassStatus,
-  bypassReason,
-  viewerCanMerge,
-  isBehind,
-  mergeStatus,
-  allowedMethods,
-}: {
-  hasConflicts: boolean;
-  mergeability: MergeabilityState;
-  mergeabilityTimedOut: boolean;
-  state: string;
-  canMergeNow: boolean;
-  canBypassRequirements: boolean;
-  bypassStatus: BypassStatus;
-  bypassReason: BypassReason;
-  viewerCanMerge: boolean;
-  isBehind: boolean;
-  mergeStatus: PrMergeStatusData | undefined;
-  allowedMethods: MergeMethod[];
-}) {
-  if (allowedMethods.length === 0) return "This repository has no merge methods enabled.";
-  if (hasConflicts) return "Resolve conflicts locally or on GitHub before merging.";
-  if (state === "draft") return "Mark as ready for review to enable merging.";
-  if (!viewerCanMerge) return "You need write access to this repository to merge pull requests.";
-  if (mergeability === "checking") {
-    return mergeabilityTimedOut
-      ? "GitHub is still calculating mergeability. Retry, or attempt to merge directly."
-      : "GitHub is checking whether this branch can be merged cleanly.";
-  }
-  if (canMergeNow) return `Available methods: ${allowedMethods.map(formatMethod).join(", ")}.`;
-  if (canBypassRequirements) {
-    if (bypassStatus === "allowed") {
-      return bypassReason === "ruleset"
-        ? "Your repository ruleset permissions allow bypassing these requirements to merge."
-        : "Your GitHub permissions allow merging without waiting for these requirements.";
-    }
-    return "Requirements are not all met, but you can attempt a bypass merge if your account has access.";
-  }
-  if (mergeStatus?.autoMergeRequest)
-    return "GitHub will merge this PR once the remaining requirements pass.";
-  if (isBehind) return "Update the branch, then wait for required checks to rerun.";
-  return "Complete required reviews, checks, and conversation resolution first.";
-}
-
-function formatMutationError(error: unknown): string {
-  if (error && typeof error === "object") {
-    if ("response" in error) {
-      const response = error.response as { data?: { message?: unknown } } | undefined;
-      if (typeof response?.data?.message === "string") return response.data.message;
-    }
-    if ("message" in error && typeof error.message === "string") return error.message;
-  }
-  return "GitHub rejected this request. Check your bypass permissions and try again.";
-}
-
-function allowedMergeMethods(repo: ReturnType<typeof useRepo>["data"]): MergeMethod[] {
-  const methods: MergeMethod[] = [];
-  if (repo?.allow_merge_commit !== false) methods.push("merge");
-  if (repo?.allow_squash_merge !== false) methods.push("squash");
-  if (repo?.allow_rebase_merge !== false) methods.push("rebase");
-  return methods;
-}
-
-function formatMethod(method: MergeMethod): string {
-  switch (method) {
-    case "squash":
-      return "squash";
-    case "rebase":
-      return "rebase";
-    default:
-      return "merge commit";
-  }
-}
-
-function ProgressBar({ summary }: { summary: CheckSummary }) {
+function Mark({ color, icon: Icon }: { color: string; icon: LucideIcon }) {
   return (
-    <div className="flex h-1.5 w-16 shrink-0 overflow-hidden rounded-full bg-[var(--color-bg-sunken)]">
-      {summary.passing > 0 && (
-        <div
-          className="h-full bg-[var(--color-success)]"
-          style={{ width: `${(summary.passing / summary.total) * 100}%` }}
-        />
-      )}
-      {summary.pending > 0 && (
-        <div
-          className="h-full bg-[var(--color-warning)]"
-          style={{ width: `${(summary.pending / summary.total) * 100}%` }}
-        />
-      )}
-      {summary.failing > 0 && (
-        <div
-          className="h-full bg-[var(--color-danger)]"
-          style={{ width: `${(summary.failing / summary.total) * 100}%` }}
-        />
-      )}
-    </div>
-  );
-}
-
-function SummaryIcon({ summary }: { summary: CheckSummary }) {
-  if (summary.failing > 0)
-    return <XCircle className="size-4 shrink-0 text-[var(--color-danger)]" />;
-  if (summary.pending > 0)
-    return <CircleDot className="size-4 shrink-0 text-[var(--color-warning)]" />;
-  return <CheckCircle2 className="size-4 shrink-0 text-[var(--color-success)]" />;
-}
-
-function CheckRunRow({
-  run,
-  owner,
-  repo,
-  required,
-}: {
-  run: CheckRun;
-  owner: string;
-  repo: string;
-  required: boolean;
-}) {
-  const { Icon, tone } = iconForCheckRun(run);
-  const url = run.html_url ?? run.details_url ?? undefined;
-  return (
-    <div className="flex items-center gap-3 px-4 py-2 transition-colors hover:bg-muted/50">
-      <Icon className={cn("size-4 shrink-0", tone)} />
-      <span className="min-w-0 flex-1 truncate text-caption text-foreground">{run.name}</span>
-      {required && <RequiredBadge />}
-      {run.app?.name && (
-        <span className="shrink-0 rounded bg-muted px-1.5 text-micro text-muted-foreground">
-          {run.app.name}
-        </span>
-      )}
-      {run.completed_at && (
-        <span className="shrink-0 text-caption text-[var(--color-fg-faint)]">
-          {formatRelativeTime(run.completed_at)}
-        </span>
-      )}
-      {url ? (
-        <CheckRunPeek owner={owner} repo={repo} checkUrl={url} checkName={run.name}>
-          <button
-            type="button"
-            className="shrink-0 rounded px-1.5 py-0.5 text-caption text-muted-foreground transition-colors duration-75 hover:bg-muted hover:text-foreground"
-          >
-            Details
-          </button>
-        </CheckRunPeek>
-      ) : null}
-    </div>
-  );
-}
-
-function StatusRow({
-  status,
-  required,
-}: {
-  status: {
-    id: number;
-    state: "pending" | "success" | "failure" | "error";
-    context: string;
-    description: string | null;
-    target_url: string | null;
-    updated_at: string;
-  };
-  required: boolean;
-}) {
-  const { Icon, tone } = iconForState(status.state);
-  return (
-    <div className="flex items-center gap-3 px-4 py-2 transition-colors hover:bg-muted/50">
-      <Icon className={cn("size-4 shrink-0", tone)} />
-      <span className="min-w-0 flex-1 truncate text-caption text-foreground">{status.context}</span>
-      {required && <RequiredBadge />}
-      {status.description && (
-        <span className="max-w-40 shrink-0 truncate text-caption text-muted-foreground">
-          {status.description}
-        </span>
-      )}
-      <span className="shrink-0 text-caption text-[var(--color-fg-faint)]">
-        {formatRelativeTime(status.updated_at)}
-      </span>
-      {status.target_url && (
-        <a
-          href={status.target_url}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="shrink-0 rounded px-1.5 py-0.5 text-caption text-muted-foreground transition-colors duration-75 hover:bg-muted hover:text-foreground"
-        >
-          Details
-        </a>
-      )}
-    </div>
-  );
-}
-
-function MissingRequiredCheckRow({ name }: { name: string }) {
-  return (
-    <div className="flex items-center gap-3 px-4 py-2 text-caption text-muted-foreground">
-      <Clock className="size-4 shrink-0 text-[var(--color-warning)]" />
-      <span className="min-w-0 flex-1 truncate text-foreground">{name}</span>
-      <RequiredBadge />
-      <span className="shrink-0 text-[var(--color-warning)]">missing</span>
-    </div>
-  );
-}
-
-function RequiredBadge() {
-  return (
-    <span className="shrink-0 rounded bg-muted px-1.5 text-micro text-muted-foreground">
-      required
+    <span
+      className="flex size-6 shrink-0 items-center justify-center rounded-full"
+      style={{ backgroundColor: `var(${color})` }}
+    >
+      <Icon className="size-3.5 text-background" strokeWidth={2.5} aria-hidden />
     </span>
   );
 }
 
-function iconForCheckRun(run: CheckRun): { Icon: LucideIcon; tone: string } {
-  if (run.status !== "completed") {
-    if (run.status === "in_progress")
-      return { Icon: Loader2, tone: "animate-spin text-[var(--color-warning)]" };
-    return { Icon: Clock, tone: "text-[var(--color-warning)]" };
-  }
-  switch (run.conclusion) {
-    case "success":
-      return { Icon: CheckCircle2, tone: "text-[var(--color-success)]" };
-    case "failure":
-    case "timed_out":
-      return { Icon: XCircle, tone: "text-[var(--color-danger)]" };
-    case "action_required":
-      return { Icon: CircleDot, tone: "text-[var(--color-warning)]" };
-    case "cancelled":
-    case "skipped":
-      return { Icon: MinusCircle, tone: "text-[var(--color-fg-faint)]" };
-    default:
-      return { Icon: Circle, tone: "text-[var(--color-fg-faint)]" };
-  }
-}
-
-function iconForState(state: "pending" | "success" | "failure" | "error"): {
-  Icon: LucideIcon;
-  tone: string;
-} {
-  switch (state) {
-    case "success":
-      return { Icon: CheckCircle2, tone: "text-[var(--color-success)]" };
-    case "failure":
-    case "error":
-      return { Icon: XCircle, tone: "text-[var(--color-danger)]" };
-    default:
-      return { Icon: Clock, tone: "text-[var(--color-warning)]" };
-  }
+function Strip({
+  icon: Icon,
+  text,
+  children,
+}: {
+  icon: LucideIcon;
+  text: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="flex items-center gap-2.5 border-t border-border px-4 py-2.5">
+      <Icon className="size-4 shrink-0 text-(--color-warning)" aria-hidden />
+      <p className="min-w-0 flex-1 text-ui text-muted-foreground">{text}</p>
+      {children}
+    </div>
+  );
 }

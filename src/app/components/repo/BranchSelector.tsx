@@ -1,86 +1,32 @@
-import { Check, ChevronsUpDown, GitBranch } from "lucide-react";
-import { useMemo, useState } from "react";
-import { Button } from "@/app/components/ui/button";
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from "@/app/components/ui/command";
-import { Popover, PopoverContent, PopoverTrigger } from "@/app/components/ui/popover";
+import { useParams } from "@tanstack/react-router";
+import { RefPicker } from "@/app/components/repo/RefPicker";
 import type { RepoBranch } from "@/app/hooks/useRepoBranches";
-import { cn } from "@/app/lib/cn";
 
-function uniqueBranchNames(names: Array<string | undefined>) {
-  return Array.from(new Set(names.filter((name): name is string => !!name)));
-}
-
+/** The branch-only form of `RefPicker`, for pages that filter by branch. */
 export function BranchSelector({
-  branches,
   value,
   defaultBranch,
-  isLoading,
   onChange,
 }: {
-  branches: RepoBranch[] | undefined;
+  /** No longer read: the picker searches on GitHub instead of filtering a first page. */
+  branches?: RepoBranch[] | undefined;
   value: string | undefined;
   defaultBranch: string | undefined;
   isLoading?: boolean;
   onChange: (branch: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const selected = value ?? defaultBranch;
-  const items = useMemo(() => {
-    const names = branches?.map((branch) => branch.name) ?? [];
-    return uniqueBranchNames([selected, defaultBranch, ...names]);
-  }, [branches, defaultBranch, selected]);
-
+  const { owner = "", repo = "" } = useParams({ strict: false }) as {
+    owner?: string;
+    repo?: string;
+  };
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="max-w-56 justify-between gap-2 font-mono"
-          aria-label="Select branch"
-        >
-          <GitBranch data-icon="inline-start" />
-          <span className="min-w-0 truncate">{selected ?? "Branch"}</span>
-          <ChevronsUpDown data-icon="inline-end" className="opacity-60" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-72 p-0">
-        <Command>
-          <CommandInput placeholder="Find branch…" />
-          <CommandList>
-            <CommandEmpty>{isLoading ? "Loading branches…" : "No branches found."}</CommandEmpty>
-            <CommandGroup heading="Branches">
-              {items.map((branch) => {
-                const isSelected = branch === selected;
-                return (
-                  <CommandItem
-                    key={branch}
-                    value={branch}
-                    onSelect={() => {
-                      onChange(branch);
-                      setOpen(false);
-                    }}
-                  >
-                    <Check className={cn("opacity-0", isSelected && "opacity-100")} />
-                    <span className="min-w-0 truncate font-mono text-code">{branch}</span>
-                    {branch === defaultBranch && (
-                      <span className="ml-auto text-caption text-muted-foreground">default</span>
-                    )}
-                  </CommandItem>
-                );
-              })}
-            </CommandGroup>
-          </CommandList>
-        </Command>
-      </PopoverContent>
-    </Popover>
+    <RefPicker
+      owner={owner}
+      repo={repo}
+      value={value}
+      defaultBranch={defaultBranch}
+      kinds={["branch"]}
+      onChange={onChange}
+    />
   );
 }

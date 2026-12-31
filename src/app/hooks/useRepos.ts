@@ -1,6 +1,7 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { z } from "zod";
 import { getGitHubClient } from "@/app/lib/github/client";
+import { fetchAllPages } from "@/app/lib/github/paginate";
 import { useAuthStore } from "@/app/stores/auth";
 import type { RepoSummary } from "@/shared/types";
 
@@ -35,24 +36,25 @@ function toSummary(r: z.infer<typeof GhRepoSchema>): RepoSummary {
   };
 }
 
-// Single canonical options object — shared by the `useRepos` hook and the
-// route loader so hover-preload (via TanStack Router `preload: "intent"`)
-// warms exactly the same cache entry the consumer reads from.
+/** Every repository you can reach: your own, shared with you, and your organizations'. */
 export const reposQueryOptions = () =>
   queryOptions({
     queryKey: ["repos", "me"] as const,
     staleTime: 5 * 60_000,
-    queryFn: async (): Promise<RepoSummary[]> => {
-      const client = getGitHubClient();
-      const res = await client.request("GET /user/repos", {
-        visibility: "all",
-        affiliation: "owner,collaborator,organization_member",
-        sort: "pushed",
-        direction: "desc",
-        per_page: 100,
-      });
-      return GhReposSchema.parse(res.data).map(toSummary);
-    },
+    queryFn: ({ signal }): Promise<RepoSummary[]> =>
+      fetchAllPages(
+        (page) =>
+          getGitHubClient().request("GET /user/repos", {
+            visibility: "all",
+            affiliation: "owner,collaborator,organization_member",
+            sort: "pushed",
+            direction: "desc",
+            per_page: 100,
+            page,
+            request: { signal },
+          }),
+        (data) => GhReposSchema.parse(data).map(toSummary),
+      ),
   });
 
 export function useRepos() {

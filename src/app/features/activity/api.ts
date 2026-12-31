@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { issueActivitySearch, matchesIssue } from "@/app/features/issues/filters";
 import { notificationPageKey } from "@/app/features/notifications/api";
-import { matchesPullText } from "@/app/features/pulls/search";
 import { getGitHubClient } from "@/app/lib/github/client";
 import type { ActivityPage } from "./pages";
 
@@ -60,17 +59,7 @@ export async function fetchTabStatuses(
     if (page.kind === "pulls") {
       variables[`search${index}`] = `${page.query} sort:created-desc`;
       declarations.push(`$search${index}: String!`);
-      return (
-        "page" +
-        index +
-        ": search(type: ISSUE, first: " +
-        (page.text ? 100 : 1) +
-        ", query: $search" +
-        index +
-        ") { nodes { ...on PullRequest { createdAt " +
-        (page.text ? "title author { login } labels(first: 100) { nodes { name } }" : "") +
-        " } } }"
-      );
+      return `page${index}: search(type: ISSUE_ADVANCED, first: 1, query: $search${index}) { nodes { ...on PullRequest { createdAt } } }`;
     }
     if (page.kind === "issues") {
       variables[`search${index}`] =
@@ -181,25 +170,8 @@ const IssueSignal = Created.extend({
 function parsePageSignal(page: ActivityPage, raw: unknown): TabStatus {
   const result: TabStatus = { key: page.key, title: "", state: "open", ci: null, activityAt: 0 };
   if (page.kind === "pulls") {
-    const Node = Created.extend({
-      title: z.string().optional(),
-      author: User.nullable().optional(),
-      labels: z.object({ nodes: z.array(z.object({ name: z.string() })) }).optional(),
-    });
-    const data = z.object({ nodes: z.array(Node) }).parse(raw);
-    result.activityAt = Math.max(
-      0,
-      ...data.nodes
-        .filter(
-          (n) =>
-            !page.text ||
-            matchesPullText(
-              { title: n.title ?? "", user: n.author, labels: n.labels?.nodes ?? [] },
-              page.text,
-            ),
-        )
-        .map((n) => Date.parse(n.createdAt)),
-    );
+    const data = z.object({ nodes: z.array(Created) }).parse(raw);
+    result.activityAt = Math.max(0, ...data.nodes.map((n) => Date.parse(n.createdAt)));
   } else if (page.kind === "issues") {
     const data = z.object({ nodes: z.array(IssueSignal) }).parse(raw);
     result.activityAt = Math.max(

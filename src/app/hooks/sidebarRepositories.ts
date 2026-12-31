@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { z } from "zod";
 import { useDebouncedValue } from "@/app/hooks/useDebouncedValue";
 import { getGitHubClient } from "@/app/lib/github/client";
+import { fetchAllPages, hasNextPage } from "@/app/lib/github/paginate";
 import { useAuthStore } from "@/app/stores/auth";
 
 const repository = z.object({ id: z.number(), name: z.string(), full_name: z.string() });
@@ -29,7 +30,7 @@ async function fetchPage<T>(
   });
   return {
     items: z.array(schema).parse(response.data),
-    next: response.headers.link?.includes('rel="next"') ? page + 1 : null,
+    next: hasNextPage(response.headers.link) ? page + 1 : null,
   };
 }
 
@@ -114,18 +115,20 @@ export function useOrganizationRepositories(org: string, expanded: boolean): Rep
   );
 }
 
-/** Organizations are few; one page of 100 covers nearly everyone. */
 export function useSidebarOrganizations() {
   const accountId = useAuthStore((state) => state.accountId);
   return useQuery({
     queryKey: ["sidebar", "organizations", accountId],
-    queryFn: async ({ signal }) => {
-      const response = await getGitHubClient().request("GET /user/orgs", {
-        per_page: 100,
-        request: { signal },
-      });
-      return z.array(organization).parse(response.data);
-    },
+    queryFn: ({ signal }) =>
+      fetchAllPages(
+        (page) =>
+          getGitHubClient().request("GET /user/orgs", {
+            per_page: 100,
+            page,
+            request: { signal },
+          }),
+        (data) => z.array(organization).parse(data),
+      ),
     enabled: !!accountId,
     staleTime: 5 * 60_000,
   });

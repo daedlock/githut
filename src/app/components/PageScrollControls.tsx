@@ -67,12 +67,14 @@ export function PageScrollControls({
             over another island. Row actions sit in the same corner of list
             rows: the buttons step aside while a row is hovered or focused, and
             where actions always show (no hover), they stay hidden. On narrow
-            screens, a list's bulk action bar needs this corner. */}
+            screens, a list's bulk action bar or a comment box's submit button
+            needs this corner. */}
         <div className="pointer-events-none sticky bottom-0 z-30 h-0">
           <div
             className={cn(
               "absolute right-[max(1rem,env(safe-area-inset-right))] bottom-[calc(1rem+env(safe-area-inset-bottom))] flex flex-col gap-2 motion-safe:transition-opacity",
               "max-sm:[body:has([data-bulk-bar])_&]:hidden",
+              "max-sm:[[data-tab-pane]:has(textarea)_&]:hidden",
               "[[data-tab-pane]:has([data-bulk-row]:focus-within)_&]:invisible [[data-tab-pane]:has([data-bulk-row]:focus-within)_&]:opacity-0 [[data-tab-pane]:has([data-bulk-row]:hover)_&]:invisible [[data-tab-pane]:has([data-bulk-row]:hover)_&]:opacity-0",
               "[@media(hover:none)]:[[data-tab-pane]:has([data-bulk-row])_&]:hidden",
             )}

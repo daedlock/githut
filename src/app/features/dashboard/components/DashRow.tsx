@@ -1,93 +1,129 @@
 import { Link } from "@tanstack/react-router";
-import { CircleDot } from "lucide-react";
-import { Avatar } from "@/app/components/ui/avatar";
-import type { DashboardItem } from "@/app/features/dashboard/hooks";
+import {
+  CircleCheck,
+  CircleDashed,
+  CircleX,
+  GitMergeConflict,
+  type LucideIcon,
+  MessageSquare,
+  Users,
+} from "lucide-react";
+import { RepoMark } from "@/app/components/shell/RepoMark";
+import type { DashboardItem, WorkMeta } from "@/app/features/dashboard/hooks";
+import { IssueStateIcon } from "@/app/features/issues/components/IssueStateIcon";
+import { LabelPill } from "@/app/features/issues/components/LabelPill";
+import { CheckGlyph } from "@/app/features/pulls/components/CheckGlyph";
 import { PrStateIcon } from "@/app/features/pulls/components/PrStatePill";
+import { summaryState, summaryTitle } from "@/app/features/pulls/lib/checkSummary";
 import { toUiState } from "@/app/features/pulls/lib/prStatus";
+import { cn } from "@/app/lib/cn";
 import { formatRelativeTime } from "@/app/lib/time";
 
-// ─── DashRow ──────────────────────────────────────────────────────────────
-//
-// Your work rows mirror PR/issue list rows: state icon, title first, then a
-// quiet metadata line.
-
-export type DashRowProps = {
-  liveKey?: string;
-  item: DashboardItem;
-  /** Date field to drive both the latency dot and the trailing timestamp. */
-  date: string;
+const REVIEW: Record<string, { Icon: LucideIcon; tone: string; text: string }> = {
+  approved: { Icon: CircleCheck, tone: "text-(--color-success)", text: "Approved" },
+  changes_requested: { Icon: CircleX, tone: "text-(--color-danger)", text: "Changes requested" },
+  review_required: { Icon: CircleDashed, tone: "", text: "Review required" },
 };
 
-export function DashRow({ item, date, liveKey }: DashRowProps) {
-  const owner = item.ownerRepo.owner;
-  const repo = item.ownerRepo.repo;
-
-  const linkProps = item.isPr
-    ? ({
-        to: "/$owner/$repo/pull/$number",
-        params: { owner, repo, number: item.number },
-      } as const)
-    : ({
-        to: "/$owner/$repo/issues/$number",
-        params: { owner, repo, number: item.number },
-      } as const);
-
+/** A pull request or issue from any repository, laid out like the list rows. */
+export function DashRow({
+  item,
+  meta,
+  showAuthor = true,
+}: {
+  item: DashboardItem;
+  meta?: WorkMeta;
+  showAuthor?: boolean;
+}) {
+  const { owner, repo } = item.ownerRepo;
+  const checks = meta && summaryState(meta.checks);
+  const review = item.state === "open" && meta?.reviewDecision && REVIEW[meta.reviewDecision];
   return (
-    <Link
-      {...linkProps}
-      data-keyboard-list-item
-      data-live-item={liveKey ?? item.id}
-      className="group block rounded-lg outline-none transition-colors hover:bg-muted focus-visible:bg-muted"
+    <div
+      data-live-item={item.id}
+      className="relative flex items-start gap-3 rounded-lg px-4 py-2.5 transition-colors hover:bg-muted"
     >
-      <div className="flex w-full items-start gap-3 px-4 py-2.5 text-left">
-        <div className="mt-0.5 flex-shrink-0">
-          <ItemStateIcon item={item} />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-            <span className="text-body font-[475] text-foreground">{item.title}</span>
-          </div>
-          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-caption text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="font-mono">#{item.number}</span>
-              <span className="text-muted-foreground/60">·</span>
-              <Avatar login={owner} avatarUrl={githubAvatar(owner)} size="xs" />
-              <span className="font-mono">
-                {owner}/{repo}
-              </span>
-              <span className="text-muted-foreground/60">·</span>
-              updated {formatRelativeTime(date)}
-            </span>
-            {item.user ? (
-              <span className="inline-flex items-center gap-1.5">
-                <Avatar login={item.user.login} avatarUrl={item.user.avatar_url} size="xs" />
-                {item.user.login}
-              </span>
-            ) : null}
-            {item.comments > 0 && (
-              <span className="inline-flex items-center gap-1.5">
-                {item.comments} {item.comments === 1 ? "comment" : "comments"}
-              </span>
+      <span className="mt-0.5 shrink-0">
+        {item.isPr ? (
+          <PrStateIcon
+            state={toUiState({
+              state: item.state,
+              draft: item.draft ?? false,
+              merged: !!item.pull_request?.merged_at,
+            })}
+            size={4}
+          />
+        ) : (
+          <IssueStateIcon state={item.state} />
+        )}
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <Link
+            to={item.isPr ? "/$owner/$repo/pull/$number" : "/$owner/$repo/issues/$number"}
+            params={{ owner, repo, number: item.number }}
+            data-keyboard-list-item
+            className={cn(
+              "min-w-0 text-body font-[475] text-foreground outline-none [overflow-wrap:anywhere]",
+              "after:absolute after:inset-0 after:z-10 after:rounded-lg after:content-['']",
+              "focus-visible:after:ring-1 focus-visible:after:ring-ring",
             )}
-          </div>
+          >
+            {item.title}
+          </Link>
+          {checks && (
+            <Link
+              to="/$owner/$repo/pull/$number/checks"
+              params={{ owner, repo, number: item.number }}
+              aria-label={summaryTitle(meta.checks)}
+              title={summaryTitle(meta.checks)}
+              className="relative z-20 shrink-0 self-center rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <CheckGlyph bucket={checks} />
+            </Link>
+          )}
+          {item.labels.map((label) => (
+            <LabelPill key={label.id} label={label} size="xs" />
+          ))}
+        </div>
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-ui text-muted-foreground">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <RepoMark repo={`${owner}/${repo}`} />
+            <span className="truncate font-mono">
+              {owner}/{repo}#{item.number}
+            </span>
+          </span>
+          <span>
+            {showAuthor && item.user && `${item.user.login} · `}
+            updated <time dateTime={item.updated_at}>{formatRelativeTime(item.updated_at)}</time>
+          </span>
+          {item.comments > 0 && (
+            <span className="inline-flex items-center gap-1 text-caption tabular-nums">
+              <MessageSquare className="size-3" aria-hidden />
+              {item.comments}
+              <span className="sr-only">{item.comments === 1 ? "comment" : "comments"}</span>
+            </span>
+          )}
+          {review && (
+            <span className={cn("inline-flex items-center gap-1 text-caption", review.tone)}>
+              <review.Icon className="size-3" aria-hidden />
+              {review.text}
+            </span>
+          )}
+          {meta?.conflicting && (
+            <span className="inline-flex items-center gap-1 text-caption text-(--color-warning)">
+              <GitMergeConflict className="size-3" aria-hidden />
+              Conflicts
+            </span>
+          )}
+          {!!meta?.teams.length && (
+            <span className="inline-flex items-center gap-1 text-caption">
+              <Users className="size-3" aria-hidden />
+              Asked of {meta.teams.join(", ")}
+            </span>
+          )}
         </div>
       </div>
-    </Link>
+    </div>
   );
-}
-
-function ItemStateIcon({ item }: { item: DashboardItem }) {
-  if (item.isPr) {
-    const state = toUiState({
-      state: item.state,
-      draft: item.draft ?? false,
-      merged: !!item.pull_request?.merged_at,
-    });
-    return <PrStateIcon state={state} size={4} />;
-  }
-  return <CircleDot className="size-4 text-(--color-success)" />;
-}
-
-function githubAvatar(login: string): string {
-  return `https://github.com/${login}.png`;
 }

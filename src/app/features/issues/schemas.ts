@@ -12,7 +12,7 @@ export const IssueUserSchema = z.object({
  * GitHub may return `null` for user on ghost/deleted accounts; normalize to
  * a safe "ghost" placeholder so downstream components don't need null guards.
  */
-const NullableIssueUserSchema = IssueUserSchema.nullish().transform((user) => ({
+export const NullableIssueUserSchema = IssueUserSchema.nullish().transform((user) => ({
   login: user?.login ?? "ghost",
   avatar_url: user?.avatar_url ?? "",
   html_url: user?.html_url,
@@ -112,9 +112,28 @@ export const IssueListItemSchema = z.object({
   user: NullableIssueUserSchema,
   labels: z.array(RawIssueLabelSchema).transform((ls) => ls.map(normalizeLabel)),
   assignees: z.array(NullableIssueUserSchema).default([]),
-  milestone: z.object({ id: z.number(), title: z.string() }).nullish(),
+  milestone: z
+    .object({ id: z.number(), title: z.string(), number: z.number().optional() })
+    .nullish(),
   reactions: ReactionsSchema,
   pull_request: z.object({}).optional(),
+  // Present on real GitHub rows; optional so partial fixtures and optimistic
+  // rows stay valid.
+  node_id: z.string().optional(),
+  html_url: z.string().optional(),
+  locked: z.boolean().optional(),
+  active_lock_reason: z.string().nullish(),
+  author_association: z.string().nullish(),
+  type: z
+    .object({
+      id: z.number().optional(),
+      name: z.string(),
+      color: z.string().nullish(),
+      description: z.string().nullish(),
+    })
+    .nullish()
+    .catch(null),
+  sub_issues_summary: z.object({ total: z.number(), completed: z.number() }).nullish().catch(null),
 });
 
 export const IssueDetailSchema = IssueListItemSchema;
@@ -129,6 +148,11 @@ export const IssueCommentSchema = z.object({
   updated_at: z.string(),
   user: NullableIssueUserSchema,
   reactions: ReactionsSchema,
+  html_url: z.string().optional(),
+  node_id: z.string().optional(),
+  author_association: z.string().nullish(),
+  /** Set while the comment is hidden; `reason` is GitHub's classifier. */
+  minimized: z.object({ reason: z.string().nullish() }).nullish().catch(null),
 });
 
 export const IssueListSchema = z.array(IssueListItemSchema);
@@ -137,3 +161,14 @@ export const IssueCommentsSchema = z.array(IssueCommentSchema);
 export type RepoIssue = z.infer<typeof IssueListItemSchema>;
 export type RepoIssueComment = z.infer<typeof IssueCommentSchema>;
 export type IssueUser = z.infer<typeof NullableIssueUserSchema>;
+
+export const EMPTY_REACTIONS: ReactionsMap = {
+  "+1": 0,
+  "-1": 0,
+  laugh: 0,
+  hooray: 0,
+  confused: 0,
+  heart: 0,
+  rocket: 0,
+  eyes: 0,
+};

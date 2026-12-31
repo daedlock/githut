@@ -71,7 +71,11 @@ function FieldSub({
   const options =
     field.dataType === "SINGLE_SELECT"
       ? (field.options ?? []).map((o) => ({ id: o.id, label: o.name }))
-      : (field.configuration?.iterations ?? []).map((it) => ({ id: it.id, label: it.title }));
+      : [
+          ...(field.configuration?.iterations ?? []),
+          // A finished iteration stays listed while the item is in it.
+          ...(field.configuration?.completedIterations ?? []).filter((it) => it.id === current),
+        ].map((it) => ({ id: it.id, label: it.title }));
   return (
     <ContextMenuSub>
       <ContextMenuSubTrigger>
@@ -147,17 +151,21 @@ export function ItemContextMenu({
                 onSet={(v) => actions.setField(item, f, v)}
               />
             ))}
-            <ContextMenuItem
-              onSelect={() => actions.edit(item, { kind: "assignees" }, rowAnchor())}
-            >
-              <UserRound />
-              Assign…
-            </ContextMenuItem>
             {c.type !== "DraftIssue" && (
-              <ContextMenuItem onSelect={() => actions.edit(item, { kind: "labels" }, rowAnchor())}>
-                <Tag />
-                Labels…
-              </ContextMenuItem>
+              <>
+                <ContextMenuItem
+                  onSelect={() => actions.edit(item, { kind: "assignees" }, rowAnchor())}
+                >
+                  <UserRound />
+                  Assign…
+                </ContextMenuItem>
+                <ContextMenuItem
+                  onSelect={() => actions.edit(item, { kind: "labels" }, rowAnchor())}
+                >
+                  <Tag />
+                  Labels…
+                </ContextMenuItem>
+              </>
             )}
             <ContextMenuSeparator />
           </>

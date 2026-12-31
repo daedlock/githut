@@ -9,7 +9,8 @@ import type { QueryClient } from "@tanstack/react-query";
 import { clear, createStore, del, get, set, type UseStore } from "idb-keyval";
 import { useAuthStore } from "@/app/stores/auth";
 
-const VERSION = 1;
+/** Bump when a cached shape changes: old snapshots are then ignored. */
+const VERSION = 3;
 const MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 
 let store: UseStore | null = null;
@@ -29,13 +30,25 @@ interface Snapshot<T> {
   data: T;
 }
 
+/**
+ * Saves data loaded for the account signed in now. Take it before the request:
+ * after a switch the answer belongs to the previous account and is dropped.
+ */
+export function snapshotWriter(key: readonly unknown[]) {
+  const k = accountKey(key);
+  return (data: unknown) => {
+    const s = db();
+    if (!k || !s || accountKey(key) !== k) return;
+    void set(k, { at: Date.now(), data } satisfies Snapshot<unknown>, s).catch(() => {});
+  };
+}
+
 /** Wrap a queryFn so its successful result is written to IDB. */
 export function persisted<A, T>(key: readonly unknown[], fn: (arg: A) => Promise<T>) {
   return async (arg: A) => {
+    const save = snapshotWriter(key);
     const data = await fn(arg);
-    const k = accountKey(key);
-    const s = db();
-    if (k && s) void set(k, { at: Date.now(), data } satisfies Snapshot<T>, s).catch(() => {});
+    save(data);
     return data;
   };
 }
@@ -53,8 +66,8 @@ export async function restore(qc: QueryClient, key: readonly unknown[]) {
       void del(k, s);
       return;
     }
-    // The network may have answered while we read.
-    if (qc.getQueryData(key) !== undefined) return;
+    // The network may have answered, or the account changed, while we read.
+    if (qc.getQueryData(key) !== undefined || accountKey(key) !== k) return;
     // Mark it stale (updatedAt = snapshot time) so the mounted query refetches.
     qc.setQueryData(key, snap.data, { updatedAt: snap.at });
   } catch {

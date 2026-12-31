@@ -1,4 +1,6 @@
-import type { PrBranchRefs, PrListItem } from "@/app/features/pulls/hooks";
+import type { PrListItem } from "@/app/features/pulls/hooks";
+
+export type PrBranchRefs = { headRefName: string; baseRefName: string };
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -140,9 +142,7 @@ export function buildPrTree(
             : "middle-child";
 
       // Continuation lines: pass down ancestor depths that still have siblings below
-      const childContinuations = isLast
-        ? continuations
-        : [...continuations, depth];
+      const childContinuations = isLast ? continuations : [...continuations, depth];
 
       result.push({
         pr: prByNumber.get(childNumber)!,

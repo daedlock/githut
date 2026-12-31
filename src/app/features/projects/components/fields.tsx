@@ -2,8 +2,9 @@
  * Field values and their editors (docs/design/projects.md §4, §6.2). The same
  * editors back row chips, board cards, the item panel and the bulk bar.
  */
-import { CalendarDays, Hash, Repeat2, Type } from "lucide-react";
+import { CalendarDays, CircleChevronDown, Hash, ListChecks, Repeat2, Type } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { Button } from "@/app/components/ui/button";
 import { Calendar } from "@/app/components/ui/calendar";
 import { Input } from "@/app/components/ui/input";
@@ -11,6 +12,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/app/components/ui/pop
 import { type PickerItem, SidebarPicker } from "@/app/features/pulls/components/SidebarPicker";
 import { cn } from "@/app/lib/cn";
 import type { Field, FieldValue, Item } from "../data/types";
+import { localDay } from "../model/filter";
 import { iterationRangeLabel } from "../model/grouping";
 import { iterationPhase, type ProjectSchema } from "../model/schema";
 import { OptionDot, PriorityIcon, ProjectStatusIcon } from "./glyphs";
@@ -23,7 +25,8 @@ export const fmtDate = (iso: string, withYear = false) =>
     timeZone: "UTC",
   });
 
-export const todayIso = () => new Date().toISOString().slice(0, 10);
+/** Today where the reader is, not in UTC. */
+export const todayIso = () => localDay();
 
 /** The leading glyph for a select option, by what the field means. */
 export function OptionGlyph({
@@ -46,6 +49,12 @@ export function OptionGlyph({
   );
 }
 
+const optionNames = (field: Field, ids: string[]) =>
+  (field.options ?? [])
+    .filter((o) => ids.includes(o.id))
+    .map((o) => o.name)
+    .join(", ");
+
 /** Text of a value for chips, tooltips and accessible names. */
 export function valueText(schema: ProjectSchema, field: Field, value: FieldValue | undefined) {
   if (!value) return "";
@@ -60,6 +69,8 @@ export function valueText(schema: ProjectSchema, field: Field, value: FieldValue
       return String(value.number);
     case "text":
       return value.text;
+    case "options":
+      return optionNames(field, value.optionIds);
   }
   return field.name;
 }
@@ -71,7 +82,11 @@ export const fieldIcon = (field: Field) =>
       ? CalendarDays
       : field.dataType === "NUMBER"
         ? Hash
-        : Type;
+        : field.dataType === "SINGLE_SELECT"
+          ? CircleChevronDown
+          : field.dataType === "MULTI_SELECT"
+            ? ListChecks
+            : Type;
 
 /** Picker items for a single-select or iteration field. */
 export function useFieldOptions(schema: ProjectSchema, field: Field): PickerItem[] {
@@ -87,9 +102,9 @@ export function useFieldOptions(schema: ProjectSchema, field: Field): PickerItem
       const open = [...(field.configuration?.iterations ?? [])].sort((a, b) =>
         a.startDate.localeCompare(b.startDate),
       );
-      const done = [...(field.configuration?.completedIterations ?? [])]
-        .sort((a, b) => b.startDate.localeCompare(a.startDate))
-        .slice(0, 3);
+      const done = [...(field.configuration?.completedIterations ?? [])].sort((a, b) =>
+        b.startDate.localeCompare(a.startDate),
+      );
       return [...open, ...done].map((it) => {
         const phase = iterationPhase(field, it.id);
         return {
@@ -145,6 +160,11 @@ export function OptionPicker({
       ariaLabel={`Set ${field.name}`}
       placeholder={`${field.name}…`}
       items={items}
+      emptyText={
+        items.length === 0
+          ? `${field.name} has no values yet. Add them in Project settings.`
+          : undefined
+      }
       selectedIds={selected}
       mixedIds={mixedIds}
       closeOnSelect
@@ -257,16 +277,21 @@ export function InlineValueInput({
     ref.current?.focus();
     ref.current?.select();
   }, []);
-  const commit = () => {
+  const [invalid, setInvalid] = useState(false);
+  const commit = (leaving: boolean) => {
     if (done.current) return;
-    done.current = true;
     const t = draft.trim();
+    if (field.dataType === "NUMBER" && t && !Number.isFinite(Number(t))) {
+      if (!leaving) return setInvalid(true);
+      toast.error(`“${t}” isn't a number, so ${field.name} wasn't changed.`);
+      done.current = true;
+      return onDone();
+    }
+    done.current = true;
     if (t !== initial.trim()) {
       if (!t) onCommit(null);
-      else if (field.dataType === "NUMBER") {
-        const n = Number(t);
-        if (Number.isFinite(n)) onCommit({ kind: "number", number: n });
-      } else onCommit({ kind: "text", text: t });
+      else if (field.dataType === "NUMBER") onCommit({ kind: "number", number: Number(t) });
+      else onCommit({ kind: "text", text: t });
     }
     onDone();
   };
@@ -276,16 +301,20 @@ export function InlineValueInput({
       aria-label={field.name}
       inputMode={field.dataType === "NUMBER" ? "decimal" : undefined}
       value={draft}
-      onChange={(e) => setDraft(e.target.value)}
+      aria-invalid={invalid || undefined}
+      onChange={(e) => {
+        setDraft(e.target.value);
+        setInvalid(false);
+      }}
       onKeyDown={(e) => {
         e.stopPropagation();
-        if (e.key === "Enter") commit();
+        if (e.key === "Enter") commit(false);
         if (e.key === "Escape") {
           done.current = true;
           onDone();
         }
       }}
-      onBlur={commit}
+      onBlur={() => commit(true)}
       onClick={(e) => e.stopPropagation()}
       className={cn("h-6 text-caption tabular-nums", className)}
     />
@@ -331,6 +360,12 @@ export function chipContent(
         icon: <Hash className="size-3 text-(--color-fg-faint)" />,
         text: String(value.number),
       };
+    case "options": {
+      const text = optionNames(field, value.optionIds);
+      return text
+        ? { icon: <ListChecks className="size-3 text-(--color-fg-faint)" />, text }
+        : null;
+    }
     case "text":
       return value.text
         ? { icon: <Type className="size-3 text-(--color-fg-faint)" />, text: value.text }

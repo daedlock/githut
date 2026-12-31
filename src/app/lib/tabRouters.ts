@@ -43,12 +43,16 @@ export function getTabRouter(id: string, href: string): AnyRouter {
   const router = factory(href, histories.get(id));
   routers.set(id, router);
   histories.set(id, router.history);
-  unsubscribers.set(
-    id,
-    router.history.subscribe(({ location, action }: HistoryEvent) =>
-      onTabLocation(id, location.href, action.type),
-    ),
+  const stopHistory = router.history.subscribe(({ location, action }: HistoryEvent) =>
+    onTabLocation(id, location.href, action.type),
   );
+  const stopRendered = router.subscribe("onRendered", (event) => {
+    if (event.pathChanged) recoverFocus(id);
+  });
+  unsubscribers.set(id, () => {
+    stopHistory();
+    stopRendered();
+  });
   return router;
 }
 
@@ -67,6 +71,20 @@ export function releaseTabRouter(id: string) {
 export function disposeTabRouter(id: string) {
   releaseTabRouter(id);
   histories.delete(id);
+}
+
+/**
+ * A new page takes the link that led to it off screen, and keyboard focus with
+ * it. Put focus on the page, so Tab continues there and a screen reader says
+ * where it is. Focus that went somewhere (a field, the breadcrumbs) is kept.
+ */
+function recoverFocus(id: string) {
+  if (getFocusedTab().id !== id || useSettingsModal.getState().open) return;
+  requestAnimationFrame(() => {
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    document.querySelector<HTMLElement>(`[data-tab-pane="${id}"]`)?.focus({ preventScroll: true });
+  });
 }
 
 function currentUrl() {

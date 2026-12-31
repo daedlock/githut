@@ -39,7 +39,15 @@ export type PickerItem = {
 
 export type PickerStatus = "ready" | "loading" | "error";
 
-export type PickerData = { items: PickerItem[]; status: PickerStatus; onRetry?: () => void };
+export type PickerData = {
+  items: PickerItem[];
+  status: PickerStatus;
+  onRetry?: () => void;
+  /** The list is searched remotely: called as the filter is typed, and `items` are the matches. */
+  onSearch?: (text: string) => void;
+  /** Matches the list doesn't show; typing narrows it. */
+  more?: number;
+};
 
 /** What a click or ↵ with these modifiers does, like a modified link click. */
 export function openModeOf(e: { shiftKey: boolean; altKey: boolean }): OpenMode {
@@ -126,12 +134,11 @@ function PickerBody({
   items,
   status,
   onRetry,
+  onSearch,
+  more = 0,
   onPick,
-}: {
+}: PickerData & {
   placeholder: string;
-  items: PickerItem[];
-  status: PickerStatus;
-  onRetry?: () => void;
   onPick: (href: string, mode: OpenMode) => void;
 }) {
   const current = items.find((i) => i.current)?.href ?? items[0]?.href ?? "";
@@ -164,6 +171,7 @@ function PickerBody({
     <Command
       value={value}
       onValueChange={setValue}
+      shouldFilter={!onSearch}
       filter={(itemValue, search) => {
         const item = items.find((i) => i.href === itemValue);
         return item?.text.toLowerCase().includes(search.trim().toLowerCase()) ? 1 : 0;
@@ -175,7 +183,12 @@ function PickerBody({
       }}
       onClickCapture={rememberMode}
     >
-      <CommandInput placeholder={placeholder} aria-label={placeholder} className="text-ui" />
+      <CommandInput
+        placeholder={placeholder}
+        aria-label={placeholder}
+        onValueChange={onSearch}
+        className="text-ui"
+      />
       <CommandList ref={list} className="max-h-75">
         {!ready && status === "loading" && <PickerSkeleton />}
         {!ready && status === "error" && <PickerError onRetry={onRetry} />}
@@ -197,6 +210,11 @@ function PickerBody({
                 ))}
               </CommandGroup>
             ))}
+            {more > 0 && (
+              <p className="border-t border-border px-3 py-2 text-caption text-muted-foreground">
+                {more.toLocaleString()} more. Type to narrow the list.
+              </p>
+            )}
           </>
         )}
       </CommandList>

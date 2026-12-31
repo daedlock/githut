@@ -3,7 +3,7 @@
  * client: hooks in ./queries.ts and ./mutations.ts own caching.
  */
 import { getGitHubClient } from "@/app/lib/github/client";
-import { Q, STATUS_UPDATE } from "./graphql";
+import { PEOPLE, Q, STATUS_UPDATE } from "./graphql";
 import type {
   Field,
   FieldValue,
@@ -15,6 +15,7 @@ import type {
   ProjectMeta,
   ProjectOwner,
   ProjectSummary,
+  SelectOption,
   StatusUpdate,
   View,
 } from "./types";
@@ -130,7 +131,7 @@ export async function fetchProjectMeta(kind: OwnerKind, login: string, number: n
     ProjectMeta,
     "fields" | "views" | "latestUpdate" | "linkedRepositories" | "archivedCount"
   > & {
-    fields: { nodes: (Field | null)[] };
+    fields: { nodes: ((Field & { multiSelectOptions?: SelectOption[] }) | null)[] };
     views: { nodes: (RawView | null)[] };
     statusUpdates: { nodes: StatusUpdate[] };
     linkedRepositories: { nodes: ProjectMeta["linkedRepositories"] };
@@ -145,7 +146,11 @@ export async function fetchProjectMeta(kind: OwnerKind, login: string, number: n
   const { fields, views, statusUpdates, linkedRepositories, archivedItems, ...rest } = p;
   return {
     ...rest,
-    fields: fields.nodes.filter((f): f is Field => !!f?.id),
+    fields: fields.nodes.flatMap((f) => {
+      if (!f?.id) return [];
+      const { multiSelectOptions, ...field } = f;
+      return [multiSelectOptions ? { ...field, options: multiSelectOptions } : field];
+    }),
     views: views.nodes.filter((v): v is RawView => !!v).map(normalizeView),
     latestUpdate: statusUpdates.nodes[0] ?? null,
     linkedRepositories: linkedRepositories.nodes,
@@ -167,6 +172,7 @@ interface RawValue {
   number?: number;
   date?: string;
   optionId?: string;
+  options?: ({ id: string } | null)[] | null;
   iterationId?: string;
 }
 
@@ -176,6 +182,8 @@ export function normalizeValues(nodes: (RawValue | null)[]): Record<string, Fiel
     const id = v?.field?.id;
     if (!id) continue;
     if (v.optionId != null) out[id] = { kind: "option", optionId: v.optionId };
+    else if (v.options?.length)
+      out[id] = { kind: "options", optionIds: v.options.flatMap((o) => (o ? [o.id] : [])) };
     else if (v.iterationId != null) out[id] = { kind: "iteration", iterationId: v.iterationId };
     else if (v.date != null) out[id] = { kind: "date", date: v.date };
     else if (v.number != null) out[id] = { kind: "number", number: v.number };
@@ -198,6 +206,7 @@ export function normalizeContent(raw: any): ItemContent {
     repository: null,
     assignees: [],
     labels: [],
+    moreLabels: 0,
     milestone: null,
     subIssues: null,
     linkedPrs: [],
@@ -224,6 +233,7 @@ export function normalizeContent(raw: any): ItemContent {
       viewerCanUpdate: true,
       updatedAt: raw.updatedAt,
     };
+  const labels = raw.labels?.nodes?.filter(Boolean) ?? [];
   const common = {
     ...base,
     id: raw.id,
@@ -233,7 +243,8 @@ export function normalizeContent(raw: any): ItemContent {
     state: raw.state,
     repository: repo,
     assignees: people,
-    labels: raw.labels?.nodes?.filter(Boolean) ?? [],
+    labels,
+    moreLabels: Math.max(0, (raw.labels?.totalCount ?? labels.length) - labels.length),
     milestone: raw.milestone ?? null,
     viewerCanUpdate: !!raw.viewerCanUpdate,
     updatedAt: raw.updatedAt,
@@ -248,7 +259,15 @@ export function normalizeContent(raw: any): ItemContent {
       raw.subIssuesSummary && raw.subIssuesSummary.total > 0
         ? { total: raw.subIssuesSummary.total, completed: raw.subIssuesSummary.completed }
         : null,
-    linkedPrs: (raw.closedByPullRequestsReferences?.nodes ?? []).filter(Boolean),
+    linkedPrs: (raw.closedByPullRequestsReferences?.nodes ?? [])
+      .filter(Boolean)
+      // biome-ignore lint/suspicious/noExplicitAny: raw linked pull request.
+      .map((n: any) => ({
+        number: n.number,
+        state: n.state,
+        isDraft: !!n.isDraft,
+        repository: n.repository?.nameWithOwner ?? repo?.nameWithOwner ?? "",
+      })),
   };
 }
 
@@ -307,12 +326,13 @@ export async function fetchItem(itemId: string): Promise<Item | null> {
 }
 
 /** Item ids GitHub's own filter engine matches for a view's saved filter. */
-export async function fetchViewMembers(projectId: string, query: string) {
+export async function fetchViewMembers(projectId: string, query: string, archived = false) {
   const nodes = await allPages<{ id: string }>(async (after) => {
     const r = await graph<{ node: { items: Page<{ id: string }> } | null }>(Q.viewMembers, {
       id: projectId,
       query,
       after,
+      archived: [archived ? "ARCHIVED" : "NOT_ARCHIVED"],
     });
     return r.node?.items;
   });
@@ -322,6 +342,8 @@ export async function fetchViewMembers(projectId: string, query: string) {
 export async function fetchItemDetail(contentId: string): Promise<ItemDetail> {
   // biome-ignore lint/suspicious/noExplicitAny: raw detail union.
   const { node } = await graph<{ node: any }>(Q.itemDetail, { id: contentId });
+  // Never return an empty body for something we couldn't read: it would be editable.
+  if (!node?.id) throw new Error("GitHub can't find this item, or your account can't see it.");
   const nodes = <T>(c: { nodes: (T | null)[] } | undefined) =>
     (c?.nodes ?? []).filter((n): n is T => !!n);
   // biome-ignore lint/suspicious/noExplicitAny: raw related issue.
@@ -333,23 +355,24 @@ export async function fetchItemDetail(contentId: string): Promise<ItemDetail> {
     repository: n.repository.nameWithOwner,
   });
   return {
-    id: node?.id ?? contentId,
-    body: node?.body ?? "",
+    id: node.id,
+    body: node.body ?? "",
+    parent: node.parent ? related(node.parent) : null,
     // biome-ignore lint/suspicious/noExplicitAny: raw.
-    subIssues: nodes<any>(node?.subIssues).map((n) => ({
+    subIssues: nodes<any>(node.subIssues).map((n) => ({
       ...related(n),
       stateReason: n.stateReason ?? null,
       assignees: nodes(n.assignees),
     })),
-    blockedBy: nodes(node?.blockedBy).map(related),
-    blocking: nodes(node?.blocking).map(related),
+    blockedBy: nodes(node.blockedBy).map(related),
+    blocking: nodes(node.blocking).map(related),
     // biome-ignore lint/suspicious/noExplicitAny: raw.
-    linkedPrs: nodes<any>(node?.closedByPullRequestsReferences).map((n) => ({
+    linkedPrs: nodes<any>(node.closedByPullRequestsReferences).map((n) => ({
       ...related(n),
       isDraft: !!n.isDraft,
     })),
     // biome-ignore lint/suspicious/noExplicitAny: raw.
-    memberships: nodes<any>(node?.projectItems).map((n) => ({
+    memberships: nodes<any>(node.projectItems).map((n) => ({
       itemId: n.id,
       project: n.project,
       statusName: n.status?.name ?? null,
@@ -407,34 +430,79 @@ export async function searchIssues(q: string): Promise<SearchHit[]> {
     }));
 }
 
-export async function fetchViewerRepos() {
-  const r = await graph<{
-    viewer: {
-      repositories: {
-        nodes: { id: string; name: string; nameWithOwner: string; owner: { login: string } }[];
-      };
-    };
-  }>(Q.viewerRepos);
-  return r.viewer.repositories.nodes;
+type PickerRepo = { id: string; name: string; nameWithOwner: string; owner: { login: string } };
+
+export function fetchViewerRepos() {
+  return allPages<PickerRepo>(async (after) => {
+    const r = await graph<{ viewer: { repositories: Page<PickerRepo> } }>(Q.viewerRepos, { after });
+    return r.viewer.repositories;
+  });
+}
+
+type RepoLabel = { id: string; name: string; color: string };
+type RepoPerson = { id: string; login: string; avatarUrl: string };
+type RepoMilestone = { id: string; number: number; title: string; dueOn: string | null };
+
+/** The rest of a connection whose first page we already have. */
+async function rest<T>(
+  first: Page<T>,
+  read: (after: string | null) => Promise<Page<T> | undefined>,
+) {
+  const nodes = first.nodes.filter((n): n is T => n !== null);
+  const next = first.pageInfo;
+  if (!next?.hasNextPage || !next.endCursor) return nodes;
+  return [...nodes, ...(await allPages<T>((after) => read(after ?? next.endCursor)))];
 }
 
 export async function fetchRepoPickers(nameWithOwner: string) {
   const [owner, name] = nameWithOwner.split("/");
-  const r = await graph<{
-    repository: {
-      id: string;
-      labels: { nodes: { id: string; name: string; color: string }[] };
-      assignableUsers: { nodes: { id: string; login: string; avatarUrl: string }[] };
-      milestones: { nodes: { id: string; number: number; title: string; dueOn: string | null }[] };
-    } | null;
-  }>(Q.repoAssignable, { owner, name });
-  if (!r.repository) throw new Error(`${nameWithOwner} is unavailable.`);
-  return {
-    id: r.repository.id,
-    labels: r.repository.labels.nodes,
-    people: r.repository.assignableUsers.nodes,
-    milestones: r.repository.milestones.nodes,
+  type Repo = {
+    id: string;
+    labels: Page<RepoLabel>;
+    assignableUsers: Page<RepoPerson>;
+    milestones: Page<RepoMilestone>;
   };
+  type R = { repository: Repo | null };
+  const { repository } = await graph<R>(Q.repoAssignable, { owner, name });
+  if (!repository) throw new Error(`${nameWithOwner} is unavailable.`);
+  const [labels, milestones] = await Promise.all([
+    rest(repository.labels, async (after) => {
+      const r = await graph<R>(Q.repoLabels, { owner, name, after });
+      return r.repository?.labels;
+    }),
+    rest(repository.milestones, async (after) => {
+      const r = await graph<R>(Q.repoMilestones, { owner, name, after });
+      return r.repository?.milestones;
+    }),
+  ]);
+  return {
+    id: repository.id,
+    labels,
+    people: repository.assignableUsers.nodes.filter((n): n is RepoPerson => n !== null),
+    /** Big organizations: the rest is reachable by searching (fetchRepoPeople). */
+    morePeople: !!repository.assignableUsers.pageInfo?.hasNextPage,
+    milestones,
+  };
+}
+
+export async function fetchRepoPeople(nameWithOwner: string, query: string) {
+  const [owner, name] = nameWithOwner.split("/");
+  const r = await graph<{ repository: { assignableUsers: { nodes: RepoPerson[] } } | null }>(
+    Q.repoPeople,
+    { owner, name, query },
+  );
+  return r.repository?.assignableUsers.nodes ?? [];
+}
+
+/** Every label on an issue or pull request, for the rare one with more than the list loads. */
+export function fetchContentLabels(contentId: string) {
+  return allPages<RepoLabel>(async (after) => {
+    const r = await graph<{ node: { labels?: Page<RepoLabel> } | null }>(Q.contentLabels, {
+      id: contentId,
+      after,
+    });
+    return r.node?.labels;
+  });
 }
 
 // ─── Writes ─────────────────────────────────────────────────────────────────
@@ -462,6 +530,8 @@ export function fieldValueInput(field: Field, value: FieldValue) {
       return { date: value.date };
     case "option":
       return { singleSelectOptionId: value.optionId };
+    case "options":
+      return { multiSelectOptionIds: value.optionIds };
     case "iteration":
       return { iterationId: value.iterationId };
   }
@@ -487,7 +557,7 @@ export async function addDraft(projectId: string, title: string, body?: string) 
   const r = await mutate<{ projectItem: any }>(
     "addProjectV2DraftIssue",
     { projectId, title, ...(body ? { body } : {}) },
-    `projectItem { id fullDatabaseId isArchived createdAt updatedAt type content { __typename ... on DraftIssue { id title updatedAt assignees(first: 5) { nodes { login avatarUrl } } } } fieldValues(first: 30) { pageInfo { hasNextPage } nodes { __typename } } }`,
+    `projectItem { id fullDatabaseId isArchived createdAt updatedAt type content { __typename ... on DraftIssue { id title updatedAt ${PEOPLE} } } fieldValues(first: 30) { pageInfo { hasNextPage } nodes { __typename } } }`,
   );
   return normalizeItem(r.projectItem);
 }
@@ -536,6 +606,7 @@ export async function updateIssue(
   patch: { title?: string; body?: string; state?: "open" | "closed"; state_reason?: string },
 ) {
   if (!content.repository || content.number == null) throw new Error("Not a repository item.");
+  const { state_reason, ...rest } = patch;
   const route =
     content.type === "PullRequest"
       ? "PATCH /repos/{owner}/{repo}/pulls/{number}"
@@ -544,7 +615,9 @@ export async function updateIssue(
     owner: content.repository.owner,
     repo: content.repository.name,
     number: content.number,
-    ...patch,
+    ...rest,
+    // Pull requests have no close reason.
+    ...(state_reason && content.type === "Issue" ? { state_reason } : {}),
   });
 }
 
@@ -572,17 +645,41 @@ export async function setAssignees(
     });
 }
 
+/**
+ * Adds and removes named labels. Never a full PUT: that would delete any label
+ * we hadn't loaded, or that someone added since.
+ */
 export async function setLabels(
   content: Pick<ItemContent, "repository" | "number">,
-  labels: string[],
+  add: string[],
+  remove: string[],
 ) {
   if (!content.repository || content.number == null) throw new Error("Not a repository item.");
-  await getGitHubClient().request("PUT /repos/{owner}/{repo}/issues/{issue_number}/labels", {
+  const client = getGitHubClient();
+  const params = {
     owner: content.repository.owner,
     repo: content.repository.name,
     issue_number: content.number,
-    labels,
-  });
+  };
+  if (add.length)
+    await client.request("POST /repos/{owner}/{repo}/issues/{issue_number}/labels", {
+      ...params,
+      labels: add,
+    });
+  for (const name of remove) {
+    try {
+      await client.request("DELETE /repos/{owner}/{repo}/issues/{issue_number}/labels/{name}", {
+        ...params,
+        name,
+      });
+    } catch (e) {
+      // Already gone (someone else removed it): that is what was asked for.
+      const gone = /label does not exist/i.test(
+        (e as { response?: { data?: { message?: string } } }).response?.data?.message ?? "",
+      );
+      if (!gone) throw e;
+    }
+  }
 }
 
 export async function setMilestone(
@@ -612,7 +709,7 @@ export async function createView(projectId: string, name: string, layout: View["
   const r = await mutate<{ projectV2View: any }>(
     "createProjectV2View",
     { projectId, name, layout },
-    "projectV2View { id number name layout filter fields(first: 50) { nodes { ... on ProjectV2FieldCommon { id } } } groupByFields(first: 3) { nodes { ... on ProjectV2FieldCommon { id } } } verticalGroupByFields(first: 3) { nodes { ... on ProjectV2FieldCommon { id } } } sortByFields(first: 5) { nodes { direction field { ... on ProjectV2FieldCommon { id } } } } }",
+    "projectV2View { id number name layout filter fields(first: 100) { nodes { ... on ProjectV2FieldCommon { id } } } groupByFields(first: 3) { nodes { ... on ProjectV2FieldCommon { id } } } verticalGroupByFields(first: 3) { nodes { ... on ProjectV2FieldCommon { id } } } sortByFields(first: 5) { nodes { direction field { ... on ProjectV2FieldCommon { id } } } } }",
   );
   return normalizeView(r.projectV2View);
 }
@@ -681,6 +778,19 @@ export async function postStatusUpdate(input: {
   return r.statusUpdate;
 }
 
+/** Every property is sent, so clearing a date here clears it on GitHub. */
+export async function editStatusUpdate(
+  statusUpdateId: string,
+  input: Pick<StatusUpdate, "body" | "status" | "startDate" | "targetDate">,
+) {
+  const r = await mutate<{ statusUpdate: StatusUpdate }>(
+    "updateProjectV2StatusUpdate",
+    { statusUpdateId, ...input },
+    `statusUpdate { ${STATUS_UPDATE} }`,
+  );
+  return r.statusUpdate;
+}
+
 export const deleteStatusUpdate = (statusUpdateId: string) =>
   mutate("deleteProjectV2StatusUpdate", { statusUpdateId });
 
@@ -714,11 +824,16 @@ export const updateField = (
   fieldId: string,
   patch: {
     name?: string;
+    /** Replaces every option; the same rule for ids applies. */
     singleSelectOptions?: { id?: string; name: string; color: string; description: string }[];
     iterationConfiguration?: {
       startDate: string;
       duration: number;
-      iterations: { title: string; startDate: string; duration: number }[];
+      /**
+       * Replaces every iteration. Send the id of each one that stays: without
+       * it GitHub makes a new iteration and clears the items that used the old.
+       */
+      iterations: { id?: string; title: string; startDate: string; duration: number }[];
     };
   },
 ) => mutate("updateProjectV2Field", { fieldId, ...patch });

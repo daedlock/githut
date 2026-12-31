@@ -24,7 +24,10 @@ export interface ProjectSchema {
   iterationById: Map<string, { field: Field; iteration: Iteration; completed: boolean }>;
 }
 
-const CUSTOM = new Set(["TEXT", "NUMBER", "DATE", "SINGLE_SELECT", "ITERATION"]);
+const CUSTOM = new Set(["TEXT", "NUMBER", "DATE", "SINGLE_SELECT", "MULTI_SELECT", "ITERATION"]);
+
+/** Multi-select values are shown, but only GitHub edits them for now. */
+export const hasEditor = (field: Field) => field.dataType !== "MULTI_SELECT";
 
 export function projectSchema(fields: Field[]): ProjectSchema {
   const byId = new Map(fields.map((f) => [f.id, f]));
@@ -170,4 +173,16 @@ export function iterationPhase(
 
 export function isClosed(item: Item) {
   return item.content.state === "CLOSED" || item.content.state === "MERGED";
+}
+
+/**
+ * Whether a closed or merged item needs its own glyph: only when its Status
+ * doesn't already say so ("Done" on a closed issue would say it twice).
+ */
+export function closedWithoutStatus(schema: ProjectSchema, item: Item): boolean {
+  if (!isClosed(item)) return false;
+  if (!schema.status) return true;
+  const value = item.values[schema.status.id];
+  const { kind } = statusKind(schema.status, value?.kind === "option" ? value.optionId : undefined);
+  return kind !== "done" && kind !== "canceled";
 }

@@ -9,7 +9,7 @@ test("PR scope preserves all filters and ignores sorting; code scope preserves c
   expect(page?.kind).toBe("pulls");
   if (page?.kind !== "pulls") throw Error("wrong scope");
   expect(page.query).toBe(
-    'repo:demo/repo is:pr is:open draft:true -author:bot label:"bug" label:"help wanted" reviewed-by:alice',
+    'repo:demo/repo is:pr is:open draft:true -author:bot label:"bug" label:"help wanted" (review-requested:alice OR reviewed-by:alice)',
   );
   expect(
     activityPage(
@@ -51,11 +51,12 @@ test("router-generated strings retain draft filters and numeric branches", () =>
   expect(code?.kind === "code" && code.ref).toBe("123");
 });
 
-test("local PR text scopes duplicate tabs independently", () => {
-  useIssueActivityFilters.setState({ pullText: { a: "Security" } });
-  const a = activityPage("/o/r/pulls", "a"),
-    b = activityPage("/o/r/pulls", "b");
-  expect(a?.key).not.toBe(b?.key);
-  expect(a?.kind === "pulls" && a.text).toBe("security");
-  useIssueActivityFilters.setState({ pullText: {} });
+test("pull lists follow the merged state, search text and review filters", () => {
+  const page = activityPage(
+    `/o/r/pulls${defaultStringifySearch({ state: "merged", q: "crash", base: ["main"], review: "approved" })}`,
+  );
+  expect(page?.kind === "pulls" && page.query).toBe(
+    "repo:o/r is:pr is:merged review:approved base:main crash",
+  );
+  expect(page?.key).not.toBe(activityPage("/o/r/pulls")?.key);
 });

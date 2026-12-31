@@ -1,14 +1,16 @@
 /**
- * Project header (docs/design/projects.md §3): title, health pill, ⋯ menu.
- * Description sits on its own quiet line below.
+ * Project identity in the page's one header row (docs/design/projects.md §3):
+ * the health pill and the ⋯ menu. The name itself lives in the island's
+ * breadcrumb, so the page doesn't repeat it.
  */
 import {
+  Archive,
+  CircleDot,
   Copy,
   ExternalLink,
   MoreHorizontal,
   RotateCcw,
   Settings2,
-  SquareKanban,
   XCircle,
 } from "lucide-react";
 import { Button } from "@/app/components/ui/button";
@@ -20,7 +22,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/app/components/ui/dropdown-menu";
-import { Skeleton } from "@/app/components/ui/skeleton";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/app/components/ui/tooltip";
 import { cn } from "@/app/lib/cn";
 import type { Health, ProjectMeta, StatusUpdate } from "../data/types";
 import { fmtDate } from "./fields";
@@ -37,139 +39,116 @@ export const HEALTH: Record<Health, { label: string; tone: string }> = {
 export function HealthPill({
   update,
   onClick,
-  compact,
+  className,
 }: {
   update: StatusUpdate;
   onClick?: () => void;
-  compact?: boolean;
+  className?: string;
 }) {
   if (!update.status) return null;
   const h = HEALTH[update.status];
   const content = (
     <>
       <span aria-hidden className="size-1.5 rounded-full" style={{ backgroundColor: h.tone }} />
-      {!compact && (
+      <span className={cn(update.status === "INACTIVE" && "text-muted-foreground")}>{h.label}</span>
+      {update.targetDate && !onClick && (
         <>
-          <span
-            className={cn(
-              update.status === "INACTIVE" ? "text-muted-foreground" : "text-foreground",
-            )}
-          >
-            {h.label}
-          </span>
-          {update.targetDate && (
-            <>
-              <MetaDot />
-              <span className="text-muted-foreground">{fmtDate(update.targetDate)}</span>
-            </>
-          )}
+          <MetaDot />
+          <span className="text-muted-foreground">{fmtDate(update.targetDate)}</span>
         </>
       )}
     </>
   );
   const cls =
-    "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full bg-muted px-2 text-caption tabular-nums";
-  return onClick ? (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={`Project health: ${h.label}${update.targetDate ? `, target ${fmtDate(update.targetDate)}` : ""}. Open updates`}
-      className={cn(
-        cls,
-        "outline-none transition-colors duration-120 hover:bg-accent focus-visible:ring-1 focus-visible:ring-foreground/15",
-      )}
-    >
-      {content}
-    </button>
-  ) : (
-    <span className={cls}>{content}</span>
+    "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md text-ui tabular-nums text-foreground";
+  if (!onClick) return <span className={cn(cls, className)}>{content}</span>;
+  const target = update.targetDate ? `, target ${fmtDate(update.targetDate)}` : "";
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          onClick={onClick}
+          aria-label={`Project health: ${h.label}${target}. Open updates`}
+          className={cn(
+            cls,
+            "px-2 outline-none transition-colors duration-120 hover:bg-muted focus-visible:ring-1 focus-visible:ring-ring",
+            className,
+          )}
+        >
+          {content}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent>Latest status update{target}</TooltipContent>
+    </Tooltip>
   );
 }
 
-export function ProjectHeader({
+export function ProjectMenu({
   meta,
-  title,
-  onOpenUpdates,
+  archived,
+  archivedCount,
+  onArchived,
   onSettings,
   onCopyLink,
   onToggleClosed,
 }: {
-  meta: ProjectMeta | undefined;
-  /** From the directory cache while meta loads (§9: header renders at once). */
-  title: string | undefined;
-  onOpenUpdates: () => void;
+  meta: ProjectMeta;
+  archived: boolean;
+  archivedCount: number | undefined;
+  onArchived: (archived: boolean) => void;
   onSettings: () => void;
   onCopyLink: () => void;
   onToggleClosed: () => void;
 }) {
-  const name = meta?.title ?? title;
   return (
-    <div className="flex flex-col gap-1">
-      <div className="flex h-10 items-center gap-3">
-        <SquareKanban aria-hidden className="size-4 shrink-0 text-(--color-fg-faint)" />
-        {name ? (
-          <h1 className="min-w-0 truncate text-heading font-[475] tracking-tight text-foreground">
-            {name}
-          </h1>
-        ) : (
-          <Skeleton className="h-5 w-48" />
+    <DropdownMenu>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="icon-sm" aria-label="Project actions">
+              <MoreHorizontal />
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent>Project actions</TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent align="end" className="w-56">
+        <DropdownMenuItem onSelect={() => onArchived(!archived)}>
+          {archived ? <CircleDot /> : <Archive />}
+          {archived ? "Show active items" : "Show archived items"}
+          {!archived && archivedCount != null && (
+            <DropdownMenuShortcut className="font-mono tabular-nums">
+              {archivedCount}
+            </DropdownMenuShortcut>
+          )}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={onSettings}>
+          <Settings2 />
+          Project settings
+          <DropdownMenuShortcut>⌘,</DropdownMenuShortcut>
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={onCopyLink}>
+          <Copy />
+          Copy link
+        </DropdownMenuItem>
+        <DropdownMenuItem asChild>
+          <a href={meta.url} target="_blank" rel="noreferrer">
+            <ExternalLink />
+            Open in GitHub
+          </a>
+        </DropdownMenuItem>
+        {(meta.closed ? meta.viewerCanReopen : meta.viewerCanClose) && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={onToggleClosed}>
+              {meta.closed ? <RotateCcw /> : <XCircle />}
+              {meta.closed ? "Reopen project" : "Close project"}
+            </DropdownMenuItem>
+          </>
         )}
-        {meta?.closed && (
-          <span className="shrink-0 rounded-full bg-muted px-2 text-caption leading-6 text-muted-foreground">
-            Closed
-          </span>
-        )}
-        {meta?.latestUpdate && (
-          <span className="flex min-w-0">
-            <span className="hidden @lg/pane:flex">
-              <HealthPill update={meta.latestUpdate} onClick={onOpenUpdates} />
-            </span>
-            <span className="flex @lg/pane:hidden">
-              <HealthPill update={meta.latestUpdate} onClick={onOpenUpdates} compact />
-            </span>
-          </span>
-        )}
-        <div className="ml-auto flex shrink-0 items-center gap-1">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon-sm" aria-label="Project actions">
-                <MoreHorizontal />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-52">
-              <DropdownMenuItem onSelect={onSettings}>
-                <Settings2 />
-                Settings…
-                <DropdownMenuShortcut>⌘,</DropdownMenuShortcut>
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={onCopyLink}>
-                <Copy />
-                Copy link
-              </DropdownMenuItem>
-              {meta && (
-                <DropdownMenuItem asChild>
-                  <a href={meta.url} target="_blank" rel="noreferrer">
-                    <ExternalLink />
-                    Open in GitHub
-                  </a>
-                </DropdownMenuItem>
-              )}
-              {meta && (meta.closed ? meta.viewerCanReopen : meta.viewerCanClose) && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={onToggleClosed}>
-                    {meta.closed ? <RotateCcw /> : <XCircle />}
-                    {meta.closed ? "Reopen project" : "Close project"}
-                  </DropdownMenuItem>
-                </>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      </div>
-      {meta?.shortDescription && (
-        <p className="truncate pl-7 text-ui text-muted-foreground">{meta.shortDescription}</p>
-      )}
-    </div>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

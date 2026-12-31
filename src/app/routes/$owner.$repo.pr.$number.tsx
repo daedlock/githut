@@ -1,54 +1,75 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowLeft, ChevronDown, ChevronUp, MessageSquare } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createFileRoute } from "@tanstack/react-router";
+import { FileDiff as FileDiffIcon } from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
+import { z } from "zod";
 import {
-  buildSources,
-  ChangeStatsBadge,
-  codeTokenChunksQueryOptions,
   DiffLayout,
   type DiffLayoutFile,
+  type DiffLayoutHandle,
   type DiffReviewHooks,
   type FileStatus,
-  parseUnifiedDiff,
 } from "@/app/components/code";
 import { DiffLayoutSkeleton } from "@/app/components/code/DiffLayoutSkeleton";
+import { EmptyState, ErrorState } from "@/app/components/PageState";
 import { Button } from "@/app/components/ui/button";
-import { Container } from "@/app/components/ui/Container";
-import { InlineComposer } from "@/app/features/pulls/components/InlineComposer";
 import { InlineThread } from "@/app/features/pulls/components/InlineThread";
-import { PrReviewPopover } from "@/app/features/pulls/components/PrReviewDialog";
-import { PrStatePill } from "@/app/features/pulls/components/PrStatePill";
+import {
+  DiscardReviewDialog,
+  PrReviewPopover,
+} from "@/app/features/pulls/components/PrReviewDialog";
+import { PrShellHeader } from "@/app/features/pulls/components/PrShellHeader";
 import {
   prDetailQueryOptions,
   prFilesQueryOptions,
   prReviewCommentsQueryOptions,
+  pullsKeys,
   useFullPr,
   usePrFiles,
   usePrReviewComments,
+  usePrReviews,
+  useThreadResolution,
 } from "@/app/features/pulls/hooks";
-import type { PrUiState } from "@/app/features/pulls/lib/prStatus";
-import { toUiState } from "@/app/features/pulls/lib/prStatus";
-import type { PrFile, PullRequest, ReviewComment } from "@/app/features/pulls/schemas";
+import { useSuggestionBatch, useSuggestionBatchStore } from "@/app/features/pulls/review/batch";
+import { CommentNav, threadStops } from "@/app/features/pulls/review/CommentNav";
 import {
-  type PendingComment,
-  usePendingComments,
-  useReviewHasDraft,
-  useReviewMode,
-  useReviewStore,
-} from "@/app/features/pulls/stores/review";
+  type ReviewPage as Page,
+  ReviewPageProvider,
+  useReviewPage,
+} from "@/app/features/pulls/review/context";
+import {
+  COMPARE_FILE_LIMIT,
+  type CommitRange,
+  formatRange,
+  parseRange,
+  useCompareFiles,
+  useMergeBase,
+  useSetFileViewed,
+  useThreadMeta,
+  useViewedFiles,
+} from "@/app/features/pulls/review/data";
+import { createFileReview, PendingCard } from "@/app/features/pulls/review/fileReview";
+import { RangePicker } from "@/app/features/pulls/review/RangePicker";
+import { CommitSuggestionsDialog } from "@/app/features/pulls/review/SuggestionBlock";
+import { countComments, groupThreads } from "@/app/features/pulls/review/threads";
+import { useRemapPending } from "@/app/features/pulls/review/useRemapPending";
+import type { PrFile, PullRequest } from "@/app/features/pulls/schemas";
+import { usePendingComments, useReviewHasDraft } from "@/app/features/pulls/stores/review";
 import { useMe } from "@/app/hooks/useMe";
 import { detectLang } from "@/app/lib/detectLang";
-import { draftKey, draftPage, hasDraft, useDraftsStore } from "@/app/stores/drafts";
+import { describeError } from "@/app/lib/github/errors";
+import { draftPage } from "@/app/stores/drafts";
 
-// ─── PR review route ──────────────────────────────────────────────────────
+// ─── Files tab ─────────────────────────────────────────────────────────────
 //
-// Dedicated review workspace — follows the saved container width. No PR header
-// or sub-tabs; just a slim context bar + the diff layout. Mirrors DiffKit's
-// approach: clean, focused, zero wasted space.
+// The pull request's diff and the review on it. The shell header scrolls away
+// and leaves the top to the diff's own toolbar. `range` narrows the diff to
+// some of the commits.
 
 export const Route = createFileRoute("/$owner/$repo/pr/$number")({
   parseParams: (raw) => ({ number: Number(raw.number) }),
+  validateSearch: z.object({ range: z.string().optional().catch(undefined) }),
   loader: ({ context, params }) => {
     const { owner, repo, number } = params;
     if (!Number.isFinite(number)) return;
@@ -57,238 +78,459 @@ export const Route = createFileRoute("/$owner/$repo/pr/$number")({
     void qc.prefetchQuery(prFilesQueryOptions(owner, repo, number));
     void qc.prefetchQuery(prReviewCommentsQueryOptions(owner, repo, number));
   },
-  component: ReviewPage,
+  component: FilesPage,
 });
 
-function ReviewPage() {
+function FilesPage() {
   const { owner, repo, number } = Route.useParams();
+  const valid = Number.isSafeInteger(number) && number > 0;
   const prQuery = useFullPr(owner, repo, number);
-  const filesQuery = usePrFiles(owner, repo, number);
-  const meQuery = useMe();
-  const qc = useQueryClient();
-
   const pr = prQuery.data;
-  const canReview = !!pr && pr.state === "open" && !pr.merged;
-  const uiState = pr ? toUiState(pr) : null;
 
-  const diffFiles = useMemo<DiffLayoutFile[]>(
-    () => (filesQuery.data ?? []).map(toDiffLayoutFile),
-    [filesQuery.data],
-  );
-
-  useEffect(() => {
-    const files = filesQuery.data;
-    if (!files) return;
-    for (const f of files) {
-      if (!f.patch) continue;
-      const lang = detectLang(f.filename);
-      const hunks = parseUnifiedDiff(f.patch);
-      if (hunks.length === 0) continue;
-      const { oldSource, newSource, oldChunkStarts, newChunkStarts } = buildSources(hunks);
-      void qc.prefetchQuery(codeTokenChunksQueryOptions(oldSource, lang, oldChunkStarts));
-      void qc.prefetchQuery(codeTokenChunksQueryOptions(newSource, lang, newChunkStarts));
-    }
-  }, [filesQuery.data, qc]);
-
-  const reviewCommentsQuery = usePrReviewComments(owner, repo, number);
-  const reviewCommentsRef = useRef(reviewCommentsQuery.data);
-  reviewCommentsRef.current = reviewCommentsQuery.data;
-
-  const hooksCache = useRef(new Map<string, DiffReviewHooks>());
-  const meDataRef = useRef(meQuery.data);
-  meDataRef.current = meQuery.data;
-
-  const getReviewHooks = useCallback(
-    (filename: string): DiffReviewHooks | undefined => {
-      if (!canReview) return undefined;
-      let hooks = hooksCache.current.get(filename);
-      if (!hooks) {
-        const prk = draftPage(owner, repo, number);
-        hooks = {
-          useComposerLine: () => {
-            const composer = useReviewStore(s => s.composerByPr[prk]);
-            if (!composer || composer.path !== filename) return null;
-            return { side: composer.side, line: composer.line };
-          },
-          onAddComment: (args) => {
-            const s = useReviewStore.getState();
-            s.startReview(owner, repo, number);
-            s.openComposer(owner, repo, number, { path: filename, ...args });
-          },
-          hasComment: (args: { side: "LEFT" | "RIGHT"; line: number }) => {
-            const comments = reviewCommentsRef.current;
-            if (comments?.some((c: ReviewComment) => {
-              const cSide = c.side ?? "RIGHT";
-              const cLine = c.line ?? c.original_line ?? 0;
-              return c.path === filename && cSide === args.side && cLine === args.line && !c.in_reply_to_id;
-            })) return true;
-            const s = useReviewStore.getState();
-            const pendingList = s.pendingByPr[prk];
-            if (pendingList?.some(
-              (c: { path: string; side: string; line: number }) => c.path === filename && c.side === args.side && c.line === args.line,
-            )) return true;
-            const composer = s.composerByPr[prk];
-            if (composer && composer.path === filename && composer.side === args.side && composer.line === args.line) return true;
-            // A line keeps its comment box while it still holds draft text, so
-            // moving to another line never hides what was typed here.
-            return hasDraft(draftKey(prk, `inline:${filename}:${args.side}:${args.line}`));
-          },
-          renderLineTrailer: (args) => {
-            if (!hooks!.hasComment!(args)) return null;
-            return (
-              <LineSlotContent owner={owner} repo={repo} number={number} path={filename} side={args.side} line={args.line} meLogin={meDataRef.current?.login} meAvatarUrl={meDataRef.current?.avatar_url} />
-            );
-          },
-        };
-        hooksCache.current.set(filename, hooks);
-      }
-      return hooks;
-    },
-    [canReview, owner, repo, number],
-  );
-
-  useEffect(() => {
-    if (canReview) useReviewStore.getState().startReview(owner, repo, number);
-  }, [canReview, owner, repo, number]);
-
+  if (!valid || (prQuery.isError && !pr))
+    return (
+      <ErrorState
+        title={valid ? `Couldn't load pull request #${number}` : "That isn't a pull request number"}
+        error={valid ? prQuery.error : undefined}
+        onRetry={valid ? () => void prQuery.refetch() : undefined}
+        className="py-20"
+      />
+    );
   return (
     <div className="flex min-h-full flex-col bg-background">
-      <div className="flex-1">
-        {!Number.isSafeInteger(number) || number <= 0 || (prQuery.isError && !pr) ? (
-          <Container className="py-20 text-center text-sm text-muted-foreground" role="alert">
-            Could not load this pull request.
-          </Container>
-        ) : filesQuery.isError && !filesQuery.data ? (
-          <Container className="py-20 text-center text-sm text-muted-foreground" role="alert">
-            Could not load files for this pull request.
-          </Container>
-        ) : prQuery.isPending || filesQuery.isPending || !pr ? (
-          <DiffLayoutSkeleton review sidebar={!filesQuery.data || filesQuery.data.length > 1} />
-        ) : (
-          <DiffLayout
-            files={diffFiles}
-            initialSidebarOpen={diffFiles.length > 1}
-            owner={owner}
-            repo={repo}
-            headRef={pr.head.ref}
-            baseRef={pr.base.ref}
-            headSha={pr.head.sha}
-            baseSha={pr.base.sha}
-            getReviewHooks={getReviewHooks}
-            reviewBar={
-              <ReviewBarLeft owner={owner} repo={repo} number={number} pr={pr} uiState={uiState} />
-            }
-            beforeModeSlot={
-              <ChangeStatsBadge additions={pr.additions} deletions={pr.deletions} className="shrink-0" />
-            }
-            reviewActions={
-              <ReviewActions owner={owner} repo={repo} number={number} canReview={canReview} isAuthor={!!pr && pr.user?.login === meQuery.data?.login} />
-            }
-          />
-        )}
+      {/* A box of its own, so the shell's sticky tabs leave with it. */}
+      <div>
+        <PrShellHeader owner={owner} repo={repo} number={number} />
       </div>
+      {pr ? (
+        // A move to another pull request must not carry this one's state along.
+        <Review key={`${owner}/${repo}/${number}`} owner={owner} repo={repo} pr={pr} />
+      ) : (
+        <DiffLayoutSkeleton review sidebar />
+      )}
     </div>
   );
 }
 
-const LineSlotContent = memo(function LineSlotContent({
-  owner, repo, number, path, side, line, meLogin, meAvatarUrl,
-}: { owner: string; repo: string; number: number; path: string; side: "LEFT" | "RIGHT"; line: number; meLogin?: string; meAvatarUrl?: string }) {
-  const store = useReviewStore();
-  const prKey = draftPage(owner, repo, number);
-  const inlineKey = draftKey(prKey, `inline:${path}:${side}:${line}`);
-  const hasInlineDraft = useDraftsStore(s => inlineKey in s.drafts);
+function Review({ owner, repo, pr }: { owner: string; repo: string; pr: PullRequest }) {
+  const { number } = pr;
+  const head = pr.head.sha;
+  const search = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const queryClient = useQueryClient();
+  const container = useRef<HTMLDivElement>(null);
+  const layout = useRef<DiffLayoutHandle>(null);
 
-  const isComposerHere = useReviewStore(s => {
-    const c = s.composerByPr[prKey];
-    return !!c && c.path === path && c.side === side && c.line === line;
-  });
-  const allPendingForPr = useReviewStore(s => s.pendingByPr[prKey]);
-  const pendingHere = useMemo(
-    () => (allPendingForPr ?? []).filter(c => c.path === path && c.side === side && c.line === line),
-    [allPendingForPr, path, side, line],
+  const range = useMemo(() => parseRange(search.range), [search.range]);
+  const setRange = useCallback(
+    (next: CommitRange | null) =>
+      void navigate({ search: next ? { range: formatRange(next) } : {}, resetScroll: false }),
+    [navigate],
   );
-  const reviewCommentsQuery = usePrReviewComments(owner, repo, number);
-  const threads = useMemo(() => {
-    const comments = reviewCommentsQuery.data ?? [];
-    return buildThreadsForLine(comments, path, side, line);
-  }, [reviewCommentsQuery.data, path, side, line]);
+
+  const me = useMe().data;
+  const filesQuery = usePrFiles(owner, repo, number);
+  const comparison = useCompareFiles(owner, repo, range);
+  const mergeBase = useMergeBase(owner, repo, pr.base.sha, head).data;
+  const comments = usePrReviewComments(owner, repo, number);
+  const meta = useThreadMeta(owner, repo, number).data;
+  const resolution = useThreadResolution(owner, repo, number).data;
+  const reviews = usePrReviews(owner, repo, number).data;
+  const viewedQuery = useViewedFiles(owner, repo, number);
+  const setViewed = useSetFileViewed(owner, repo, number, pr.node_id).mutate;
+  const pending = usePendingComments(owner, repo, number);
+  const remap = useRemapPending(owner, repo, number, head, pr.base.sha);
+
+  // A push: the diff and the lines threads sit on are those of the old head,
+  // and picked suggestions no longer apply to anything known.
+  const seenHead = useRef(head);
+  useEffect(() => {
+    if (seenHead.current === head) return;
+    seenHead.current = head;
+    for (const queryKey of [
+      pullsKeys.files(owner, repo, number),
+      pullsKeys.commits(owner, repo, number),
+      pullsKeys.reviewComments(owner, repo, number),
+      pullsKeys.threadResolution(owner, repo, number),
+    ])
+      void queryClient.invalidateQueries({ queryKey });
+    const batch = useSuggestionBatchStore.getState();
+    if (batch.byPr[draftPage(owner, repo, number)]?.length) {
+      batch.clear(owner, repo, number);
+      toast.info("The branch has new commits", {
+        description: "The suggestions you picked were cleared. Pick them again to commit them.",
+      });
+    }
+  }, [head, owner, repo, number, queryClient]);
+
+  const allFiles = filesQuery.data;
+  const source = range ? comparison : filesQuery;
+  const shown = range ? comparison.data?.files : allFiles;
+  const diffFiles = useMemo(() => (shown ?? []).map(toDiffLayoutFile), [shown]);
+  const byPath = useMemo(() => new Map((allFiles ?? []).map((f) => [f.filename, f])), [allFiles]);
+  const threads = useMemo(() => groupThreads(comments.data ?? [], meta), [comments.data, meta]);
+  const commentCounts = useMemo(() => countComments(threads, pending), [threads, pending]);
+
+  const rightSide = !range || range.head === head;
+  const leftSide = !range || (!!mergeBase && comparison.data?.mergeBase === mergeBase);
+  const sides = useMemo(() => ({ LEFT: leftSide, RIGHT: rightSide }), [leftSide, rightSide]);
+  const open = pr.state === "open" && !pr.merged;
+  const commenting = open && rightSide;
+  const file = useCallback((path: string) => byPath.get(path), [byPath]);
+  const page = useMemo<Page>(
+    () => ({ owner, repo, number, pr, me, open, commenting, threads, sides, file }),
+    [owner, repo, number, pr, me, open, commenting, threads, sides, file],
+  );
+
+  const headSha = useRef(head);
+  headSha.current = head;
+  const baseSha = useRef(pr.base.sha);
+  baseSha.current = pr.base.sha;
+  // One set of hooks per file for as long as the page takes comments or not:
+  // the diff mounts them as components, so a new set would drop open editors.
+  const getReviewHooks = useMemo(() => {
+    const made = new Map<string, DiffReviewHooks>();
+    return (path: string) => {
+      let hooks = made.get(path);
+      if (!hooks) {
+        hooks = createFileReview({
+          owner,
+          repo,
+          number,
+          path,
+          headSha: () => headSha.current,
+          baseSha: () => baseSha.current,
+          commenting,
+        });
+        made.set(path, hooks);
+      }
+      return hooks;
+    };
+  }, [owner, repo, number, commenting]);
+  const onViewedChange = useCallback(
+    (path: string, viewed: boolean) => setViewed({ path, viewed }),
+    [setViewed],
+  );
+
+  const reviewedSha = useMemo(
+    () =>
+      reviews
+        ?.filter((r) => r.user?.login === me?.login && r.submitted_at && r.commit_id)
+        .sort((a, b) => a.submitted_at!.localeCompare(b.submitted_at!))
+        .at(-1)?.commit_id ?? undefined,
+    [reviews, me?.login],
+  );
+
+  const stops = useMemo(
+    () =>
+      threadStops(
+        diffFiles.map((f) => f.filename),
+        threads,
+        pending,
+        (id) => resolution?.get(id)?.isResolved ?? false,
+      ),
+    [diffFiles, threads, pending, resolution],
+  );
+
+  if (source.isError && !shown)
+    return (
+      <ErrorState
+        title={range ? "Couldn't compare these commits" : "Couldn't load the changed files"}
+        error={source.error}
+        onRetry={() => void source.refetch()}
+        action={
+          range && (
+            <Button size="sm" variant="secondary" onClick={() => setRange(null)}>
+              Show all changes
+            </Button>
+          )
+        }
+        className="py-20"
+      />
+    );
+  if (!shown || !allFiles) return <DiffLayoutSkeleton review sidebar={pr.changed_files > 1} />;
+
+  const sameRepo = pr.head.repo?.full_name.toLowerCase() === `${owner}/${repo}`.toLowerCase();
+  const shownHead = range?.head ?? head;
+  // The old side of the diff is where the branch left the base, not its tip.
+  const shownBase = (range ? comparison.data?.mergeBase : mergeBase) ?? pr.base.sha;
+  const inDiff = new Set(shown.map((f) => f.filename));
+  const orphans = pending.filter((c) => !byPath.has(c.path));
 
   return (
-    <>
-      {threads.map(t => (
-        <InlineThread key={t.root.id} owner={owner} repo={repo} number={number} root={t.root} replies={t.replies} />
-      ))}
-      {pendingHere.map(c => (
-        <PendingCard key={c.id} comment={c} onRemove={() => store.removePending(owner, repo, number, c.id)} />
-      ))}
-      {(isComposerHere || hasInlineDraft) && (
-        <InlineComposer
-          login={meLogin ?? "ghost"}
-          avatarUrl={meAvatarUrl}
+    <ReviewPageProvider value={page}>
+      <div ref={container} className="flex-1">
+        <DiffLayout
+          ref={layout}
+          files={diffFiles}
+          initialSidebarOpen={diffFiles.length > 1}
           owner={owner}
           repo={repo}
-          onSubmit={(body: string) => {
-            store.addPending(owner, repo, number, { path, side, line, body });
-            if (isComposerHere) store.closeComposer(owner, repo, number);
-          }}
-          onCancel={() => {
-            if (isComposerHere) store.closeComposer(owner, repo, number);
-          }}
-          submitLabel="Add review comment"
-          draftKey={inlineKey}
+          headRef={sameRepo && !range ? pr.head.ref : shownHead}
+          baseRef={pr.base.ref}
+          headSha={shownHead}
+          baseSha={shownBase}
+          getReviewHooks={getReviewHooks}
+          // Viewed is about a file's whole change, not a part of it.
+          viewed={range ? undefined : viewedQuery.data}
+          onViewedChange={onViewedChange}
+          commentCounts={commentCounts}
+          scope={
+            <RangePicker
+              owner={owner}
+              repo={repo}
+              number={number}
+              range={range}
+              reviewedSha={reviewedSha}
+              headSha={head}
+              onChange={setRange}
+            />
+          }
+          notice={
+            <>
+              <Notices
+                pr={pr}
+                shown={shown}
+                range={range}
+                rewritten={!!comparison.data?.rewritten}
+                readOnly={open && !commenting}
+                onShowAll={() => setRange(null)}
+              />
+              {comments.isError && !comments.data && (
+                <Notice action="Try again" onAction={() => void comments.refetch()} alert>
+                  Couldn't load the review comments. {describeError(comments.error)}
+                </Notice>
+              )}
+              {!range && viewedQuery.isError && !viewedQuery.data && (
+                <Notice action="Try again" onAction={() => void viewedQuery.refetch()}>
+                  Couldn't load which files you have viewed. {describeError(viewedQuery.error)}
+                </Notice>
+              )}
+              <CommentsElsewhere inDiff={inDiff} inPr={(path) => byPath.has(path)} />
+            </>
+          }
+          empty={
+            <EmptyState
+              icon={FileDiffIcon}
+              title="No changes"
+              description={
+                range
+                  ? "These commits leave every file as it was."
+                  : `${pr.head.ref} has nothing that ${pr.base.ref} doesn't.`
+              }
+              action={
+                range && (
+                  <Button size="sm" variant="secondary" onClick={() => setRange(null)}>
+                    Show all changes
+                  </Button>
+                )
+              }
+            />
+          }
+          reviewActions={
+            <>
+              <CommentNav
+                stops={stops}
+                container={container}
+                reveal={(path) => layout.current?.reveal(path)}
+              />
+              {open && <BatchCommit />}
+              {open ? (
+                <PrReviewPopover
+                  owner={owner}
+                  repo={repo}
+                  number={number}
+                  pr={pr}
+                  isAuthor={!!me && pr.user?.login === me.login}
+                  pendingComments={pending}
+                  orphans={orphans}
+                  remap={remap}
+                />
+              ) : (
+                <LeftoverReview />
+              )}
+            </>
+          }
+        />
+      </div>
+    </ReviewPageProvider>
+  );
+}
+
+/** Suggestions picked across the diff, committed together. */
+function BatchCommit() {
+  const { owner, repo, number } = useReviewPage();
+  const batch = useSuggestionBatch(owner, repo, number);
+  const [open, setOpen] = useState(false);
+  // The dialog outlives the batch, which a push clears.
+  if (batch.length === 0 && !open) return null;
+  return (
+    <>
+      <Button size="xs" variant="outline" className="shrink-0" onClick={() => setOpen(true)}>
+        Commit {batch.length}
+        <span className="hidden @md/pane:inline">
+          {batch.length === 1 ? "suggestion" : "suggestions"}
+        </span>
+      </Button>
+      {open && (
+        <CommitSuggestionsDialog
+          suggestions={batch}
+          onClose={() => setOpen(false)}
+          onCommitted={() => useSuggestionBatchStore.getState().clear(owner, repo, number)}
         />
       )}
     </>
   );
-});
+}
 
-function PendingCard({ comment, onRemove }: { comment: PendingComment; onRemove: () => void }) {
+/** A review left unsubmitted when the pull request closed can only be dropped. */
+function LeftoverReview() {
+  const { owner, repo, number } = useReviewPage();
+  const pending = usePendingComments(owner, repo, number);
+  const hasDraft = useReviewHasDraft(owner, repo, number);
+  const [open, setOpen] = useState(false);
+  if (!hasDraft) return null;
   return (
-    <div className="diff-line-comment diff-thread py-3 pl-4 pr-4">
-      <div className="max-w-2xl">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-caption font-medium text-primary">Pending</span>
-          <button type="button" onClick={onRemove} className="text-caption text-muted-foreground transition-colors hover:text-destructive">Remove</button>
-        </div>
-        <p className="mt-1 text-body text-foreground [overflow-wrap:anywhere]">{comment.body}</p>
-      </div>
+    <>
+      <Button size="xs" variant="ghost" className="shrink-0" onClick={() => setOpen(true)}>
+        Discard review…
+      </Button>
+      <DiscardReviewDialog
+        owner={owner}
+        repo={repo}
+        number={number}
+        pending={pending.length}
+        open={open}
+        onOpenChange={setOpen}
+      />
+    </>
+  );
+}
+
+/** What the diff on screen leaves out, and why. */
+function Notices({
+  pr,
+  shown,
+  range,
+  rewritten,
+  readOnly,
+  onShowAll,
+}: {
+  pr: PullRequest;
+  shown: PrFile[];
+  range: CommitRange | null;
+  rewritten: boolean;
+  readOnly: boolean;
+  onShowAll: () => void;
+}) {
+  const missing = shown.filter((f) => !f.patch && f.changes > 0).length;
+  const capped = range ? shown.length >= COMPARE_FILE_LIMIT : pr.changed_files > shown.length;
+  const n = (v: number) => v.toLocaleString("en-US");
+  return (
+    <>
+      {rewritten && (
+        <Notice>
+          The branch was rebased or reset, so this can include changes that came from{" "}
+          <span className="font-mono">{pr.base.ref}</span>.
+        </Notice>
+      )}
+      {readOnly && (
+        <Notice action="Show all changes" onAction={onShowAll}>
+          You can comment only on a range that ends at the latest commit.
+        </Notice>
+      )}
+      {capped && (
+        <Notice>
+          {range
+            ? `GitHub lists at most ${COMPARE_FILE_LIMIT} files for a range of commits. There may be more.`
+            : `Showing ${n(shown.length)} of ${n(pr.changed_files)} files. GitHub lists no more than that.`}
+        </Notice>
+      )}
+      {missing > 0 && (
+        <Notice>
+          {missing === 1
+            ? "GitHub left out the diff of 1 large file. You can load it in its place below."
+            : `GitHub left out the diffs of ${n(missing)} large files. You can load each one in its place below.`}
+        </Notice>
+      )}
+    </>
+  );
+}
+
+function Notice({
+  children,
+  action,
+  onAction,
+  alert,
+}: {
+  children: ReactNode;
+  action?: string;
+  onAction?: () => void;
+  alert?: boolean;
+}) {
+  return (
+    <div
+      role={alert ? "alert" : undefined}
+      className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2 text-ui text-muted-foreground"
+    >
+      <p className="min-w-0">{children}</p>
+      {action && (
+        <Button size="xs" variant="outline" className="shrink-0" onClick={onAction}>
+          {action}
+        </Button>
+      )}
     </div>
   );
 }
 
-type Thread = { root: ReviewComment; replies: ReviewComment[] };
-
-function buildThreadsForLine(comments: ReviewComment[], path: string, side: "LEFT" | "RIGHT", line: number): Thread[] {
-  const byId = new Map<number, ReviewComment>();
-  for (const c of comments) byId.set(c.id, c);
-  const threads = new Map<number, Thread>();
-  for (const c of comments) {
-    const rootId = findRootId(c, byId);
-    let t = threads.get(rootId);
-    if (!t) { t = { root: byId.get(rootId) ?? c, replies: [] }; threads.set(rootId, t); }
-    if (c.id !== rootId) t.replies.push(c);
-  }
-  const result: Thread[] = [];
-  for (const t of threads.values()) {
-    if (t.root.path === path && (t.root.side ?? "RIGHT") === side && (t.root.line ?? t.root.original_line ?? 0) === line) {
-      t.replies.sort((a, b) => (a.created_at < b.created_at ? -1 : 1));
-      result.push(t);
-    }
-  }
-  return result;
-}
-
-function findRootId(c: ReviewComment, byId: Map<number, ReviewComment>): number {
-  let current = c;
-  const seen = new Set<number>();
-  while (current.in_reply_to_id && !seen.has(current.id)) {
-    seen.add(current.id);
-    const next = byId.get(current.in_reply_to_id);
-    if (!next) break;
-    current = next;
-  }
-  return current.id;
+/** Threads and pending comments on files the diff on screen doesn't have. */
+function CommentsElsewhere({
+  inDiff,
+  inPr,
+}: {
+  inDiff: ReadonlySet<string>;
+  inPr: (path: string) => boolean;
+}) {
+  const { owner, repo, number, threads } = useReviewPage();
+  const pending = usePendingComments(owner, repo, number);
+  const paths = [
+    ...new Set([...threads.keys(), ...pending.map((c) => c.path)].filter((p) => !inDiff.has(p))),
+  ].sort();
+  if (paths.length === 0) return null;
+  const narrowed = paths.some(inPr);
+  return (
+    <section className="@container/file overflow-clip rounded-lg border border-border">
+      <h2 className="flex h-10 items-center border-b border-border px-3 text-ui font-medium">
+        {narrowed
+          ? "Comments on files outside this diff"
+          : "Comments on files that left this pull request"}
+      </h2>
+      {paths.map((path) => (
+        <div key={path} className="border-b border-border last:border-b-0">
+          <h3 className="truncate px-4 pt-3 font-mono text-code" title={path}>
+            {path}
+          </h3>
+          <div className="flex flex-col divide-y divide-border">
+            {threads.get(path)?.map((t) => (
+              <InlineThread
+                key={t.root.id}
+                owner={owner}
+                repo={repo}
+                number={number}
+                thread={t}
+                detached
+              />
+            ))}
+            {pending
+              .filter((c) => c.path === path)
+              .map((c) => (
+                <PendingCard key={c.id} comment={c} detached />
+              ))}
+          </div>
+        </div>
+      ))}
+    </section>
+  );
 }
 
 function toDiffLayoutFile(f: PrFile): DiffLayoutFile {
@@ -305,122 +547,13 @@ function toDiffLayoutFile(f: PrFile): DiffLayoutFile {
 
 function normalizeStatus(status: PrFile["status"]): FileStatus {
   switch (status) {
-    case "added": case "removed": case "modified": case "renamed": case "copied": return status;
-    default: return "modified";
+    case "added":
+    case "removed":
+    case "modified":
+    case "renamed":
+    case "copied":
+      return status;
+    default:
+      return "modified";
   }
-}
-
-// ─── ReviewBar — merged into DiffLayout's sticky top bar ─────────────────
-
-function CommentNav({ commentCount }: { commentCount: number }) {
-  const [currentIdx, setCurrentIdx] = useState(-1);
-
-  const getElements = () =>
-    Array.from(document.querySelectorAll<HTMLElement>(".diff-line-comment"));
-
-  function go(direction: 1 | -1) {
-    const els = getElements();
-    if (els.length === 0) return;
-    const next = direction === 1
-      ? (currentIdx + 1) % els.length
-      : (currentIdx - 1 + els.length) % els.length;
-    els[next]?.scrollIntoView({ behavior: "smooth", block: "center" });
-    setCurrentIdx(next);
-  }
-
-  if (commentCount === 0) return null;
-
-  return (
-    <div className="flex items-center gap-1">
-      <MessageSquare className="size-3.5 text-muted-foreground" />
-      <span className="text-xs tabular-nums text-muted-foreground">
-        {currentIdx >= 0 ? `${currentIdx + 1}/` : ""}{commentCount}
-      </span>
-      <button
-        type="button"
-        onClick={() => go(-1)}
-        className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-foreground/15"
-        aria-label="Previous comment"
-      >
-        <ChevronUp className="size-3.5" />
-      </button>
-      <button
-        type="button"
-        onClick={() => go(1)}
-        className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-foreground/15"
-        aria-label="Next comment"
-      >
-        <ChevronDown className="size-3.5" />
-      </button>
-    </div>
-  );
-}
-
-function ReviewBarLeft({
-  owner, repo, number, pr, uiState,
-}: {
-  owner: string; repo: string; number: number;
-  pr: PullRequest | undefined; uiState: PrUiState | null;
-}) {
-  return (
-    <div className="flex items-center gap-3 min-w-0">
-      <Link
-        to="/$owner/$repo/pull/$number"
-        params={{ owner, repo, number }}
-        className="inline-flex shrink-0 items-center gap-1.5 text-ui text-muted-foreground outline-none transition-colors hover:text-foreground"
-      >
-        <ArrowLeft className="size-3.5" />
-        Back
-      </Link>
-      {pr && uiState && (
-        <>
-          <PrStatePill state={uiState} size="sm" />
-          <h1 className="min-w-0 truncate text-ui font-normal text-foreground" title={`${pr.title} #${number}`}>
-            {pr.title}
-            <span className="ml-1.5 text-muted-foreground">#{number}</span>
-          </h1>
-        </>
-      )}
-    </div>
-  );
-}
-
-function ReviewActions({
-  owner, repo, number, canReview, isAuthor,
-}: {
-  owner: string; repo: string; number: number; canReview: boolean; isAuthor: boolean;
-}) {
-  const reviewMode = useReviewMode(owner, repo, number);
-  const reviewHasDraft = useReviewHasDraft(owner, repo, number);
-  const pending = usePendingComments(owner, repo, number);
-  const cancelReview = useReviewStore(s => s.cancelReview);
-  const reviewCommentsQuery = usePrReviewComments(owner, repo, number);
-
-  if (!canReview) return null;
-
-  return (
-    <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-3">
-      <CommentNav
-        commentCount={
-          (reviewCommentsQuery.data?.filter(c => !c.in_reply_to_id).length ?? 0) + pending.length
-        }
-      />
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <span className="text-xs tabular-nums text-muted-foreground" title={`${pending.length} pending ${pending.length === 1 ? "comment" : "comments"}`}>
-          <span className="font-medium text-foreground">{pending.length}</span>{" "}
-          pending
-        </span>
-        {(reviewMode || reviewHasDraft) && (
-          <Button size="xs" variant="ghost" onClick={() => cancelReview(owner, repo, number)}>Cancel</Button>
-        )}
-        <PrReviewPopover
-          owner={owner}
-          repo={repo}
-          number={number}
-          isAuthor={isAuthor}
-          pendingComments={pending}
-        />
-      </div>
-    </div>
-  );
 }

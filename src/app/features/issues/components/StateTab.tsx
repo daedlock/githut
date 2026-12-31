@@ -42,12 +42,12 @@ export function StateTab(props: StateTabProps) {
       className={cn(
         "inline-flex items-center gap-1.5 px-2.5 py-1.5 text-caption rounded-md",
         "outline-none transition-colors",
-        "focus-visible:ring-1 focus-visible:ring-foreground/15",
+        "focus-visible:ring-1 focus-visible:ring-ring",
         isActive ? "font-semibold text-foreground" : "text-muted-foreground hover:text-foreground",
       )}
     >
       <Icon className={cn("size-4", isActive ? activeIconTone : "text-[var(--color-fg-faint)]")} />
-      {count !== undefined && <span className="tabular-nums">{count}</span>}
+      {count !== undefined && <span className="tabular-nums">{count.toLocaleString()}</span>}
       <span className="capitalize">{label}</span>
     </button>
   );

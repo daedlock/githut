@@ -1,4 +1,5 @@
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
+import { getCookie } from "hono/cookie";
 import type { Env } from "./env";
 import { fetchGitHubMeta, githubPathFor, injectMeta, isLinkPreviewBot } from "./og";
 import { previewOrigin } from "./previewAuth";
@@ -7,6 +8,25 @@ const OAUTH_SCOPES = "repo read:user read:org project";
 const STATE_TTL_MS = 10 * 60 * 1000;
 
 const app = new Hono<{ Bindings: Env }>();
+
+// Every response, whichever route made it. The page's own script policy is a
+// <meta> tag written at build time (see vite.config.ts), where the inline
+// scripts' hashes are known.
+app.use("*", async (c, next) => {
+  await next();
+  const res = new Response(c.res.body, c.res);
+  const defaults: Record<string, string> = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "X-Frame-Options": "DENY",
+    "Strict-Transport-Security": "max-age=31536000",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  };
+  for (const [name, value] of Object.entries(defaults)) {
+    if (!res.headers.has(name)) res.headers.set(name, value);
+  }
+  c.res = res;
+});
 
 app.get("/api/health", (c) => c.json({ ok: true, time: Date.now() }));
 
@@ -81,35 +101,75 @@ app.get("/api/auth/manage", (c) => {
 // ─── Image upload (R2) ────────────────────────────────────────────────────
 //
 // Accepts a binary upload from the browser, stores it in R2, and returns a
-// public URL. The caller must be authenticated (Bearer token checked against
-// GitHub to confirm identity). Max 10MB, images only.
+// public URL. The token is checked against GitHub before the body is read, so
+// only signed-in GitHub users can store files. Max 10MB, raster images only:
+// SVG can carry scripts, and uploads share the app's origin.
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
-const ALLOWED_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"]);
+const UPLOAD_TYPES: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpeg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+};
+
+/** `null` when GitHub couldn't be asked, which isn't the token's fault. */
+async function isGitHubToken(token: string): Promise<boolean | null> {
+  try {
+    const res = await fetch("https://api.github.com/user", {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/vnd.github+json",
+        "User-Agent": "githut/0.1",
+      },
+    });
+    if (res.ok) return true;
+    return res.status === 401 ? false : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The type the bytes say they are; the request header is only a claim. */
+function sniffImageType(bytes: Uint8Array): string | null {
+  const ascii = (from: number, to: number) => String.fromCharCode(...bytes.subarray(from, to));
+  if (bytes[0] === 0x89 && ascii(1, 4) === "PNG") return "image/png";
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (ascii(0, 4) === "GIF8") return "image/gif";
+  if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return "image/webp";
+  return null;
+}
 
 app.post("/api/upload", async (c) => {
   const auth = c.req.header("Authorization") ?? "";
   if (!auth.startsWith("Bearer ")) {
     return c.json({ error: "missing_auth" }, 401);
   }
-
-  const contentType = c.req.header("Content-Type") ?? "";
-  if (!ALLOWED_TYPES.has(contentType)) {
-    return c.json({ error: "unsupported_type", allowed: [...ALLOWED_TYPES] }, 400);
+  if (!UPLOAD_TYPES[c.req.header("Content-Type") ?? ""]) {
+    return c.json({ error: "unsupported_type", allowed: Object.keys(UPLOAD_TYPES) }, 400);
   }
+  if (Number(c.req.header("Content-Length") ?? 0) > MAX_UPLOAD_BYTES) {
+    return c.json({ error: "too_large", max: MAX_UPLOAD_BYTES }, 413);
+  }
+  if (!c.env.UPLOADS) {
+    return c.json({ error: "uploads_not_configured" }, 503);
+  }
+
+  const known = await isGitHubToken(auth.slice("Bearer ".length));
+  if (known === null) return c.json({ error: "github_unavailable" }, 502);
+  if (!known) return c.json({ error: "bad_token" }, 401);
 
   const body = await c.req.arrayBuffer();
   if (body.byteLength > MAX_UPLOAD_BYTES) {
     return c.json({ error: "too_large", max: MAX_UPLOAD_BYTES }, 413);
   }
-
-  const ext = contentType.split("/")[1]?.replace("svg+xml", "svg") ?? "bin";
-  const key = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
-
-  if (!c.env.UPLOADS) {
-    return c.json({ error: "uploads_not_configured" }, 503);
+  const contentType = sniffImageType(new Uint8Array(body, 0, Math.min(16, body.byteLength)));
+  if (!contentType) {
+    return c.json({ error: "unsupported_type", allowed: Object.keys(UPLOAD_TYPES) }, 400);
   }
 
+  // The whole UUID: the link is the only thing keeping an upload private.
+  const key = `${Date.now()}-${crypto.randomUUID()}.${UPLOAD_TYPES[contentType]}`;
   await c.env.UPLOADS.put(key, body, {
     httpMetadata: { contentType },
   });
@@ -125,56 +185,111 @@ app.get("/api/uploads/:key", async (c) => {
   const obj = await c.env.UPLOADS.get(key);
   if (!obj) return c.json({ error: "not_found" }, 404);
 
-  const headers = new Headers();
-  headers.set("Content-Type", obj.httpMetadata?.contentType ?? "application/octet-stream");
+  const headers = untrustedMediaHeaders(obj.httpMetadata?.contentType);
   headers.set("Cache-Control", "public, max-age=31536000, immutable");
   return new Response(obj.body, { headers });
 });
 
+/**
+ * Bytes someone else wrote, served from the app's origin. An <img> still shows
+ * them, but opened as a page they can't run scripts or be sniffed as HTML.
+ * Anything that isn't plain media (including SVGs stored before uploads
+ * refused them) keeps its type and downloads instead of opening.
+ */
+function untrustedMediaHeaders(type: string | null | undefined): Headers {
+  const contentType = type ?? "application/octet-stream";
+  const headers = new Headers({
+    "Content-Type": contentType,
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+  });
+  if (!/^(image\/(?!svg)|video\/|audio\/)/i.test(contentType)) {
+    headers.set("Content-Disposition", "attachment");
+  }
+  return headers;
+}
+
 // ─── GitHub image/video proxy ─────────────────────────────────────────────
 //
 // GitHub's user-attachments URLs return 404 without a session cookie.
-// Media elements can't send Authorization headers, so the token comes via
-// query param. Keep the existing endpoint for images and video attachments.
+// Media elements can't send Authorization headers, so the token comes in a
+// SameSite=Strict cookie scoped to this path (see syncMediaCookie). Never in
+// the URL: people copy image addresses.
 
 app.get("/api/github-image", async (c) => {
-  const reqUrl = new URL(c.req.url);
-  const token = reqUrl.searchParams.get("token");
-  const url = reqUrl.searchParams.get("url");
-  if (!token || !url) return c.json({ error: "missing_params", debug: { hasToken: !!token, hasUrl: !!url } }, 400);
+  const token = getCookie(c, "githut_media");
+  const url = c.req.query("url");
+  if (!url) return c.json({ error: "missing_params" }, 400);
+  if (!token) return c.json({ error: "missing_auth" }, 401);
 
-  const ALLOWED_HOSTS = ["github.com", "private-user-images.githubusercontent.com", "user-images.githubusercontent.com", "raw.githubusercontent.com"];
+  const ALLOWED_HOSTS = [
+    "github.com",
+    "private-user-images.githubusercontent.com",
+    "user-images.githubusercontent.com",
+    "raw.githubusercontent.com",
+  ];
   let parsedHost: string;
-  try { parsedHost = new URL(url).hostname; } catch { return c.json({ error: "invalid_url" }, 400); }
+  try {
+    const parsed = new URL(url);
+    // The token goes with this request, so never over plain HTTP.
+    if (parsed.protocol !== "https:") return c.json({ error: "invalid_url" }, 400);
+    parsedHost = parsed.hostname;
+  } catch {
+    return c.json({ error: "invalid_url" }, 400);
+  }
   if (!ALLOWED_HOSTS.some((h) => parsedHost === h || parsedHost.endsWith(`.${h}`))) {
     return c.json({ error: "disallowed_host", host: parsedHost }, 400);
   }
 
   // Badge SVGs don't support token auth. Detect the pattern and generate
   // a badge from the GitHub API instead.
-  const badgeMatch = url.match(/github\.com\/([^/]+)\/([^/]+)\/actions\/workflows\/([^/]+)\/badge\.svg/);
+  const badgeMatch = url.match(
+    /github\.com\/([^/]+)\/([^/]+)\/actions\/workflows\/([^/]+)\/badge\.svg/,
+  );
   if (badgeMatch) {
     const [, bOwner, bRepo, bWorkflow] = badgeMatch;
     try {
       const apiRes = await fetch(
         `https://api.github.com/repos/${bOwner}/${bRepo}/actions/workflows/${bWorkflow}/runs?per_page=1&status=completed`,
-        { headers: { Authorization: `token ${token}`, Accept: "application/vnd.github+json", "User-Agent": "githut/0.1" } },
+        {
+          headers: {
+            Authorization: `token ${token}`,
+            Accept: "application/vnd.github+json",
+            "User-Agent": "githut/0.1",
+          },
+        },
       );
       let status = "unknown";
       let color = "#8b8a85";
       if (apiRes.ok) {
-        const data = (await apiRes.json()) as { workflow_runs?: Array<{ conclusion: string | null }> };
+        const data = (await apiRes.json()) as {
+          workflow_runs?: Array<{ conclusion: string | null }>;
+        };
         const conclusion = data.workflow_runs?.[0]?.conclusion ?? "unknown";
-        if (conclusion === "success") { status = "passing"; color = "#22863a"; }
-        else if (conclusion === "failure") { status = "failing"; color = "#cb2431"; }
-        else if (conclusion === "cancelled") { status = "cancelled"; color = "#8b8a85"; }
-        else { status = conclusion; color = "#dbab09"; }
+        if (conclusion === "success") {
+          status = "passing";
+          color = "#22863a";
+        } else if (conclusion === "failure") {
+          status = "failing";
+          color = "#cb2431";
+        } else if (conclusion === "cancelled") {
+          status = "cancelled";
+          color = "#8b8a85";
+        } else {
+          status = conclusion;
+          color = "#dbab09";
+        }
       }
       const label = (bWorkflow as string).replace(/\.yml$|\.yaml$/i, "");
       const svg = renderBadgeSvg(label, status, color);
       return new Response(svg, {
         status: 200,
-        headers: { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=120" },
+        headers: {
+          "Content-Type": "image/svg+xml",
+          "Cache-Control": "private, max-age=120",
+          // The next account on this browser must not get this one's copy.
+          Vary: "Cookie",
+        },
       });
     } catch {
       // Fall through to normal fetch on error
@@ -209,10 +324,9 @@ app.get("/api/github-image", async (c) => {
 });
 
 function githubAssetResponse(asset: Response): Response {
-  const headers = new Headers({
-    "Content-Type": asset.headers.get("Content-Type") ?? "application/octet-stream",
-    "Cache-Control": "private, max-age=300",
-  });
+  const headers = untrustedMediaHeaders(asset.headers.get("Content-Type"));
+  headers.set("Cache-Control", "private, max-age=300");
+  headers.set("Vary", "Cookie");
   // Preserve 206/416 and range metadata so native players can seek without
   // downloading the entire recording. Stream the body without buffering it.
   for (const name of ["Accept-Ranges", "Content-Range", "Content-Length"]) {
@@ -222,39 +336,49 @@ function githubAssetResponse(asset: Response): Response {
   return new Response(asset.ok ? asset.body : null, { status: asset.status, headers });
 }
 
-// ─── Actions log proxy ─────────────────────────────────────────────────────
+// ─── Actions downloads ─────────────────────────────────────────────────────
 //
-// GitHub's job-logs endpoint returns a 302 to a short-lived Azure Blob URL
-// that doesn't serve CORS — so the browser can't fetch logs directly.
-// This route uses the caller's token server-side, follows the redirect,
-// and streams the plain-text log bytes back with an Access-Control header.
-// The token never lives in the Worker; we just forward it verbatim.
+// GitHub answers job logs, run logs and artifacts with a 302 to a short-lived
+// storage URL that doesn't serve CORS, so the browser can't fetch them
+// directly. These routes use the caller's token server-side, follow the
+// redirect, and stream the bytes back. The token never lives in the Worker; we
+// just forward it verbatim.
 
-app.get("/api/actions/jobs/:jobId/logs", async (c) => {
+type DownloadContext = Context<{ Bindings: Env }>;
+
+async function proxyActionsDownload(
+  c: DownloadContext,
+  ids: (string | undefined)[],
+  path: string,
+  contentType: string,
+): Promise<Response> {
   const auth = c.req.header("Authorization") ?? "";
-  if (!auth.startsWith("Bearer ")) {
-    return c.json({ error: "missing_auth" }, 401);
-  }
-  const token = auth.slice("Bearer ".length);
-
+  if (!auth.startsWith("Bearer ")) return c.json({ error: "missing_auth" }, 401);
   const owner = c.req.query("owner");
   const repo = c.req.query("repo");
-  const jobId = c.req.param("jobId");
-  if (!owner || !repo || !jobId || !/^\d+$/.test(jobId)) {
+  const named = (name: string | undefined): name is string =>
+    !!name && /^[\w.-]+$/.test(name) && !/^\.+$/.test(name);
+  if (!named(owner) || !named(repo) || !ids.every((id) => id && /^\d+$/.test(id)))
     return c.json({ error: "bad_params" }, 400);
-  }
 
-  // Step 1: hit GitHub with the user's token. DO NOT auto-follow — GitHub
-  // returns 302 → short-lived Azure Blob signed URL, and forwarding the
-  // Authorization header to Azure causes 400 "invalid header". We handle
+  const file = (body: ReadableStream | null) =>
+    new Response(body, {
+      status: 200,
+      headers: {
+        "Content-Type": contentType,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Access-Control-Allow-Origin": allowedOrigin(c.req.header("Origin"), c.env),
+      },
+    });
+
+  // Step 1: hit GitHub with the user's token. DO NOT auto-follow: forwarding
+  // the Authorization header to storage causes 400 "invalid header". We handle
   // the redirect manually and drop auth for the blob fetch.
-  const ghUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(
-    repo,
-  )}/actions/jobs/${jobId}/logs`;
-  const gh = await fetch(ghUrl, {
+  const gh = await fetch(`https://api.github.com/repos/${owner}/${repo}/actions/${path}`, {
     redirect: "manual",
     headers: {
-      Authorization: `Bearer ${token}`,
+      Authorization: auth,
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
       "User-Agent": "githut/0.1",
@@ -275,54 +399,52 @@ app.get("/api/actions/jobs/:jobId/logs", async (c) => {
         502,
       );
     }
+    if (blob.ok) return file(blob.body);
 
-    if (!blob.ok) {
-      // Pass Azure's status through verbatim. Squashing to 502 hides real
-      // diagnostics: 404 = blob not yet written, 410 = archive expired,
-      // 403 = signature problem, 5xx = transient Azure error. Each needs
-      // a different UX path; the client decides.
-      const detail = await blob.text().catch(() => "");
-      return c.json(
-        {
-          error: "blob_error",
-          status: blob.status,
-          detail: detail.slice(0, 500),
-        },
-        // Hono's status type only accepts known HTTP codes — 4xx/5xx are
-        // always safe here because `blob.ok` is false.
-        blob.status as 400 | 401 | 403 | 404 | 410 | 500 | 502 | 503 | 504,
-      );
-    }
-
-    return new Response(blob.body, {
-      status: 200,
-      headers: {
-        "Content-Type": "text/plain; charset=utf-8",
-        "Cache-Control": "no-store",
-        "Access-Control-Allow-Origin": allowedOrigin(c.req.header("Origin"), c.env),
-      },
-    });
+    // Pass the storage status through verbatim. Squashing to 502 hides real
+    // diagnostics: 404 = blob not yet written, 410 = archive expired,
+    // 403 = signature problem, 5xx = transient storage error. Each needs
+    // a different UX path; the client decides.
+    const detail = await blob.text().catch(() => "");
+    return c.json(
+      { error: "blob_error", status: blob.status, detail: detail.slice(0, 500) },
+      // Hono's status type only accepts known HTTP codes; 4xx/5xx are
+      // always safe here because `blob.ok` is false.
+      blob.status as 400 | 401 | 403 | 404 | 410 | 500 | 502 | 503 | 504,
+    );
   }
 
   // Some edge cases return the body inline (small logs, specific endpoints).
-  if (gh.ok) {
-    return new Response(gh.body, {
-      status: 200,
-      headers: {
-        "Content-Type": "text/plain; charset=utf-8",
-        "Cache-Control": "no-store",
-        "Access-Control-Allow-Origin": allowedOrigin(c.req.header("Origin"), c.env),
-      },
-    });
-  }
+  if (gh.ok) return file(gh.body);
 
-  // GitHub error (non-redirect, non-2xx) — surface its status so the UI
-  // can render a scoped message. 401/403/404 are the ones clients care
-  // about; anything else becomes 502 since it's an upstream glitch.
+  // GitHub error (non-redirect, non-2xx): surface the statuses clients act on
+  // (410 = expired). Anything else becomes 502 since it's an upstream glitch.
   const bodyText = await gh.text().catch(() => "");
   return c.json(
     { error: "github_error", status: gh.status, detail: bodyText.slice(0, 200) },
-    gh.status === 401 || gh.status === 403 || gh.status === 404 ? gh.status : 502,
+    gh.status === 401 || gh.status === 403 || gh.status === 404 || gh.status === 410
+      ? gh.status
+      : 502,
+  );
+}
+
+app.get("/api/actions/jobs/:jobId/logs", (c) => {
+  const id = c.req.param("jobId");
+  return proxyActionsDownload(c, [id], `jobs/${id}/logs`, "text/plain; charset=utf-8");
+});
+
+app.get("/api/actions/artifacts/:artifactId/zip", (c) => {
+  const id = c.req.param("artifactId");
+  return proxyActionsDownload(c, [id], `artifacts/${id}/zip`, "application/zip");
+});
+
+app.get("/api/actions/runs/:runId/attempts/:attempt/logs", (c) => {
+  const { runId, attempt } = c.req.param();
+  return proxyActionsDownload(
+    c,
+    [runId, attempt],
+    `runs/${runId}/attempts/${attempt}/logs`,
+    "application/zip",
   );
 });
 
@@ -431,5 +553,9 @@ function renderBadgeSvg(label: string, status: string, color: string): string {
 }
 
 function escapeXml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }

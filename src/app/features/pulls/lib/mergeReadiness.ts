@@ -1,9 +1,13 @@
-import type {
-  CheckRun,
-  MergeMethod,
-  PrChecksData,
-  PrMergeStatusData,
-} from "@/app/features/pulls/hooks";
+import type { MergeMethod, PrChecksData, PrMergeStatusData } from "@/app/features/pulls/hooks";
+import {
+  type CheckSummary,
+  checkRunBucket,
+  countBuckets,
+  dedupeLatestCheckRuns,
+  emptyCheckSummary,
+  requirementState,
+  statusBucket,
+} from "@/app/features/pulls/lib/checkSummary";
 import type { PullRequest } from "@/app/features/pulls/schemas";
 
 export type RepoPermissions = {
@@ -50,14 +54,14 @@ export type BranchRulesetSummary = {
   rulesetBypass: RulesetBypassStatus;
 };
 
-export type CheckSummary = {
+/** Required checks by what they mean for the merge, not by how they ended. */
+export type RequiredSummary = {
   passing: number;
   failing: number;
   pending: number;
+  missing: number;
   total: number;
 };
-
-export type RequiredSummary = CheckSummary & { missing: number };
 
 export type CheckBreakdown = {
   all: CheckSummary;
@@ -233,123 +237,53 @@ export function hasLiveChecks(data: PrChecksData | undefined): boolean {
   return anyRunLive || anyStatusLive;
 }
 
-export function checkRunState(
-  run: Pick<CheckRun, "status" | "conclusion">,
-): "passing" | "failing" | "pending" {
-  if (run.status !== "completed") return "pending";
-  if (
-    run.conclusion === "success" ||
-    run.conclusion === "skipped" ||
-    run.conclusion === "neutral"
-  ) {
-    return "passing";
-  }
-  if (
-    run.conclusion === "failure" ||
-    run.conclusion === "timed_out" ||
-    run.conclusion === "action_required" ||
-    run.conclusion === "startup_failure"
-  ) {
-    return "failing";
-  }
-  return "pending";
-}
-
-export function statusState(
-  state: "pending" | "success" | "failure" | "error",
-): "passing" | "failing" | "pending" {
-  if (state === "success") return "passing";
-  if (state === "failure" || state === "error") return "failing";
-  return "pending";
-}
-
-function checkRunTimestamp(run: CheckRun): number {
-  const raw = run.completed_at ?? run.started_at;
-  if (!raw) return 0;
-  const parsed = Date.parse(raw);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-export function dedupeLatestCheckRuns(checkRuns: CheckRun[]): CheckRun[] {
-  const latestByName = new Map<string, CheckRun>();
-  for (const run of checkRuns) {
-    const prev = latestByName.get(run.name);
-    if (!prev) {
-      latestByName.set(run.name, run);
-      continue;
-    }
-    const prevTs = checkRunTimestamp(prev);
-    const nextTs = checkRunTimestamp(run);
-    if (nextTs > prevTs || (nextTs === prevTs && run.id > prev.id)) {
-      latestByName.set(run.name, run);
-    }
-  }
-  return [...latestByName.values()];
-}
-
-export function summarizeChecks(data: PrChecksData): CheckSummary {
-  let passing = 0;
-  let failing = 0;
-  let pending = 0;
-  for (const run of dedupeLatestCheckRuns(data.checkRuns)) {
-    const state = checkRunState(run);
-    if (state === "passing") passing++;
-    else if (state === "failing") failing++;
-    else pending++;
-  }
-  for (const status of data.combined.statuses) {
-    const state = statusState(status.state);
-    if (state === "passing") passing++;
-    else if (state === "failing") failing++;
-    else pending++;
-  }
-  return { passing, failing, pending, total: passing + failing + pending };
-}
-
-function incrementRequired(summary: RequiredSummary, state: "passing" | "failing" | "pending") {
-  if (state === "passing") summary.passing++;
-  else if (state === "failing") summary.failing++;
-  else summary.pending++;
-}
-
 export function buildCheckBreakdown(
   data: PrChecksData | undefined,
   mergeStatus: PrMergeStatusData | undefined,
 ): CheckBreakdown {
   const requiredNames = new Set(mergeStatus?.protection.requiredStatusCheckContexts ?? []);
-  const all = data ? summarizeChecks(data) : { passing: 0, failing: 0, pending: 0, total: 0 };
+  const checks = data
+    ? [
+        ...dedupeLatestCheckRuns(data.checkRuns).map((run) => ({
+          name: run.name,
+          bucket: checkRunBucket(run),
+        })),
+        ...data.combined.statuses.map((status) => ({
+          name: status.context,
+          bucket: statusBucket(status.state),
+        })),
+      ]
+    : [];
+
+  // A name can be reported more than once (two workflows, or a check run and
+  // a status). The requirement holds only when every one of them does.
+  const byName = new Map<string, "passing" | "failing" | "pending">();
+  for (const { name, bucket } of checks) {
+    if (!requiredNames.has(name)) continue;
+    const state = requirementState(bucket);
+    const prev = byName.get(name);
+    if (!prev || state === "failing" || (state === "pending" && prev === "passing"))
+      byName.set(name, state);
+  }
+  const missingRequired = [...requiredNames].filter((name) => !byName.has(name));
   const required: RequiredSummary = {
     passing: 0,
     failing: 0,
     pending: 0,
-    missing: 0,
+    missing: missingRequired.length,
     total: requiredNames.size,
   };
-  const seenRequired = new Set<string>();
+  for (const state of byName.values()) required[state]++;
 
-  if (data) {
-    for (const run of dedupeLatestCheckRuns(data.checkRuns)) {
-      if (!requiredNames.has(run.name)) continue;
-      seenRequired.add(run.name);
-      incrementRequired(required, checkRunState(run));
-    }
-    for (const status of data.combined.statuses) {
-      if (!requiredNames.has(status.context)) continue;
-      if (seenRequired.has(status.context)) continue;
-      seenRequired.add(status.context);
-      incrementRequired(required, statusState(status.state));
-    }
-  }
-
-  const missingRequired = [...requiredNames].filter((name) => !seenRequired.has(name));
-  required.missing = missingRequired.length;
-  const optional = {
-    passing: Math.max(0, all.passing - required.passing),
-    failing: Math.max(0, all.failing - required.failing),
-    pending: Math.max(0, all.pending - required.pending),
-    total: Math.max(0, all.total - (required.total - required.missing)),
+  return {
+    all: checks.length ? countBuckets(checks.map((check) => check.bucket)) : emptyCheckSummary(),
+    required,
+    optional: countBuckets(
+      checks.filter((check) => !requiredNames.has(check.name)).map((check) => check.bucket),
+    ),
+    requiredNames,
+    missingRequired,
   };
-  return { all, required, optional, requiredNames, missingRequired };
 }
 
 export type MergeReadiness = {

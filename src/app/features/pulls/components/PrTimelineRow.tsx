@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import {
   Bookmark,
   ChevronRight,
@@ -7,11 +8,13 @@ import {
   GitBranch,
   GitCommit,
   GitMerge,
-  GitPullRequestClosed,
+  GitPullRequestArrow,
+  GitPullRequestDraft,
   Link2,
   Lock,
   type LucideIcon,
   Milestone,
+  Pencil,
   Pin,
   Rocket,
   Tag,
@@ -20,31 +23,32 @@ import {
   UserPlus,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { Button } from "@/app/components/ui/button";
 import { detectEntity, EntityHoverLink } from "@/app/components/ui/EntityHoverCard";
 import { ProfileLink } from "@/app/components/user/ProfileLink";
+import type { RefChange } from "@/app/features/pulls/actions";
 import type {
   CommitGroupItem,
   TimelineEventFeedItem,
 } from "@/app/features/pulls/lib/mergeTimeline";
-import type { TimelineEvent } from "@/app/features/pulls/schemas";
 import { cn } from "@/app/lib/cn";
-import { formatRelativeTime } from "@/app/lib/time";
+import { formatFullDate, formatRelativeTime } from "@/app/lib/time";
 
 // ─── PrTimelineRow ─────────────────────────────────────────────────────────
 //
 // Inline, single-line event strip shown between comment cards. Mirrors
 // GitHub's own "X did Y · N hours ago" rows (labeled, assigned, closed,
 // merged, head-ref-force-pushed, …). Unknown events render with a neutral
-// bookmark icon so the timeline never fails closed.
+// bookmark icon so the timeline never drops history.
 
 type IconTone = "muted" | "success" | "danger" | "merged" | "warning";
 
 const TONE: Record<IconTone, string> = {
-  muted: "text-[var(--color-fg-faint)]",
-  success: "text-[var(--color-success)]",
-  danger: "text-[var(--color-danger)]",
-  merged: "text-[var(--color-pr-merged)]",
-  warning: "text-[var(--color-warning)]",
+  muted: "text-(--color-fg-faint)",
+  success: "text-(--color-success)",
+  danger: "text-(--color-danger)",
+  merged: "text-(--color-pr-merged)",
+  warning: "text-(--color-warning)",
 };
 
 function shortSha(sha: string | null | undefined): string | null {
@@ -56,21 +60,74 @@ function firstLine(value: string | null | undefined): string | null {
   return line || null;
 }
 
-function branchName(event: TimelineEvent, fallback = "branch"): string {
-  return event.head_ref ?? event.base_ref ?? event.ref ?? fallback;
-}
+type RowRepo = { owner: string; repo: string };
+
+type RowContext = RowRepo & {
+  /** The pull request's branch; GitHub's events don't name it. */
+  headRef: string;
+  /** What moved in a force push or base change. */
+  change?: RefChange;
+};
 
 function Branch({ children }: { children: React.ReactNode }) {
   return <span className="font-mono text-caption text-muted-foreground">{children}</span>;
 }
 
-function Commit({ sha }: { sha: string | null | undefined }) {
+function Commit({ sha, owner, repo }: { sha: string | null | undefined } & RowRepo) {
   const s = shortSha(sha);
-  if (!s) return null;
-  return <span className="font-mono text-caption text-muted-foreground">{s}</span>;
+  if (!s || !sha) return null;
+  return (
+    <Link
+      to="/$owner/$repo/commit/$sha"
+      params={{ owner, repo, sha }}
+      className="font-mono text-caption text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+    >
+      {s}
+    </Link>
+  );
 }
 
-function IssueRef({ event }: { event: TimelineEvent }) {
+/** The commit can be in a fork, or anywhere else that names this pull request. */
+function MentioningCommit({ event, owner, repo }: { event: TimelineEventFeedItem } & RowRepo) {
+  const [, from] = event.commit_url?.match(/\/repos\/([^/]+\/[^/]+)\/commits\//) ?? [];
+  const elsewhere = from && from.toLowerCase() !== `${owner}/${repo}`.toLowerCase();
+  const [fromOwner = owner, fromRepo = repo] = from?.split("/") ?? [];
+  if (!event.commit_id) return <>a commit</>;
+  return (
+    <>
+      {elsewhere && <span className="font-medium text-foreground">{from} </span>}
+      <Commit sha={event.commit_id} owner={fromOwner} repo={fromRepo} />
+    </>
+  );
+}
+
+/** "from abc1234 to def5678", with the difference between them one click away. */
+function Moved({ from, to, owner, repo }: RefChange & RowRepo) {
+  if (!from || !to) return null;
+  return (
+    <>
+      {" "}
+      from <Commit sha={from} owner={owner} repo={repo} /> to{" "}
+      <Commit sha={to} owner={owner} repo={repo} /> ·{" "}
+      <Link
+        to="/$owner/$repo/compare/$"
+        params={{ owner, repo, _splat: `${from}...${to}` }}
+        className="text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+      >
+        Compare
+      </Link>
+    </>
+  );
+}
+
+/** Whether the pull request or issue behind a mention is done. */
+function sourceState(event: TimelineEventFeedItem): string | null {
+  const issue = event.source?.issue;
+  if (issue?.pull_request?.merged_at) return "merged";
+  return issue?.state === "closed" ? "closed" : null;
+}
+
+function IssueRef({ event }: { event: TimelineEventFeedItem }) {
   const issue = event.source?.issue;
   if (!issue) return <span className="font-medium text-foreground">an issue</span>;
   const label = `#${issue.number}`;
@@ -100,14 +157,14 @@ function IssueRef({ event }: { event: TimelineEvent }) {
   );
 }
 
-function projectDetail(event: TimelineEvent): React.ReactNode {
+function projectDetail(event: TimelineEventFeedItem): React.ReactNode {
   const projectName = event.project?.name;
   const column = event.project_card?.column_name;
   if (projectName && column) {
     return (
       <>
         <span className="font-medium text-foreground">{projectName}</span>
-        <span className="text-[var(--color-fg-faint)]"> · {column}</span>
+        <span className="text-(--color-fg-faint)"> · {column}</span>
       </>
     );
   }
@@ -116,25 +173,28 @@ function projectDetail(event: TimelineEvent): React.ReactNode {
   return "a project";
 }
 
-function ActorName({ event }: { event: TimelineEvent }) {
+function ActorName({ event }: { event: TimelineEventFeedItem }) {
   return event.actor ? (
     <ProfileLink login={event.actor.login} className="font-medium text-foreground">
       {event.actor.login}
     </ProfileLink>
   ) : (
-    <span className="font-medium text-foreground">ghost</span>
+    <span className="font-medium text-foreground">{event.authorName ?? "ghost"}</span>
   );
 }
 
-function commitMessage(event: TimelineEvent): string | null {
+function commitMessage(event: TimelineEventFeedItem): string | null {
   return firstLine(event.message) ?? firstLine(event.body);
 }
 
-function resolve(event: TimelineEvent): {
+function resolve(
+  event: TimelineEventFeedItem,
+  { owner, repo, headRef, change }: RowContext,
+): {
   icon: LucideIcon;
   tone: IconTone;
   label: React.ReactNode;
-} | null {
+} {
   const actor = <ActorName event={event} />;
 
   switch (event.event) {
@@ -207,7 +267,9 @@ function resolve(event: TimelineEvent): {
                 {event.requested_reviewer.login}
               </ProfileLink>
             ) : (
-              "a reviewer"
+              <span className="font-medium text-foreground">
+                {event.requested_team?.name ?? "a reviewer"}
+              </span>
             )}
           </>
         ),
@@ -216,7 +278,14 @@ function resolve(event: TimelineEvent): {
       return {
         icon: UserMinus,
         tone: "muted",
-        label: <>{actor} dismissed a review request</>,
+        label: (
+          <>
+            {actor} removed the review request for{" "}
+            <span className="font-medium text-foreground">
+              {event.requested_reviewer?.login ?? event.requested_team?.name ?? "a reviewer"}
+            </span>
+          </>
+        ),
       };
     case "closed":
       return { icon: Circle, tone: "danger", label: <>{actor} closed this</> };
@@ -228,7 +297,7 @@ function resolve(event: TimelineEvent): {
         tone: "merged",
         label: (
           <>
-            {actor} merged commit <Commit sha={event.commit_id} />
+            {actor} merged commit <Commit sha={event.commit_id} owner={owner} repo={repo} />
           </>
         ),
       };
@@ -240,7 +309,7 @@ function resolve(event: TimelineEvent): {
         tone: "muted",
         label: (
           <>
-            {actor} committed <Commit sha={sha} />
+            {actor} committed <Commit sha={sha} owner={owner} repo={repo} />
             {message ? <span className="text-muted-foreground"> · {message}</span> : null}
           </>
         ),
@@ -248,13 +317,13 @@ function resolve(event: TimelineEvent): {
     }
     case "ready_for_review":
       return {
-        icon: GitPullRequestClosed,
+        icon: GitPullRequestArrow,
         tone: "success",
         label: <>{actor} marked this pull request as ready for review</>,
       };
     case "convert_to_draft":
       return {
-        icon: GitPullRequestClosed,
+        icon: GitPullRequestDraft,
         tone: "muted",
         label: <>{actor} marked this pull request as a draft</>,
       };
@@ -264,13 +333,13 @@ function resolve(event: TimelineEvent): {
         tone: "warning",
         label: (
           <>
-            {actor} force-pushed the <Branch>{branchName(event, "head")}</Branch> branch
-            {event.before || event.after ? (
-              <span className="text-[var(--color-fg-faint)]">
-                {" "}
-                from <Commit sha={event.before} /> to <Commit sha={event.after} />
-              </span>
-            ) : null}
+            {actor} force-pushed the <Branch>{headRef}</Branch> branch
+            <Moved
+              from={change?.from ?? event.before ?? null}
+              to={change?.to ?? event.after ?? event.commit_id ?? null}
+              owner={owner}
+              repo={repo}
+            />
           </>
         ),
       };
@@ -280,7 +349,7 @@ function resolve(event: TimelineEvent): {
         tone: "muted",
         label: (
           <>
-            {actor} deleted the <Branch>{branchName(event, "head")}</Branch> branch
+            {actor} deleted the <Branch>{headRef}</Branch> branch
           </>
         ),
       };
@@ -290,7 +359,7 @@ function resolve(event: TimelineEvent): {
         tone: "success",
         label: (
           <>
-            {actor} restored the <Branch>{branchName(event, "head")}</Branch> branch
+            {actor} restored the <Branch>{headRef}</Branch> branch
           </>
         ),
       };
@@ -301,10 +370,10 @@ function resolve(event: TimelineEvent): {
         label: (
           <>
             {actor} changed the base branch
-            {event.base_ref ? (
+            {change?.from && change.to ? (
               <>
                 {" "}
-                to <Branch>{event.base_ref}</Branch>
+                from <Branch>{change.from}</Branch> to <Branch>{change.to}</Branch>
               </>
             ) : null}
           </>
@@ -317,12 +386,12 @@ function resolve(event: TimelineEvent): {
         label: (
           <>
             {actor} force-pushed the base branch
-            {event.before || event.after ? (
-              <span className="text-[var(--color-fg-faint)]">
-                {" "}
-                from <Commit sha={event.before} /> to <Commit sha={event.after} />
-              </span>
-            ) : null}
+            <Moved
+              from={change?.from ?? event.before ?? null}
+              to={change?.to ?? event.after ?? event.commit_id ?? null}
+              owner={owner}
+              repo={repo}
+            />
           </>
         ),
       };
@@ -330,14 +399,26 @@ function resolve(event: TimelineEvent): {
       return { icon: GitBranch, tone: "danger", label: <>{actor} deleted the base branch</> };
     case "base_ref_restored":
       return { icon: GitBranch, tone: "success", label: <>{actor} restored the base branch</> };
-    case "cross-referenced":
     case "referenced":
+      return {
+        icon: GitCommit,
+        tone: "muted",
+        label: (
+          <>
+            {actor} mentioned this in <MentioningCommit event={event} owner={owner} repo={repo} />
+          </>
+        ),
+      };
+    case "cross-referenced":
       return {
         icon: Link2,
         tone: "muted",
         label: (
           <>
-            {actor} referenced this in <IssueRef event={event} />
+            {actor} mentioned this in <IssueRef event={event} />
+            {sourceState(event) ? (
+              <span className="text-(--color-fg-faint)"> ({sourceState(event)})</span>
+            ) : null}
           </>
         ),
       };
@@ -447,7 +528,16 @@ function resolve(event: TimelineEvent): {
         ),
       };
     case "locked":
-      return { icon: Lock, tone: "muted", label: <>{actor} locked the conversation</> };
+      return {
+        icon: Lock,
+        tone: "muted",
+        label: (
+          <>
+            {actor} locked the conversation
+            {event.lock_reason ? ` as ${event.lock_reason}` : null}
+          </>
+        ),
+      };
     case "unlocked":
       return { icon: Unlock, tone: "muted", label: <>{actor} unlocked the conversation</> };
     case "pinned":
@@ -461,37 +551,37 @@ function resolve(event: TimelineEvent): {
         label: (
           <>
             {actor} added this to the{" "}
-            {event.milestone ? (
-              <span className="font-medium text-foreground">{event.milestone.title}</span>
-            ) : (
-              "milestone"
-            )}
+            <span className="font-medium text-foreground">{event.milestone?.title}</span> milestone
           </>
         ),
       };
     case "demilestoned":
-      return { icon: Milestone, tone: "muted", label: <>{actor} removed this from a milestone</> };
+      return {
+        icon: Milestone,
+        tone: "muted",
+        label: (
+          <>
+            {actor} removed this from the{" "}
+            <span className="font-medium text-foreground">{event.milestone?.title}</span> milestone
+          </>
+        ),
+      };
     case "renamed":
       return {
-        icon: Bookmark,
+        icon: Pencil,
         tone: "muted",
         label: (
           <>
             {actor} changed the title{" "}
             {event.rename && (
               <>
-                from <span className="text-muted-foreground">{event.rename.from}</span> to{" "}
+                from <span className="line-through">{event.rename.from}</span> to{" "}
                 <span className="font-medium text-foreground">{event.rename.to}</span>
               </>
             )}
           </>
         ),
       };
-    case "mentioned":
-    case "subscribed":
-    case "unsubscribed":
-      // Too noisy to render. GitHub hides these from the default view too.
-      return null;
     default:
       return {
         icon: Bookmark,
@@ -506,31 +596,33 @@ function resolve(event: TimelineEvent): {
 }
 
 function commitActors(commits: TimelineEventFeedItem[]): string {
-  const actors = [...new Set(commits.map((commit) => commit.actor?.login ?? "ghost"))];
+  const actors = [
+    ...new Set(commits.map((commit) => commit.actor?.login ?? commit.authorName ?? "ghost")),
+  ];
   if (actors.length === 1) return actors[0]!;
   if (actors.length === 2) return `${actors[0]} and ${actors[1]}`;
   return `${actors[0]} and ${actors.length - 1} others`;
 }
 
-function CommitRow({ event }: { event: TimelineEventFeedItem }) {
+function CommitRow({ event, owner, repo }: { event: TimelineEventFeedItem } & RowRepo) {
   const message = commitMessage(event);
   return (
     <div className="flex min-w-0 items-baseline gap-2 rounded-lg px-2 py-1 transition-colors hover:bg-muted">
       <span className="shrink-0 text-caption text-muted-foreground">
         <ActorName event={event} /> committed
       </span>
-      <Commit sha={event.sha ?? event.commit_id} />
+      <Commit sha={event.sha ?? event.commit_id} owner={owner} repo={repo} />
       {message ? (
         <span className="min-w-0 truncate text-caption text-muted-foreground">{message}</span>
       ) : null}
-      <span className="ml-auto shrink-0 text-micro text-[var(--color-fg-faint)]">
+      <span className="ml-auto shrink-0 text-micro text-(--color-fg-faint)">
         {formatRelativeTime(event.at)}
       </span>
     </div>
   );
 }
 
-export function PrCommitGroupRow({ item }: { item: CommitGroupItem }) {
+export function PrCommitGroupRow({ item, owner, repo }: { item: CommitGroupItem } & RowRepo) {
   const [expanded, setExpanded] = useState(false);
   const commits = item.commits;
   const visible = expanded ? commits : commits.slice(0, 3);
@@ -548,7 +640,7 @@ export function PrCommitGroupRow({ item }: { item: CommitGroupItem }) {
           onClick={() => setExpanded((value) => !value)}
           className={cn(
             "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-caption outline-none transition-colors",
-            "text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-foreground/15",
+            "text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
           )}
           aria-expanded={expanded}
         >
@@ -560,34 +652,42 @@ export function PrCommitGroupRow({ item }: { item: CommitGroupItem }) {
             <span className="tabular-nums text-foreground">{commits.length}</span>{" "}
             {commits.length === 1 ? "commit" : "commits"}
           </span>
-          <span className="shrink-0 text-micro text-[var(--color-fg-faint)]">
+          <span className="shrink-0 text-micro text-(--color-fg-faint)">
             {formatRelativeTime(commits[0]?.at ?? item.at)}
           </span>
         </button>
 
         <div className="mt-1 flex flex-col gap-0.5">
           {visible.map((commit) => (
-            <CommitRow key={commit.sha ?? commit.commit_id ?? commit.at} event={commit} />
+            <CommitRow
+              key={commit.sha ?? commit.commit_id ?? commit.at}
+              event={commit}
+              owner={owner}
+              repo={repo}
+            />
           ))}
         </div>
 
         {!expanded && hiddenCount > 0 && (
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="xs"
             onClick={() => setExpanded(true)}
-            className="mt-1 rounded-md px-2 py-1 text-caption text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="mt-1 text-muted-foreground"
           >
             Show {hiddenCount} more {hiddenCount === 1 ? "commit" : "commits"}
-          </button>
+          </Button>
         )}
       </div>
     </div>
   );
 }
 
-export function PrTimelineRow({ event }: { event: TimelineEvent }) {
-  const resolved = resolve(event);
-  if (!resolved) return null;
+export function PrTimelineRow({
+  event,
+  ...context
+}: { event: TimelineEventFeedItem } & RowContext) {
+  const resolved = resolve(event, context);
   const Icon = resolved.icon;
   const at = event.created_at ?? event.submitted_at;
 
@@ -605,7 +705,9 @@ export function PrTimelineRow({ event }: { event: TimelineEvent }) {
             {at && (
               <>
                 {" "}
-                <span className="text-[var(--color-fg-faint)]">· {formatRelativeTime(at)}</span>
+                <time dateTime={at} title={formatFullDate(at)} className="text-(--color-fg-faint)">
+                  · {formatRelativeTime(at)}
+                </time>
               </>
             )}
           </span>

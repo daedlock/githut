@@ -25,7 +25,13 @@ const STYLE = {
   "--border-radius": "var(--radius-xl)",
 } as CSSProperties;
 
-const TOAST_OPTIONS: ToasterProps["toastOptions"] = { classNames: { toast: "cn-toast" } };
+const TOAST_OPTIONS: ToasterProps["toastOptions"] = {
+  classNames: {
+    toast: "cn-toast font-sans!",
+    title: "text-ui! font-medium!",
+    error: "[&_[data-icon]]:text-destructive",
+  },
+};
 
 /**
  * Sonner's default `dir` reads `getComputedStyle(<html>).direction` on every

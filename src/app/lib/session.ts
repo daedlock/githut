@@ -1,7 +1,7 @@
 import { AUTH_CHANNEL, type AuthChannelMessage } from "@/app/lib/auth";
 import { adoptToken } from "@/app/lib/github/client";
 import { queryClient } from "@/app/lib/query";
-import { useAuthStore } from "@/app/stores/auth";
+import { savedToken, useAuthStore } from "@/app/stores/auth";
 
 // ─── Resuming a session ────────────────────────────────────────────────────
 //
@@ -51,6 +51,24 @@ export async function resumeSession(token: string): Promise<void> {
   // queries that opted out of retries errored on the 401 instead of pausing.
   // Conditional requests keep this cheap.
   void queryClient.invalidateQueries();
+}
+
+/** Follow a sign-out or a new sign-in saved by another window. Call once at startup. */
+export function followOtherWindows(): () => void {
+  const onStorage = (e: StorageEvent) => {
+    if (e.key !== "githut.auth") return;
+    const current = useAuthStore.getState().token;
+    const saved = savedToken(e.newValue);
+    if (!current || saved === undefined || saved === current) return;
+    if (saved) {
+      void resumeSession(saved);
+      return;
+    }
+    useAuthStore.getState().clear();
+    window.location.href = "/login";
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
 }
 
 /** Listen for tokens handed over by a sign-in popup. Call once at startup. */

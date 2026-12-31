@@ -2,16 +2,20 @@ import { defaultParseSearch } from "@tanstack/react-router";
 import { useLayoutEffect } from "react";
 import { create } from "zustand";
 import { defaultIssueFilters, type IssueFilters } from "@/app/features/issues/filters";
-import { buildSearchQuery, type PullsFilters } from "@/app/features/pulls/search";
+import {
+  buildSearchQuery,
+  CHECK_STATES,
+  type PullsFilters,
+  REVIEW_STATES,
+} from "@/app/features/pulls/search";
 import { useTabScope } from "@/app/lib/tabScope";
 import { type PageEntity, pageEntity } from "./api";
 
 // Local issue filters belong to a kept-alive tab. Retain them on Activity
 // teardown; the watcher prunes entries when tabs actually close.
-export const useIssueActivityFilters = create<{
-  tabs: Record<string, IssueFilters>;
-  pullText: Record<string, string>;
-}>(() => ({ tabs: {}, pullText: {} }));
+export const useIssueActivityFilters = create<{ tabs: Record<string, IssueFilters> }>(() => ({
+  tabs: {},
+}));
 export function useIssueActivityFilter(
   state: IssueFilters["state"],
   text: string,
@@ -29,7 +33,7 @@ export function useIssueActivityFilter(
 type RepoPage = { key: string; owner: string; repo: string };
 export type ActivityPage =
   | PageEntity
-  | (RepoPage & { kind: "pulls"; query: string; text: string })
+  | (RepoPage & { kind: "pulls"; query: string })
   | (RepoPage & { kind: "issues"; filters: IssueFilters })
   | (RepoPage & { kind: "code"; ref?: string })
   | (RepoPage & { kind: "actions"; run?: number; params: Record<string, string | number> })
@@ -80,32 +84,32 @@ export function activityPage(href: string, tabId?: string): ActivityPage | null 
   const base = { owner, repo },
     prefix = `/${owner}/${repo}`;
   if (match[3] === "pulls") {
+    const one = <T extends string>(field: string, allowed: readonly T[]) =>
+      allowed.find((value) => value === p.get(field));
     const filters: PullsFilters = {
-      state: p.get("state") === "all" ? "all" : p.get("state") === "closed" ? "closed" : "open",
-      draft: p.get("draft") === "true" ? "true" : p.get("draft") === "false" ? "false" : undefined,
+      q: p.get("q") ?? undefined,
+      state: one("state", ["merged", "closed", "all"]) ?? "open",
+      draft: one("draft", ["true", "false"]),
+      review: one("review", REVIEW_STATES),
+      checks: one("checks", CHECK_STATES),
     };
     for (const field of [
       "author",
+      "base",
       "label",
       "reviewer",
+      "requested",
       "assignee",
       "excludeAuthor",
+      "excludeBase",
       "excludeLabel",
       "excludeReviewer",
+      "excludeRequested",
       "excludeAssignee",
     ] as const)
       filters[field] = strings(p, field);
-    const query = buildSearchQuery(owner, repo, filters);
-    const text = ((tabId && useIssueActivityFilters.getState().pullText[tabId]) || "")
-      .trim()
-      .toLowerCase();
-    return {
-      ...base,
-      kind: "pulls",
-      key: `${prefix}/pulls?${JSON.stringify([query, text])}`,
-      query,
-      text,
-    };
+    const query = buildSearchQuery(owner, repo, filters, { advanced: true });
+    return { ...base, kind: "pulls", key: `${prefix}/pulls?${query}`, query };
   }
   if (match[3] === "issues") {
     const raw = (tabId && useIssueActivityFilters.getState().tabs[tabId]) || defaultIssueFilters;
@@ -133,12 +137,4 @@ export function activityPage(href: string, tabId?: string): ActivityPage | null 
     run,
     params,
   };
-}
-
-export function usePullActivityFilter(text: string) {
-  const { tabId } = useTabScope();
-  useLayoutEffect(() => {
-    if (tabId)
-      useIssueActivityFilters.setState((s) => ({ pullText: { ...s.pullText, [tabId]: text } }));
-  }, [tabId, text]);
 }

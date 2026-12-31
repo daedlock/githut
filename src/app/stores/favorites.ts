@@ -12,7 +12,7 @@ type FavoritesState = {
 };
 const EMPTY: Favorite[] = [];
 /** Owner and repo names are case-insensitive on GitHub; paths and queries are not. */
-const RESERVED = new Set(["settings", "login", "playground"]);
+const RESERVED = new Set(["settings", "login", "playground", "projects", "search", "new"]);
 export function canonicalHref(href: string): string {
   const normalized = normalizeHref(href);
   const match = /^\/([^/?#]+)\/([^/?#]+)(.*)$/.exec(normalized);

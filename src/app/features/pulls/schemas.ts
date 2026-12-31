@@ -74,11 +74,23 @@ export const PullRequestSchema = z.object({
   user: UserRefSchema,
   assignees: z.array(z.object({ login: z.string(), avatar_url: z.string() })).default([]),
   requested_reviewers: z.array(z.object({ login: z.string(), avatar_url: z.string() })).default([]),
+  requested_teams: z
+    .array(z.object({ slug: z.string(), name: z.string(), html_url: z.string().optional() }))
+    .optional(),
   labels: z.array(LabelSchema).default([]),
   milestone: z
-    .object({ id: z.number(), title: z.string(), state: z.string() })
+    .object({
+      id: z.number(),
+      number: z.number().optional(),
+      title: z.string(),
+      state: z.string(),
+      due_on: z.string().nullish(),
+    })
     .nullable()
     .optional(),
+  author_association: z.string().optional(),
+  active_lock_reason: z.string().nullish(),
+  maintainer_can_modify: z.boolean().optional(),
   head: RefSchema,
   base: RefSchema,
   auto_merge: AutoMergeSchema,
@@ -107,7 +119,14 @@ export const ReviewSchema = z.object({
   html_url: z.string(),
   pull_request_url: z.string(),
   submitted_at: z.string().nullable().optional(),
-  commit_id: z.string(),
+  // Null once the reviewed commit has been garbage-collected.
+  commit_id: z
+    .string()
+    .nullish()
+    .transform((sha) => sha ?? ""),
+  author_association: z.string().optional(),
+  /** Set while the comment is hidden; `reason` is GitHub's classifier. */
+  minimized: z.object({ reason: z.string().nullish() }).nullish().catch(null),
 });
 export type Review = z.infer<typeof ReviewSchema>;
 
@@ -139,6 +158,12 @@ export const ReviewCommentSchema = z.object({
   original_commit_id: z.string().optional(),
   in_reply_to_id: z.number().optional(),
   diff_hunk: z.string(),
+  subject_type: z.string().nullish(),
+  /** Not from GitHub: the head commit we knew of when asking, which `line` belongs to. */
+  fetched_for: z.string().optional(),
+  author_association: z.string().optional(),
+  /** Set while the comment is hidden; `reason` is GitHub's classifier. */
+  minimized: z.object({ reason: z.string().nullish() }).nullish().catch(null),
   reactions: z
     .object({
       "+1": z.number().default(0),
@@ -183,6 +208,9 @@ export const IssueCommentOnPrSchema = z.object({
   created_at: z.string(),
   updated_at: z.string(),
   reactions: CommentReactionsSchema,
+  author_association: z.string().optional(),
+  /** Set while the comment is hidden; `reason` is GitHub's classifier. */
+  minimized: z.object({ reason: z.string().nullish() }).nullish().catch(null),
 });
 export type IssueCommentOnPr = z.infer<typeof IssueCommentOnPrSchema>;
 
@@ -226,7 +254,12 @@ export const TimelineEventSchema = z.object({
   label: z.object({ name: z.string(), color: z.string() }).optional(),
   assignee: z.object({ login: z.string(), avatar_url: z.string() }).optional(),
   requested_reviewer: z.object({ login: z.string(), avatar_url: z.string() }).optional(),
+  requested_team: z.object({ name: z.string(), slug: z.string().optional() }).optional(),
+  review_requester: UserRefSchema.optional(),
+  lock_reason: z.string().nullish(),
   commit_id: z.string().nullable().optional(),
+  /** Names the repository of a commit that mentions this from elsewhere. */
+  commit_url: z.string().nullable().optional(),
   sha: z.string().nullable().optional(),
   message: z.string().nullable().optional(),
   before: z.string().nullable().optional(),
@@ -254,6 +287,8 @@ export const TimelineEventSchema = z.object({
           html_url: z.string(),
           title: z.string().nullable().optional(),
           repository_url: z.string().optional(),
+          state: z.string().optional(),
+          pull_request: z.object({ merged_at: z.string().nullish() }).nullish(),
         })
         .nullable()
         .optional(),

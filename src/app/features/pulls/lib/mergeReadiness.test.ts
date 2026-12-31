@@ -22,6 +22,8 @@ function makeMergeStatus(overrides: Partial<PrMergeStatusData> = {}): PrMergeSta
     viewerCanDeleteHeadRef: false,
     viewerCanUpdateBranch: false,
     viewerCannotUpdateReasons: [],
+    mergeQueueEnabled: false,
+    mergeQueueEntry: null,
     headRefExists: true,
     headRefOid: "abc123",
     baseRefOid: "def456",

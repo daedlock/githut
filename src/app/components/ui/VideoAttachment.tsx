@@ -53,7 +53,7 @@ export function VideoAttachment({
       >
         {link}
       </video>
-      <span className="mt-1 block break-all text-xs text-muted-foreground">{link}</span>
+      <span className="mt-1 block break-all text-caption text-muted-foreground">{link}</span>
     </span>
   );
 }

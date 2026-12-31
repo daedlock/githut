@@ -1,6 +1,9 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { z } from "zod";
+import { useMe } from "@/app/hooks/useMe";
 import { getGitHubClient } from "@/app/lib/github/client";
+import { errorStatus } from "@/app/lib/github/errors";
+import { hasNextPage } from "@/app/lib/github/paginate";
 import { retrySessionExpiry } from "@/app/lib/query";
 import { useAuthStore } from "@/app/stores/auth";
 import type { RepoSummary } from "@/shared/types";
@@ -11,6 +14,8 @@ import {
   GitHubProfileSchema,
   type OrgMember,
   OrgMemberSchema,
+  type ProfileExtras,
+  ProfileExtrasSchema,
   ProfileRepoSchema,
   type UserOrg,
   UserOrgSchema,
@@ -20,7 +25,8 @@ import {
 
 export const profileKeys = {
   user: (login: string) => ["profile", login] as const,
-  repos: (login: string) => ["profile-repos", login] as const,
+  repos: (login: string, own: boolean) => ["profile-repos", login, own] as const,
+  extras: (login: string) => ["profile-extras", login] as const,
   orgs: (login: string) => ["profile-orgs", login] as const,
   members: (org: string) => ["profile-members", org] as const,
   readme: (login: string, isOrg: boolean) => ["profile-readme", login, isOrg] as const,
@@ -36,10 +42,35 @@ function decodeBase64Utf8(b64: string): string {
   return new TextDecoder("utf-8").decode(bytes);
 }
 
+/**
+ * Pages of a listing, up to a limit: an organization can have thousands of
+ * repositories, and 60 requests to draw one page would spend the hour's rate.
+ */
+const MAX_PAGES = 5;
+export type Listed<T> = { items: T[]; more: boolean };
+
+async function fetchSomePages<T>(
+  fetchPage: (page: number) => Promise<{ data: unknown; headers: { link?: string } }>,
+  parse: (data: unknown) => T[],
+  maxPages = MAX_PAGES,
+): Promise<Listed<T>> {
+  const items: T[] = [];
+  for (let page = 1; ; page++) {
+    const res = await fetchPage(page);
+    items.push(...parse(res.data));
+    if (!hasNextPage(res.headers.link)) return { items, more: false };
+    if (page === maxPages) return { items, more: true };
+  }
+}
+
 // ─── Transforms ────────────────────────────────────────────────────────────
 
-function toRepoSummary(r: z.infer<typeof ProfileRepoSchema>): RepoSummary {
+export type ProfileRepo = RepoSummary & { fork: boolean; archived: boolean };
+
+function toProfileRepo(r: z.infer<typeof ProfileRepoSchema>): ProfileRepo {
   return {
+    fork: r.fork,
+    archived: !!r.archived,
     id: r.id,
     name: r.name,
     fullName: r.full_name,
@@ -65,28 +96,101 @@ export const profileQueryOptions = (login: string) =>
     },
   });
 
-export const profileReposQueryOptions = (login: string, isOrg: boolean) =>
+export const profileReposQueryOptions = (login: string, isOrg: boolean, own: boolean) =>
   queryOptions({
-    queryKey: profileKeys.repos(login),
+    queryKey: profileKeys.repos(login, own),
     staleTime: 5 * 60_000,
-    queryFn: async (): Promise<RepoSummary[]> => {
+    queryFn: ({ signal }): Promise<Listed<ProfileRepo>> => {
       const client = getGitHubClient();
-      const res = isOrg
-        ? await client.request("GET /orgs/{org}/repos", {
-            org: login,
-            type: "all",
-            sort: "pushed",
-            direction: "desc",
-            per_page: 100,
-          })
-        : await client.request("GET /users/{username}/repos", {
-            username: login,
-            type: "owner",
-            sort: "pushed",
-            direction: "desc",
-            per_page: 100,
-          });
-      return z.array(ProfileRepoSchema).parse(res.data).map(toRepoSummary);
+      const common = {
+        sort: "pushed",
+        direction: "desc",
+        per_page: 100,
+        request: { signal },
+      } as const;
+      return fetchSomePages(
+        (page) =>
+          isOrg
+            ? client.request("GET /orgs/{org}/repos", { ...common, org: login, type: "all", page })
+            : own
+              ? // Your own private repositories are only in this listing.
+                client.request("GET /user/repos", { ...common, affiliation: "owner", page })
+              : client.request("GET /users/{username}/repos", {
+                  ...common,
+                  username: login,
+                  type: "owner",
+                  page,
+                }),
+        (data) => z.array(ProfileRepoSchema).parse(data).map(toProfileRepo),
+      );
+    },
+  });
+
+const EXTRAS_QUERY = `query ProfileExtras($login: String!) {
+  repositoryOwner(login: $login) {
+    ... on User { viewerIsFollowing isViewer pinnedItems(first: 6, types: REPOSITORY) { ...Pins } }
+    ... on Organization {
+      viewerIsFollowing
+      membersWithRole { totalCount }
+      teams(first: 100, orderBy: { field: NAME, direction: ASC }) {
+        totalCount
+        nodes { id name description url members { totalCount } }
+      }
+      pinnedItems(first: 6, types: REPOSITORY) { ...Pins }
+    }
+  }
+}
+fragment Pins on PinnableItemConnection {
+  nodes {
+    ... on Repository {
+      databaseId name nameWithOwner description isPrivate stargazerCount pushedAt
+      primaryLanguage { name }
+      owner { __typename login avatarUrl }
+    }
+  }
+}`;
+
+/** Pins, follow state, teams and the member count, which REST doesn't have or won't say. */
+export const profileExtrasQueryOptions = (login: string) =>
+  queryOptions({
+    queryKey: profileKeys.extras(login),
+    staleTime: 5 * 60_000,
+    queryFn: async (): Promise<ProfileExtras & { pinned: RepoSummary[] }> => {
+      // `request` keeps what did resolve when one field is refused.
+      const res = await getGitHubClient().request("POST /graphql", {
+        query: EXTRAS_QUERY,
+        variables: { login },
+      });
+      const { data, errors } = res.data as {
+        data?: { repositoryOwner?: unknown };
+        errors?: { message: string }[];
+      };
+      if (!data?.repositoryOwner)
+        throw new Error(errors?.[0]?.message ?? "GitHub sent no profile details");
+      const extras = ProfileExtrasSchema.parse(data.repositoryOwner);
+      const pinned = (extras.pinnedItems?.nodes ?? []).flatMap((repo) =>
+        repo
+          ? {
+              id: repo.databaseId,
+              name: repo.name,
+              fullName: repo.nameWithOwner,
+              owner: {
+                login: repo.owner.login,
+                avatarUrl: repo.owner.avatarUrl,
+                type:
+                  repo.owner.__typename === "Organization"
+                    ? ("Organization" as const)
+                    : ("User" as const),
+              },
+              description: repo.description,
+              language: repo.primaryLanguage?.name ?? null,
+              stars: repo.stargazerCount,
+              pushedAt: repo.pushedAt ?? new Date(0).toISOString(),
+              visibility: repo.isPrivate ? ("private" as const) : ("public" as const),
+            }
+          : [],
+      );
+      return { ...extras, pinned };
     },
   });
 
@@ -130,39 +234,42 @@ export const profileReadmeQueryOptions = (login: string, isOrg: boolean) =>
           return decodeBase64Utf8(res.data.content);
         }
         return null;
-      } catch {
-        return null;
+      } catch (error) {
+        if (errorStatus(error) === 404) return null;
+        throw error;
       }
     },
   });
 
-/**
- * Last ~90 days of public events for a user/org. Powers the activity
- * heatmap and the "Latest activity" widget. Returns `[]` rather than
- * throwing for 404/private profiles — empty heatmap is the right UX.
- */
+/** GitHub keeps the last 30 days of public events, 300 at most. */
+export const MAX_EVENTS = 300;
+
 export const userEventsQueryOptions = (login: string, isOrg: boolean) =>
   queryOptions({
     queryKey: profileKeys.events(login, isOrg),
     staleTime: 5 * 60 * 1000,
     retry: retrySessionExpiry,
-    queryFn: async (): Promise<GitHubEvent[]> => {
+    queryFn: async ({ signal }): Promise<GitHubEvent[]> => {
       const client = getGitHubClient();
-      try {
-        const res = isOrg
-          ? await client.request("GET /orgs/{org}/events", {
-              org: login,
-              per_page: 100,
-            })
-          : await client.request("GET /users/{username}/events/public", {
-              username: login,
-              per_page: 100,
-            });
-        const parsed = z.array(GitHubEventSchema).safeParse(res.data);
-        return parsed.success ? parsed.data : [];
-      } catch {
-        return [];
-      }
+      const { items } = await fetchSomePages(
+        (page) =>
+          isOrg
+            ? client.request("GET /orgs/{org}/events", {
+                org: login,
+                per_page: 100,
+                page,
+                request: { signal },
+              })
+            : client.request("GET /users/{username}/events/public", {
+                username: login,
+                per_page: 100,
+                page,
+                request: { signal },
+              }),
+        (data) => z.array(GitHubEventSchema).parse(data),
+        MAX_EVENTS / 100,
+      );
+      return items;
     },
   });
 
@@ -171,13 +278,18 @@ export const orgMembersQueryOptions = (org: string) =>
     queryKey: profileKeys.members(org),
     staleTime: 5 * 60 * 1000,
     retry: retrySessionExpiry,
-    queryFn: async (): Promise<OrgMember[]> => {
+    queryFn: ({ signal }): Promise<Listed<OrgMember>> => {
       const client = getGitHubClient();
-      const res = await client.request("GET /orgs/{org}/members", {
-        org,
-        per_page: 100,
-      });
-      return z.array(OrgMemberSchema).parse(res.data);
+      return fetchSomePages(
+        (page) =>
+          client.request("GET /orgs/{org}/members", {
+            org,
+            per_page: 100,
+            page,
+            request: { signal },
+          }),
+        (data) => z.array(OrgMemberSchema).parse(data),
+      );
     },
   });
 
@@ -192,13 +304,26 @@ export function useProfile(login: string) {
   });
 }
 
+/** Whether this is the signed-in account's page. Undefined until we know who that is. */
+export function useIsOwnProfile(login: string): boolean | undefined {
+  const { data, isError } = useMe();
+  if (data) return data.login.toLowerCase() === login.toLowerCase();
+  return isError ? false : undefined;
+}
+
 /** Fetch repositories for a user or org profile page. */
 export function useProfileRepos(login: string, isOrg: boolean | undefined) {
   const token = useAuthStore((s) => s.token);
+  const own = useIsOwnProfile(login);
   return useQuery({
-    ...profileReposQueryOptions(login, !!isOrg),
-    enabled: !!token && !!login && isOrg !== undefined,
+    ...profileReposQueryOptions(login, !!isOrg, !!own),
+    enabled: !!token && !!login && isOrg !== undefined && own !== undefined,
   });
+}
+
+export function useProfileExtras(login: string) {
+  const token = useAuthStore((s) => s.token);
+  return useQuery({ ...profileExtrasQueryOptions(login), enabled: !!token && !!login });
 }
 
 /** Fetch organizations a user belongs to. */
@@ -227,7 +352,7 @@ export function useProfileReadme(login: string, isOrg: boolean | undefined) {
   });
 }
 
-/** Fetch the last ~90 days of public events. Empty array on error. */
+/** Recent public events, newest first. */
 export function useUserEvents(login: string, isOrg: boolean | undefined) {
   const token = useAuthStore((s) => s.token);
   return useQuery({

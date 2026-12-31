@@ -1,179 +1,227 @@
-import { CaretDown, MagnifyingGlass } from "@phosphor-icons/react";
-import { RepoIcon } from "@primer/octicons-react";
+import { Link } from "@tanstack/react-router";
+import { ArrowDownWideNarrow, BookMarked, ChevronDown, Search } from "lucide-react";
 import { useMemo, useState } from "react";
+import { EmptyState, ErrorState } from "@/app/components/PageState";
 import { RepoRow } from "@/app/components/repo/RepoRow";
-import { Input } from "@/app/components/ui/input";
+import { Button } from "@/app/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/app/components/ui/dropdown-menu";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/app/components/ui/input-group";
 import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
-import { ToggleGroup, ToggleGroupItem } from "@/app/components/ui/toggle-group";
-import { cn } from "@/app/lib/cn";
-import type { RepoSummary } from "@/shared/types";
+import type { Listed, ProfileRepo } from "../hooks";
+import {
+  isKind,
+  listRepos,
+  REPO_KINDS,
+  REPO_SORTS,
+  type RepoKind,
+  type RepoSort,
+} from "../repoList";
 import { ProfileSectionHeader } from "./ProfileSectionHeader";
+import type { SectionQuery } from "./SectionError";
 
-const COLLAPSED_LIMIT = 8;
+const PAGE = 30;
 
-type SortKey = "recent" | "stars" | "name";
-
-const SORTS: { id: SortKey; label: string }[] = [
-  { id: "recent", label: "Recent" },
-  { id: "stars", label: "Stars" },
-  { id: "name", label: "Name" },
-];
-
-export type ProfileReposProps = {
-  repos: RepoSummary[] | undefined;
-  isLoading: boolean;
-};
-
-/**
- * The "all repositories" section. Header on the page surface, a mute-toned
- * toolbar for filter/sort, and a flat row list. When the list runs long
- * we collapse to the first N rows behind a gradient mask that fades into
- * the page background — a "View all N" button reveals the rest.
- */
-export function ProfileRepos({ repos, isLoading }: ProfileReposProps) {
+export function ProfileRepos({
+  login,
+  isOrg,
+  repos,
+}: {
+  login: string;
+  isOrg: boolean;
+  repos: SectionQuery<Listed<ProfileRepo>>;
+}) {
   const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<SortKey>("recent");
-  const [expanded, setExpanded] = useState(false);
+  const [kind, setKind] = useState<RepoKind>("all");
+  const [sort, setSort] = useState<RepoSort>("recent");
+  const [shown, setShown] = useState(PAGE);
 
-  const filtered = useMemo(() => {
-    if (!repos) return [];
-    const q = query.trim().toLowerCase();
-    const list = q
-      ? repos.filter(
-          (r) =>
-            r.name.toLowerCase().includes(q) ||
-            r.description?.toLowerCase().includes(q) ||
-            r.language?.toLowerCase().includes(q),
-        )
-      : [...repos];
-    list.sort((a, b) => {
-      if (sort === "stars") return b.stars - a.stars;
-      if (sort === "name") return a.name.localeCompare(b.name);
-      return new Date(b.pushedAt).getTime() - new Date(a.pushedAt).getTime();
-    });
-    return list;
-  }, [repos, query, sort]);
-
-  // When searching, ignore the collapse limit — users want to see all matches.
-  const truncated = !expanded && !query && filtered.length > COLLAPSED_LIMIT;
-  const visible = truncated ? filtered.slice(0, COLLAPSED_LIMIT) : filtered;
+  const all = repos.data?.items;
+  const filtered = useMemo(
+    () => listRepos(all ?? [], { query, kind, sort }),
+    [all, query, kind, sort],
+  );
+  // Only the kinds this account has: "Private" on someone else's page is noise.
+  const kinds = useMemo(
+    () =>
+      REPO_KINDS.map((option) => ({
+        ...option,
+        count: (all ?? []).filter((repo) => isKind(repo, option.id)).length,
+      })).filter((option) => option.id === "all" || option.id === kind || option.count > 0),
+    [all, kind],
+  );
+  const searchAll = `${query.trim()} ${isOrg ? "org" : "user"}:${login}`.trim();
+  const searchLink = (
+    <Button size="sm" variant="secondary" asChild>
+      <Link to="/search" search={{ q: searchAll, type: "repositories" }}>
+        <Search data-icon="inline-start" />
+        Search all of {login}
+      </Link>
+    </Button>
+  );
+  const kindLabel = kinds.find((option) => option.id === kind)?.label ?? "All";
+  const sortLabel = REPO_SORTS.find((option) => option.id === sort)?.label ?? "";
 
   return (
-    <section className="flex flex-col gap-3">
+    <section aria-label="Repositories" className="flex flex-col gap-3">
       <ProfileSectionHeader
-        title="All Repositories"
-        count={repos ? (query ? filtered.length : repos.length) : undefined}
-        icon={<RepoIcon className="size-3 text-(--color-fg-faint)" />}
+        title="Repositories"
+        count={all && !repos.data?.more ? filtered.length : undefined}
+        icon={<BookMarked className="size-3.5" />}
       />
 
-      <div className="flex flex-col gap-2 rounded-lg bg-muted px-2 py-1.5 @xl/pane:flex-row @xl/pane:items-center @xl/pane:justify-between">
-        <div className="relative min-w-0 flex-1">
-          <MagnifyingGlass
-            className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
-            aria-hidden
-          />
-          <Input
+      <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted p-2">
+        <InputGroup className="h-7 min-w-48 flex-1 bg-background">
+          <InputGroupAddon>
+            <Search aria-hidden />
+          </InputGroupAddon>
+          <InputGroupInput
             type="search"
-            name="repository-search"
-            aria-label="Search repositories"
+            aria-label="Find a repository"
+            placeholder="Find a repository"
             autoComplete="off"
+            spellCheck={false}
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search repositories…"
-            className="h-7 border-transparent bg-background pl-8 text-ui"
-          />
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="text-caption text-muted-foreground">Sort</span>
-          <ToggleGroup
-            type="single"
-            value={sort}
-            onValueChange={(value) => {
-              if (value) setSort(value as SortKey);
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setShown(PAGE);
             }}
-            aria-label="Sort repositories"
-            size="sm"
-            className="rounded-md bg-background p-0.5"
-          >
-            {SORTS.map((s) => (
-              <ToggleGroupItem
-                key={s.id}
-                value={s.id}
-                aria-label={`Sort by ${s.label.toLowerCase()}`}
-                className="h-6 rounded px-2 text-caption data-[state=on]:bg-muted"
-              >
-                {s.label}
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
-        </div>
+          />
+        </InputGroup>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="sm" aria-label={`Type: ${kindLabel}`}>
+              {kindLabel}
+              <ChevronDown data-icon="inline-end" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuRadioGroup
+              value={kind}
+              onValueChange={(value) => {
+                setKind(value as RepoKind);
+                setShown(PAGE);
+              }}
+            >
+              {kinds.map((option) => (
+                <DropdownMenuRadioItem key={option.id} value={option.id}>
+                  <span className="flex-1">{option.label}</span>
+                  <span className="ml-4 font-mono text-caption tabular-nums text-muted-foreground">
+                    {option.count}
+                  </span>
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="sm" aria-label={`Sort: ${sortLabel}`}>
+              <ArrowDownWideNarrow data-icon="inline-start" />
+              {sortLabel}
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuRadioGroup
+              value={sort}
+              onValueChange={(value) => setSort(value as RepoSort)}
+            >
+              {REPO_SORTS.map((option) => (
+                <DropdownMenuRadioItem key={option.id} value={option.id}>
+                  {option.label}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
 
-      {isLoading ? (
+      {!all && repos.error ? (
+        <ErrorState
+          title="Couldn't load repositories"
+          error={repos.error}
+          onRetry={() => void repos.refetch()}
+        />
+      ) : !all ? (
         <RepoListSkeleton />
       ) : filtered.length === 0 ? (
-        <div className="px-5 py-16 text-center text-body text-muted-foreground">
-          {query ? (
-            <>
-              No repositories match <span className="text-foreground">"{query}"</span>.
-            </>
-          ) : (
-            "No public repositories yet."
-          )}
-        </div>
+        all.length === 0 ? (
+          <EmptyState
+            icon={BookMarked}
+            title="No repositories"
+            description={`${login} has no repositories you can see.`}
+          />
+        ) : (
+          <EmptyState
+            icon={Search}
+            title="No matching repositories"
+            description={
+              repos.data?.more
+                ? `Only the ${all.length} most recently pushed are listed here.`
+                : undefined
+            }
+            action={
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setQuery("");
+                    setKind("all");
+                  }}
+                >
+                  Clear filters
+                </Button>
+                {repos.data?.more && searchLink}
+              </div>
+            }
+          />
+        )
       ) : (
-        <div className="relative">
+        <>
           <div className="flex flex-col gap-1">
-            {visible.map((r) => (
-              <RepoRow key={r.id} repo={r} />
+            {filtered.slice(0, shown).map((repo) => (
+              <RepoRow key={repo.id} repo={repo} />
             ))}
           </div>
-
-          {truncated && (
-            <>
-              {/* Gradient mask — fades the last row into bg */}
-              <div
-                aria-hidden
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-background via-background/85 to-transparent"
-              />
-            </>
+          {filtered.length > shown ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="self-center"
+              onClick={() => setShown((count) => count + PAGE)}
+            >
+              Show {Math.min(PAGE, filtered.length - shown)} more of {filtered.length}
+            </Button>
+          ) : (
+            repos.data?.more && (
+              <div className="flex flex-wrap items-center justify-center gap-3 py-2 text-ui text-muted-foreground">
+                These are the {all.length} most recently pushed.
+                {searchLink}
+              </div>
+            )
           )}
-        </div>
-      )}
-
-      {/* Toggle */}
-      {!isLoading && !query && filtered.length > COLLAPSED_LIMIT && (
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          className={cn(
-            "group inline-flex items-center justify-center gap-1.5 self-center",
-            "rounded-lg px-3 py-1.5 text-caption text-muted-foreground",
-            "transition-colors hover:bg-muted hover:text-foreground",
-          )}
-        >
-          {expanded ? "Collapse" : `Show all ${filtered.length} repositories`}
-          <CaretDown
-            className={cn("size-3.5 transition-transform", expanded && "rotate-180")}
-            aria-hidden
-          />
-        </button>
+        </>
       )}
     </section>
   );
 }
 
 function RepoListSkeleton() {
-  const widths = [72, 58, 80, 46, 64];
   return (
     <SkeletonGroup label="Loading repositories" className="skeleton-fade flex flex-col gap-1">
-      {widths.map((w) => (
-        <div key={w} className="flex items-center gap-3 px-4 py-3">
+      {[72, 58, 80, 46, 64].map((width) => (
+        <div key={width} className="flex items-center gap-3 px-4 py-3">
           <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-            <Skeleton className="h-3.5" style={{ width: `${w}%` }} />
-            <Skeleton className="h-3" style={{ width: `${Math.min(90, w + 20)}%` }} />
+            <Skeleton className="h-3.5" style={{ width: `${width / 2}%` }} />
+            <Skeleton className="h-3" style={{ width: `${width}%` }} />
           </div>
-          <Skeleton className="hidden h-3 w-16 @xl/pane:block" />
+          <Skeleton className="hidden h-3 w-16 @3xl/pane:block" />
         </div>
       ))}
     </SkeletonGroup>

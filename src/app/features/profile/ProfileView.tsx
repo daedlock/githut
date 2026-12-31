@@ -1,5 +1,9 @@
-import { StatusMessage } from "@/app/components/StatusMessage";
+import { Link } from "@tanstack/react-router";
+import { UserX } from "lucide-react";
+import { EmptyState, ErrorState } from "@/app/components/PageState";
+import { Button } from "@/app/components/ui/button";
 import { Container } from "@/app/components/ui/Container";
+import { errorStatus } from "@/app/lib/github/errors";
 import { ProfileActivity } from "./components/ProfileActivity";
 import { ProfileBento } from "./components/ProfileBento";
 import { ProfileHero } from "./components/ProfileHero";
@@ -8,10 +12,12 @@ import { ProfileLatestActivity } from "./components/ProfileLatestActivity";
 import { ProfilePinned } from "./components/ProfilePinned";
 import { ProfileReadme } from "./components/ProfileReadme";
 import { ProfileRepos } from "./components/ProfileRepos";
-import { ProfileRoster } from "./components/ProfileRoster";
+import { ProfileMembers, ProfileOrgs, ProfileTeams } from "./components/ProfileRoster";
 import {
+  useIsOwnProfile,
   useOrgMembers,
   useProfile,
+  useProfileExtras,
   useProfileReadme,
   useProfileRepos,
   useUserEvents,
@@ -19,77 +25,76 @@ import {
 } from "./hooks";
 
 /**
- * Profile dashboard — works for both Users and Organizations.
- *
- * Reading order, top to bottom:
- *   1. Hero            — who they are (compact identity + meta)
- *   2. Activity        — public-events heatmap, last 13 weeks
- *   3. Bento           — 4 stat tiles (repos / stars / followers / following)
- *   4. Languages +     — what they build with
- *      Latest activity   most recent public events
- *   5. README          — long-form intro (collapsed under a gradient mask)
- *   6. Top repos       — best-of pinned cards
- *   7. All repos       — filterable list, also masked-and-collapsed
- *   8. Roster          — orgs (user) or members (org)
- *
- * Uses the same saved container width as the navigation and other pages.
- * Surfaces win — the only borders in this layout are inside form inputs.
+ * A user's or an organization's page. Every section loads on its own: one that
+ * fails says so and offers a retry, and never reads as "none".
  */
 export function ProfileView({ login }: { login: string }) {
   const profile = useProfile(login);
   const isOrg = profile.data ? profile.data.type === "Organization" : undefined;
+  const own = !!useIsOwnProfile(login);
 
   const repos = useProfileRepos(login, isOrg);
   const readme = useProfileReadme(login, isOrg);
   const events = useUserEvents(login, isOrg);
+  const extras = useProfileExtras(login);
   const orgs = useUserOrgs(profile.data && !isOrg ? login : "");
   const members = useOrgMembers(profile.data && isOrg ? login : "");
 
-  if (profile.isError) {
+  if (profile.isError && !profile.data) {
     return (
       <Container className="py-12">
-        <StatusMessage tone="danger">User or organization not found.</StatusMessage>
+        {errorStatus(profile.error) === 404 ? (
+          <EmptyState
+            icon={UserX}
+            title={`No one called ${login}`}
+            description="GitHub has no user or organization with this name."
+            action={
+              <Button size="sm" variant="secondary" asChild>
+                <Link to="/search" search={{ q: login, type: "users" }}>
+                  Search people for "{login}"
+                </Link>
+              </Button>
+            }
+          />
+        ) : (
+          <ErrorState
+            title={`Couldn't load ${login}`}
+            error={profile.error}
+            onRetry={() => void profile.refetch()}
+          />
+        )}
       </Container>
     );
   }
 
+  const seenMembers = members.data?.items.length;
+  const memberCount =
+    extras.data?.membersWithRole?.totalCount ??
+    (seenMembers && !members.data?.more ? seenMembers : undefined);
+
   return (
-    <Container className="py-8 @xl/pane:py-10">
+    <Container className="py-8 @3xl/pane:py-10">
       <div className="flex flex-col gap-10">
-        <ProfileHero profile={profile.data} isLoading={profile.isPending} />
-
-        <ProfileActivity events={events.data} isLoading={events.isPending} />
-
-        <ProfileBento
-          profile={profile.data}
-          repos={repos.data}
-          isLoading={profile.isPending || repos.isPending}
-          membersCount={isOrg ? members.data?.length : undefined}
+        <ProfileHero profile={profile.data} isLoading={profile.isPending} extras={extras.data} />
+        <ProfileActivity events={events} />
+        <ProfileBento profile={profile.data} repos={repos} own={own} members={memberCount} />
+        <ProfilePinned
+          pinned={extras.data?.pinned}
+          repos={repos.data?.items}
+          isLoading={extras.isPending || (repos.isPending && !extras.data?.pinned.length)}
         />
-
-        <div className="grid grid-cols-1 gap-3 @xl/pane:grid-cols-2">
-          <ProfileLanguages repos={repos.data} isLoading={repos.isPending} />
-          <ProfileLatestActivity events={events.data} isLoading={events.isPending} />
+        <div className="grid grid-cols-1 gap-3 @3xl/pane:grid-cols-2">
+          <ProfileLanguages repos={repos} />
+          <ProfileLatestActivity events={events} />
         </div>
-
-        <ProfileReadme
-          login={login}
-          isOrg={!!isOrg}
-          markdown={readme.data}
-          isLoading={readme.isPending}
-        />
-
-        <ProfilePinned repos={repos.data} isLoading={repos.isPending} />
-
-        <ProfileRepos repos={repos.data} isLoading={repos.isPending} />
-
-        <ProfileRoster
-          isOrg={!!isOrg}
-          orgs={isOrg ? undefined : orgs.data}
-          orgsLoading={isOrg ? false : orgs.isPending}
-          members={isOrg ? members.data : undefined}
-          membersLoading={isOrg ? members.isPending : false}
-        />
+        <ProfileReadme login={login} isOrg={!!isOrg} readme={readme} />
+        <ProfileRepos key={login} login={login} isOrg={!!isOrg} repos={repos} />
+        {isOrg && <ProfileTeams teams={extras.data?.teams} />}
+        {isOrg ? (
+          <ProfileMembers login={login} members={members} total={memberCount} />
+        ) : (
+          <ProfileOrgs orgs={orgs} />
+        )}
       </div>
     </Container>
   );

@@ -1,3 +1,5 @@
+import { describeError } from "@/app/lib/github/errors";
+
 // ─── Bulk selection model ──────────────────────────────────────────────────
 //
 // Pure logic behind multi-select on the issue and pull request lists:
@@ -6,7 +8,8 @@
 // and running those writes with bounded concurrency.
 
 export type BulkKind = "issues" | "pulls";
-export type BulkStatus = "open" | "closed" | "not_planned";
+/** "duplicate" is never offered as a choice; undo needs it to put an issue back. */
+export type BulkStatus = "open" | "closed" | "not_planned" | "duplicate";
 
 export type BulkItem = {
   number: number;
@@ -42,7 +45,7 @@ export function toBulkItem(item: ListItemLike): BulkItem {
       item.state === "open"
         ? "open"
         : item.state_reason === "not_planned" || item.state_reason === "duplicate"
-          ? "not_planned"
+          ? item.state_reason
           : "closed",
     merged: !!item.pull_request?.merged_at,
     labels: item.labels.map((label) => label.name),
@@ -118,10 +121,7 @@ export async function runBulkJobs(
         try {
           await run(job);
         } catch (error) {
-          failures.push({
-            job,
-            message: error instanceof Error ? error.message : "Update failed",
-          });
+          failures.push({ job, message: describeError(error) });
         }
       }
     }),
@@ -143,7 +143,9 @@ export function describeAction(kind: BulkKind, action: BulkAction, numbers: read
         ? `Reopened ${what}`
         : action.value === "not_planned"
           ? `Closed ${what} as not planned`
-          : `Closed ${what}`;
+          : action.value === "duplicate"
+            ? `Closed ${what} as duplicate`
+            : `Closed ${what}`;
     case "label":
       return action.add
         ? `Added ${action.value} to ${what}`

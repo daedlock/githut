@@ -1,6 +1,8 @@
 # Projects — page and interaction design
 
-Status: **approved 2026-12-01** (council: UX 9.6, Typography 9.6, Motion 9.7); implementation approved the same day (UX 9.6, Typography 9.6, Motion 9.6). Scope: GitHub Projects (v2) inside
+Status: **approved 2026-12-01** (council: UX 9.6, Typography 9.6, Motion 9.7); implementation approved the same day (UX 9.6, Typography 9.6, Motion 9.6). **Revised 2026-12-31**, not yet re-approved: the page
+header (§3), item panel (§6), Overview (§5.4), directory states (§2) and settings
+(§8). Scope: GitHub Projects (v2) inside
 Githut, issue #84. Everything here obeys `DESIGN.md`. The places where this
 feature needs something `DESIGN.md` doesn't define, or exposes an existing
 violation, are listed in §15 as amendments, to be merged into `DESIGN.md` with
@@ -76,9 +78,11 @@ right here; item lists use the dense row in §5.1.
   hidden at island width ≤ 480px.
 - The row is a stretched link. Hover prefetches after 100ms of intent, never
   while scrolling. `j/k`, `↵`, `⇧↵` new tab.
-- Skeleton: `IssueListSkeleton`. Empty: the empty-state pattern ("No projects
-  yet", "No projects match", "No projects linked to hushbox" + ghost `Link a
-  project`).
+- Loading: `DirectorySkeleton`, in the rows' own geometry. Empty: `EmptyState`.
+- Each owner loads on its own. One that fails shows a notice with Try again and
+  the rest stay; only when nothing loads does the page show `ErrorState`.
+- Phone: the toolbar takes two rows, state tabs and New above Search and the
+  menus.
 
 **New project**: a shadcn `Dialog` (`rounded-xl max-w-md`) built from `Field`
 rows.
@@ -99,30 +103,21 @@ create the first view with that layout (`updateProjectV2View`).
 ## 3. Project page
 
 ```
-List, Overview: Container py-6 · Board, Roadmap: full island width, px-4 sm:px-6 pt-6
-├── Header  h-10 flex items-center gap-3
-│   [⊞] Hushbox  ● On track · Nov 21                 (o)(m)(j)  [⋯]
-├── Description  text-ui text-muted-foreground, one line, truncates (hidden if empty)
-├── View tabs  (SubTabs, the PrSubTabs recipe)
-│   Overview   ≡ Backlog 14   ▥ Sprint board 6 •   ▤ Release plan   [+]
-├── Toolbar  bg-muted rounded-lg p-2   (not on Overview)
-│   ├── StateTab  ◉ 14 Active   ⊟ 3 Archived
-│   └── Search… · Filter · Display · [Reset] [Save view ⌄] · [+ New item]
-├── FilterBar pills
-└── Canvas (List | Board | Roadmap) + item panel (§6)
+One header row, no title: the breadcrumb and the island tab already name the project.
+├── Row  view tabs · Search · Filter · Display · [Discard changes] [Save view ⌄] · New item · health · ⋯
+├── FilterBar pills (only when filtering)
+└── Canvas (List | Board | Roadmap | Overview) + item panel (§6)
 ```
 
-- **Title**: `text-heading font-[475] tracking-tight` (the `PrHeader` recipe),
-  one line, truncates. `⊞` is a 16px `SquareKanban` in `--color-fg-faint`.
-- **Health pill** (latest status update): a new `StatusPill` health variant
-  (dot + label `text-caption` + target date). On track = success, At risk =
-  warning, Off track = danger, Complete = pr-merged, Inactive = fg-faint dot
-  with muted text. Clicking opens Overview › Updates. There's no pill when
+- **One row on the page surface**: no title, description line, grey toolbar box
+  or avatars. The description lives in Overview. Below 860px the toolbar takes
+  its own row under the tabs.
+- **Health pill** (latest status update): dot, label and target date. On track =
+  success, At risk = warning, Off track = danger, Complete = pr-merged, Inactive
+  = fg-faint dot with muted text. Clicking opens Overview. There's no pill when
   there are no updates.
-- **Avatars**: up to 3 collaborators, 20px `Avatar`, `-space-x-1.5 ring-2
-  ring-background`; the tooltip lists everyone.
-- **⋯** `DropdownMenu`: Settings… `⌘,` · Copy link · Open in GitHub · Make a copy… ·
-  separator · Close project / Reopen.
+- **⋯** `DropdownMenu`: archived items, settings `⌘,`, copy link, open in
+  GitHub, close or reopen.
 - **View tabs** use **`SubTabs`**, extracted from `PrSubTabs` (which then
   renders through it): `Button variant="ghost"` (h-8), active
   `bg-muted !text-foreground font-medium aria-current="page"`, layout icon
@@ -139,7 +134,7 @@ List, Overview: Container py-6 · Board, Roadmap: full island width, px-4 sm:px-
 - **Two kinds of view change, marked separately.**
   - **Server-saveable** (filter, visible fields, name, layout). A temporary
     change marks the tab with the warning draft dot, and the toolbar shows
-    `Reset` (ghost sm) and `Save view ⌄` (outline sm): **Save to "Sprint
+    `Discard changes` and `Save view ⌄`: **Save to "Sprint
     board"** (`updateProjectV2View`), Save as new view…, Copy filter.
   - **Device-only** (grouping, sub-grouping, sort, collapsed and hidden lanes,
     roadmap zoom, Sum field). GitHub exposes these for reading
@@ -148,8 +143,8 @@ List, Overview: Container py-6 · Board, Roadmap: full island width, px-4 sm:px-
     grouped by Iteration opens grouped by Iteration. A local change is stored
     per view in a persisted Zustand prefs store (like `listGrouping`). The
     changed Display row then shows a quiet `text-caption text-muted-foreground`
-    note, "Differs from GitHub · this device", with `Reset`. There's no tab dot,
-    because nothing can be saved to the server.
+    note, "Only on this device", with a link that puts GitHub's value back.
+    There's no tab dot, because nothing can be saved to the server.
 - **Read-only role** (`viewerCanUpdate === false`): New item, `[+]`, tab
   menus, drag and the composer are absent. Toolbar's trailing slot shows a
   `Badge` "Read only" with a tooltip naming the needed role ("Ask an admin of
@@ -157,11 +152,11 @@ List, Overview: Container py-6 · Board, Roadmap: full island width, px-4 sm:px-
 
 ### 3.1 Narrow islands (≤ 640px, phone)
 
-- **Header**: title, health dot and `⋯`. Avatars move into `⋯`.
-- **Tabs**: view tabs scroll horizontally.
-- **Toolbar**: two rows. Row 1 is StateTab and New (icon-only `+`). Row 2 is
-  Search (flex-1), Filter and Display.
-- **List**: shows the status glyph, ID, title and assignee slot only.
+- **Tabs**: view tabs scroll horizontally; `⋯` stays beside them.
+- **Toolbar**: its own row. Search takes the free width, then Filter, Display
+  and New (icon only).
+- **List**: the status glyph, ID, title, the first two field chips and the
+  assignee.
 - **Board**: one lane at a time, starting on the first lane with items. The
   lane header becomes a picker (name and count open a lane menu; `‹ 2 of 6 ›`
   steps), and `←/→` or a swipe changes the lane. A keyboard move follows the
@@ -299,11 +294,13 @@ state, so color is allowed.
      when it matches the project owner. A draft shows `Draft` in sans, same
      color, and a pending row shows a 12px spinner here (§11).
   5. **Title** `text-body font-[475] truncate` is the stretched link. Up to two
-     `LabelPill size="xs"` follow inline, then `+N`. A closed item's title goes
-     `text-muted-foreground` (no strikethrough).
+     `LabelPill size="xs"` follow inline, then `+N`. A closed item's title keeps
+     full contrast: the status glyph already says it's done, and dimming made
+     finished work look disabled.
   6. **Packed chips** (flex, right-aligned, `gap-1`): other single-selects,
      iteration, dates, numbers, sub-issue progress `◔ 2/5`, linked PR. Only set
-     values render; nothing appears on hover.
+     values render; nothing appears on hover. Below a 768px canvas only the first
+     two field chips stay; labels need 896px.
   7. **Assignee** slot `w-14 justify-end`: up to 3 stacked 20px avatars.
 - **Keyboard**: roving tabindex gives one Tab stop for the list. Inside it,
   `j/k` move between rows and chips are `tabindex=-1`, reached through
@@ -314,7 +311,8 @@ state, so color is allowed.
   row, `ContextMenu`):
   Status ▸, Priority ▸, Iteration ▸, Assign ▸, Labels ▸, separator, Open, Open
   in new tab, Copy link, Move to top / bottom, separator, Convert to issue
-  (drafts), Archive, Remove from project.
+  (drafts), Archive, Remove from project. Assign and Labels are left out on
+  drafts. A finished iteration is listed only while the item is still in it.
 - **Grouping** (`GroupedList`, generalized §10): sticky headers. The header
   shows the group's glyph or avatar, then the label, the count, and the **sum**
   of the number field chosen in Display › Sum (e.g. `13 pts`), all
@@ -356,9 +354,12 @@ state, so color is allowed.
   the same height as a `GroupedList` header. It shows the glyph, name, count
   and sum (`text-caption tabular-nums text-muted-foreground`), then a fixed
   trailing slot with `[+]` (composer at the top of the lane) and `[⋯]` (Collapse
-  lane, Hide lane — both saved on this device). The slot reveals on hover or
+  lane, Hide lane, Set item limit: all saved on this device, since GitHub's API
+  has no column limit). The slot reveals on hover or
   focus, in 120ms. Collapsed lane: a `w-10` strip with the glyph, count, and
-  name in `writing-mode: vertical-rl`.
+  name in `writing-mode: vertical-rl`. Empty lanes narrow to `w-52`. Hidden
+  lanes are listed, with counts, in a menu after the last lane. A lane over its
+  limit marks its count; it never blocks a move.
 - **Card**: `rounded-lg bg-background p-3 flex flex-col gap-1.5 ring-1
   ring-(--color-island-edge)`. Hover `ring-(--color-island-edge-focus)`,
   selected `bg-accent ring-transparent`, pressed `active:bg-accent`, and the
@@ -367,7 +368,7 @@ state, so color is allowed.
     state slot) … assignee avatars (20px) at the right.
   - Line 2: title `text-ui font-medium text-foreground line-clamp-2`.
   - Line 3 (only when values exist): priority glyph first, then the packed chips
-    as in the List. Labels show as dots only (max 4, names in the tooltip).
+    as in the List, then labels as xs pills.
 - **Lanes** come from the grouping field (Status by default; any single-select
   or iteration). Display › Sub-group adds **swimlanes**: bands across all lanes,
   each with a sticky header that matches `GroupedList`.
@@ -431,33 +432,28 @@ state, so color is allowed.
   (`border border-dashed border-foreground/20`, one week or the iteration's
   length) tracks the cursor's day. Click schedules it there; drag sets the
   length.
-- **Zoom**: Week · Month · Quarter (`ToggleGroup` in Display; `-`/`=`;
+- **A missing date is never invented**: an item with only a start or only a
+  target shows just that end. Undated rows offer Add dates.
+- **Zoom**: Week · Month · Quarter (buttons on the canvas and in Display; `-`/`=`;
   `ctrl`+wheel/pinch anchored at the cursor). Wheel and pinch deltas accumulate
   and step one level per ±50px, with a 150ms cooldown, so continuous input never
   re-renders the canvas per event. The date under the anchor stays put.
-- **Today**: `⇧T` and a `Today` ghost button in the toolbar.
+- **Today**: `⇧T` and an always visible `Today` button beside the zoom buttons.
 - **Date source**: Display › Dates chooses two date fields or an iteration
   field.
 
 ### 5.4 Overview
 
-The first view tab, for reading and reporting.
+The first view tab, for reading and reporting. One centred `max-w-[45rem]`
+column, no rail:
 
-```
-Container py-6 · ≥1024px: main (max-w-[72ch]) + rail (w-72, same surface); stacked below
-main
-  ├── README (GithubMarkdown; Edit → ComposeBox in place; empty → "Add a README" link-button)
-  ├── Progress
-  │    one h-2 rounded-full segmented bar by Status option (gap-0.5), legend below:
-  │    glyph · name · count · % (text-caption tabular-nums); per-iteration rows for the
-  │    current and next iteration: name, dates, done/total, points
-  └── Updates (§5.5)
-rail (w-72, page surface; sections = the generalized sidebar section of §6.2, the same as the issue sidebar)
-  ├── Details: Health · Start · Target · Visibility (property rows §6.2)
-  ├── Repositories: RepoMark + name, Link repository…
-  ├── Members: avatars + role
-  └── Fields: n fields · Manage… → Settings
-```
+1. The description, then a property list: Health, Dates, Items, Visibility,
+   Repositories. Only values that exist get a row; there is never a "—".
+2. One row of quiet add buttons for whatever is missing.
+3. Progress: a `h-2` segmented bar by Status with a legend, then the current and
+   next iteration.
+4. README, edited in place.
+5. Updates (§5.5).
 
 There's no burn-up chart. GitHub doesn't expose history, and rebuilding it
 costs hundreds of timeline requests. Progress comes from the items already
@@ -465,16 +461,15 @@ loaded.
 
 ### 5.5 Updates
 
-A composer that sits as one row ("Write a project update…") until focused.
-Focused, it shows:
+The Update add button (§5.4) opens a composer in place. It shows:
 
 - Health: a `ToggleGroup` with a dot + label per health.
 - Start and Target: date chips with a `Calendar` popover.
 - The body in `ComposeBox`.
 - `Post update` (default sm, `⌘↵`).
 
-The feed is a list of `CommentCard`s whose header shows the health pill and the
-dates. Edit and delete use `updateProjectV2StatusUpdate` and
+The feed is a flat list: avatar, name, health and dates, then the text. Edit and
+delete sit on the entry's own row and use `updateProjectV2StatusUpdate` and
 `deleteProjectV2StatusUpdate`.
 
 ### 5.6 Composer
@@ -525,23 +520,15 @@ an empty canvas.
 
 ### 6.1 Frame and placement
 
-- **Docked** when the island is ≥ 1100px wide: the panel takes
-  `w-[min(720px,50%)]` on the right and the canvas **shrinks beside it**, so
-  nothing being edited is hidden.
-  - **Hysteresis**: the panel docks at ≥ 1100px and undocks below 1060px, so
-    dragging an island gap across the line doesn't flap.
-  - **Reflow is pure CSS**: the canvas is a `@container`. List chips drop with
-    container queries (packed chips go first, before the title truncates below
-    40ch), and Board lanes keep their width and scroll. There's no JS
-    measurement, so toggling peek causes no measure storm.
-  - **In the same layout effect** as the width change: the origin row, card or
-    bar scrolls into view (`nearest`), and the Roadmap keeps its left-edge date
-    fixed.
-- **Overlay** when the island is narrower: `absolute inset-y-0 right-0 z-30
-  w-[min(720px,88%)]`. At ≤ 640px it fills the island. It never extends past the
-  island.
-- **Surface**: the panel is a pane of the same sheet: `bg-background`, a left
-  hairline in `--color-island-edge`, no shadow.
+- **Peek, docked** when the page is ≥ 960px wide: the panel takes 38% of it,
+  between 400 and 560px, and the canvas **shrinks beside it**, so no row is
+  covered.
+- **Peek, overlay** when narrower: up to 560px or 80% of the page, with a shadow.
+  On a phone it fills the island.
+- **Page** (`↵`): the item fills the island. From 1000px the properties sit in a
+  320px column on the right with the item's actions above them; narrower, a
+  one-line summary sits under the title and opens to the full list.
+- **Surface**: `bg-background` with a left hairline in `--color-island-edge`.
 - **Stacking**:
   - The canvas is `isolate`, so its own `z-30` layers (sticky group headers,
     the Roadmap's frozen column) stay inside it, and the overlay panel, a later
@@ -558,48 +545,25 @@ an empty canvas.
     (`nearest`), and a polite live region says "3 of 14, Encrypt vault exports
     with age".
   - Esc or `×` closes, and focus returns to the origin row or card.
-- **Header**: `h-10 px-3 flex items-center gap-1` (chrome, no `py`). It holds
-  `RepoMark`, the mono ID (links to the repo item page; `↗` on hover), and `‹ ›`
-  (`Button ghost icon-sm`, tooltips `K`/`J`). On the right: Open full page (opens
-  the issue/PR page in this tab), `⋯` (Copy link, Copy ID, Open in GitHub, Move
-  to top/bottom, Archive, Remove from project), and `×`.
-- **Body**: two columns at ≥ 600px panel width (main `flex-1 px-6 py-5`, rail
-  `w-64 py-5 pr-4`). Narrower, it stacks with the rail first.
+- **Header**: one `h-10` row in every mode. On the left the state icon and mono
+  ID, which opens the item's own page in Githut with the usual open-to-side
+  modifiers. On the right the position, previous/next, open as a page, `⋯` and
+  close.
 
 ### 6.2 Property rows
 
-The rail reuses the issue sidebar's structure: sections in a `Card`, each with
-the shared `SectionHeader`. Both are generalized in
-§10 to meet `DESIGN.md`:
+One flat list (`ItemProperties`), no cards and no section headers, so neither
+the project's name nor Status appears twice. A row is a muted label (`w-22`) and
+the value; the whole row is the edit target.
 
-- `Card` gains a `variant="surface"`: a pure surface step (`bg-muted/60
-  rounded-lg p-3`) with no border and no shadow. Today every `Card` variant
-  inherits `border shadow-sm` from the base class, which DESIGN.md bans in flow.
-  Comments and profile cards keep `muted`, unchanged.
-- `SectionHeader` loses its banned `text-xs`. The title becomes `text-caption
-  font-medium text-muted-foreground` in sentence case with a `size-3` icon, so
-  it sits below the `text-ui` values in the hierarchy. Its empty text becomes
-  `text-ui text-muted-foreground`.
-
-The issue sidebar picks up the same fix, so the two stay identical. User
-content keeps its own casing.
-
-| Section (header) | Rows |
-|---|---|
-| `⊞ Hushbox` (project name) | Status, Priority, Iteration, Estimate, Start, Target, and every other visible project field |
-| `◉ Issue` / `⑂ Pull request` | Assignees, Labels, Milestone, Repository, Type |
-| `⊞ Projects` | each membership with its Status (picker); Add to project… |
-
-Row: `grid grid-cols-[88px_1fr] items-center min-h-8`.
-
-- **Label**: `text-ui text-muted-foreground`.
-- **Value**: `Button variant="ghost" size="sm"` with `className="text-ui
-  text-foreground justify-start px-2 -mx-2 w-full"`. It shows the glyph or dot
-  plus the value.
-- **Empty value**: "Set status" in `text-muted-foreground`, with its glyph in
-  fg-faint.
-- **Read-only value**: plain text with a 12px `Lock` and a tooltip naming the
-  missing permission ("Needs write access to octo/hushbox").
+- **Set values only.** Everything empty collapses into one wrapping row of add
+  buttons ("Status", "Assignees") under the list.
+- Order: the project's fields, then the issue's own (assignees, labels,
+  milestone), then Repository and **Also in** (the item's other projects).
+- The peek and the wide page show the whole list. Only a narrow page (§6.1)
+  folds it to a one-line summary with "All properties", so the text starts near
+  the top.
+- **Read-only values** are plain text with no hover or edit affordance.
 
 | Field | Editor |
 |---|---|
@@ -609,15 +573,14 @@ Row: `grid grid-cols-[88px_1fr] items-center min-h-8`.
 | Date | `Popover` + `Calendar` (Today and Clear in the footer) |
 | Number, text | inline `Input h-7` in place of the button (↵/blur saves, Esc reverts) |
 
-The section split shows which edits stay in this project and which change the
-shared issue (scenario 2).
-
 ### 6.3 Main column
 
 - **Title**: overlay or full-island mode uses `text-heading font-[475]
   tracking-tight`. Docked mode, beside the page's own `text-heading`, uses
   `text-title font-[475]` so the two don't compete. Click to edit in place (an
   autosizing `Textarea` with identical metrics); ↵ saves, Esc reverts.
+- **Empty blocks don't render.** No sub-issues, relations or pull requests means
+  no heading: one row of add buttons covers them all.
 - **Description**: rendered with `GithubMarkdown`. A pencil (`Button ghost
   icon-xs`, in a reserved slot, revealed on hover/focus) swaps in a `ComposeBox`
   of the same width.
@@ -654,7 +617,8 @@ A `Card variant="surface"` + `SectionHeader` "Projects" (replacing today's
 `<details>`). Each membership row: `SquareKanban` 14px, project title
 (`text-ui`, link to the item in that project), and the Status as a glyph +
 label ghost button (picker). The header's picker adds the issue to a project
-(`addProjectV2ItemById`).
+(`addProjectV2ItemById`). A failed load offers Try again; a refused status change
+rolls back and says why.
 
 ## 7. Selection and bulk edits
 
@@ -669,7 +633,8 @@ List and Board.
   selected items' repos' labels and people, each tagged with its repo when names
   collide. Applying writes per repo. Items whose repo doesn't have the value are
   skipped and named in the result notice ("Applied to 5 · skipped 2 in
-  hushbox-cli · Undo"). Drafts take only assignees.
+  hushbox-cli · Undo"). Drafts are skipped too: Githut doesn't edit a draft's
+  assignees yet, though GitHub allows it.
 
 ## 8. Settings
 
@@ -680,13 +645,14 @@ nav (`w-44`, sidebar-row recipe: `h-7 rounded-md px-2 text-ui`, current
 
 | Section | Contents (all written in Githut) |
 |---|---|
-| General | Title, Short description, README (`ComposeBox`), Visibility (`Switch`, confirm), Template (`Switch`), Close / Reopen |
-| Fields | One row per field: type icon, name (inline rename), type, `⋯` (Rename, Delete + confirm). `+ New field` takes a name and type. Single-select options are reorderable rows with a swatch picker (the 8 option tokens), a name and a description (`updateProjectV2Field singleSelectOptions`). |
-| Iterations | Start date, duration, and the iteration list (title, dates, add, remove, and breaks) via `updateProjectV2Field iterationConfiguration` |
-| Repositories | Linked repos with `RepoMark`. Link uses a picker; Unlink asks to confirm. |
-| Access | Collaborators and teams with role pickers (Read / Write / Admin) and Add people (`updateProjectV2Collaborators`) |
-| Workflows | Name, enabled state and Delete. Rule editing has no API, so each row has `Edit on GitHub ↗`. |
-| Danger zone | Delete project: an `AlertDialog` where you type the title to confirm |
+| General | Title, short description, README, visibility (confirmed), template |
+| Fields | One row per field: name (renamed inline), type, delete (confirmed). A row opens to its options or iterations, which can be added, renamed, reordered or deleted. `New field` takes a name and type. |
+| Repositories | Linked repositories. Link uses a picker; Unlink asks first. |
+| On GitHub | The one place that links out: people and access, insights, workflow rules, and the workflow list with its on/off state |
+| Close or delete | Close or reopen the project; Delete asks first |
+
+Options and iterations are always saved with their ids, all of them, so a rename
+never clears the values that items hold.
 
 Saves are per field and optimistic. After GitHub confirms, a quiet `Check` fades
 in for 120ms beside the field, holds 1.2s, then fades out over 120ms. For
@@ -704,14 +670,15 @@ needed.
   first visible row's key (§11).
 - **Refresh**: cached content shows immediately and refreshes silently, like
   the issue lists.
-- **Empty view**: the empty-state pattern ("No items in this view") with the
-  composer open. If filters are active, "No items match" + `Clear filters`
-  (link button).
-- **Errors**: when a load fails with nothing cached, the empty-state pattern +
-  Retry. A missing `project` scope shows "Githut needs permission to read your
-  projects" + `Authorize` (default), which re-runs OAuth with the scope.
-- **Offline**: the existing connectivity tooltip (`useCanMutate`). Read-only
-  roles get their own wording (§3).
+- **Empty view**: `EmptyState`, with Clear filters when a filter hides everything.
+- **Errors**: `ErrorState` with a retry. Every failure goes through
+  `data/errors.ts` (`explain`), so a missing scope, a lost connection, a rate
+  limit and a refused permission each say what to do.
+- **A filter GitHub can't evaluate** shows an error, never a wrong list.
+- **Read-only**: a "Read only" badge, and no edit affordance that would fail.
+- **Writes**: patch the cache, send, and on failure put back only what that
+  write changed, with a notice. Labels and assignees are sent as adds and
+  removes, never as a full list, because the loaded list can be partial.
 - **Rate limit**: the existing notice. Edits queue Retry instead of failing
   silently.
 
@@ -728,7 +695,7 @@ needed.
 | List keys | `useListNavigation` | Take an optional controller `{count, index, setIndex, scrollToIndex}` for virtual lists. With no controller it keeps today's DOM path. |
 | Stable order | `useStableList` / `holdGroupItems` | Add `commit(key)` (your edits update the held snapshot at once), `pin(key)` for the departure hold, a held-elsewhere exclusion so no key renders twice, and release (on pointerleave only, never on a timer) with FLIP for visible movers (§11). The issue lists get the duplicate fix too. |
 | Selection, bulk bar | `SelectionRoot`, `BulkRowCheckbox`, `FloatingActionBar`, `BarAction` | Numeric `databaseId` keys need no change. `FloatingActionBar` gains an optional `anchorRef` that centres it on an element (the canvas) instead of the viewport. The project bar composes `BarAction`s; `BulkActionBar` stays the issues/PRs composition. |
-| Sidebar cards | `Card` | Add `variant="surface"` (`bg-muted/60 rounded-lg`) and move the base `border shadow-sm` into the variants that keep it, so `surface` has neither. The issue sidebar switches to `surface`. Comment and profile cards (`muted`) render exactly as before. |
+| Sidebar cards (issue sidebar only; the item panel has none) | `Card` | Add `variant="surface"` (`bg-muted/60 rounded-lg`) and move the base `border shadow-sm` into the variants that keep it, so `surface` has neither. The issue sidebar switches to `surface`. Comment and profile cards (`muted`) render exactly as before. |
 | Pickers | `SidebarPicker` | Add `quickKeys` (`1–9` selects the nth item) and `groups` (headed sections, e.g. Draft / Linked repos / All repos). |
 | Section headers | `IssueSidebar`'s `SectionHeader` | Move it to `components/ui/SectionHeader` and use it from both, fixing its banned `text-xs`. The title becomes `text-caption font-medium text-muted-foreground`; the empty text becomes `text-ui text-muted-foreground`. |
 | Health pill | `StatusPill` | Add `health-*` variants. |
@@ -738,8 +705,8 @@ needed.
 
 Components with no app-wide counterpart, in `features/projects/components/`:
 `ProjectStatusIcon`, `PriorityIcon`, `PropertyChip`, `ItemRow`, `BoardLane`,
-`BoardCard`, `RoadmapCanvas`, `ItemPanel`, `ItemComposer`, `ProjectHeader`,
-`ProjectSettingsDialog`. None of them restyles a primitive.
+`BoardCard`, `RoadmapView`, `ItemPanel`, `ItemProperties`, `ItemRelations`,
+`Composer`, `ProjectHeader`, `ProjectSettings`, `DirectorySkeleton`. None of them restyles a primitive.
 
 ## 11. Motion
 
@@ -934,9 +901,16 @@ The writes Githut uses, all confirmed in the live GraphQL schema:
   `addBlockedBy`, `removeBlockedBy`, plus the existing issue REST and GraphQL
   edits.
 
-Not writable, so handled on the device or on GitHub: view grouping, sort,
-column visibility and swimlanes (saved on this device), and workflow rules
-(`Edit on GitHub ↗`).
+Not writable, so handled on the device or on GitHub: view grouping, sort and
+swimlanes (saved on this device), column limits (this device), and workflow rules
+and insights (links to GitHub). `updateProjectV2Collaborators` can write access
+but nothing reads the current list, so access also opens on GitHub. A view's
+slice field isn't in the API at all.
+
+Filter rules Githut reproduces, so a saved view shows the same items as GitHub:
+commas are OR and terms are AND; drafts count as open issues; `*` is a wildcard;
+`last-updated:14days` means *not* updated since; dates take `@today-7d` style
+offsets. Free text and anything else unknown is sent to GitHub, never guessed.
 
 ## 15. DESIGN.md amendments (merged with the implementation)
 
@@ -949,8 +923,8 @@ column visibility and swimlanes (saved on this device), and workflow rules
    keep the two-line row.
 3. **Option colors.** `--color-option-*`, derived from status tokens (§4).
 4. **Docked pane.** An in-island right pane (item panel) that docks beside the
-   canvas at ≥ 1100px and overlays below it, same surface with an island-edge
-   hairline and no shadow.
+   canvas at ≥ 960px, same surface with an island-edge hairline and no shadow.
+   Narrower, it overlays the canvas with a shadow.
 5. **SubTabs** becomes the shared sub-tab component (§10). Its recipe is
    already `PrSubTabs`': ghost button, active `bg-muted`, no indicator. The
    Brand table's "sub-tab indicator" entry is removed, since no sub-tab has one.

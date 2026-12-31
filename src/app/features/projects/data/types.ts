@@ -57,7 +57,11 @@ export type FieldType =
   | "NUMBER"
   | "DATE"
   | "SINGLE_SELECT"
-  | "ITERATION";
+  | "ITERATION"
+  | "CREATED"
+  | "UPDATED"
+  | "CLOSED"
+  | "MULTI_SELECT";
 
 export type OptionColor =
   | "GRAY"
@@ -156,9 +160,17 @@ export interface ItemContent {
   repository: RepoRef | null;
   assignees: Person[];
   labels: Label[];
+  /** Labels on the issue beyond the ones loaded in `labels`. */
+  moreLabels: number;
   milestone: { id: string; title: string; dueOn: string | null } | null;
   subIssues: { total: number; completed: number } | null;
-  linkedPrs: { number: number; state: "OPEN" | "CLOSED" | "MERGED"; isDraft: boolean }[];
+  linkedPrs: {
+    number: number;
+    state: "OPEN" | "CLOSED" | "MERGED";
+    isDraft: boolean;
+    /** owner/name; the PR can live in another repository than the issue. */
+    repository: string;
+  }[];
   viewerCanUpdate: boolean;
   updatedAt: string;
 }
@@ -169,6 +181,7 @@ export type FieldValue =
   | { kind: "number"; number: number }
   | { kind: "date"; date: string }
   | { kind: "option"; optionId: string }
+  | { kind: "options"; optionIds: string[] }
   | { kind: "iteration"; iterationId: string };
 
 export interface Item {
@@ -193,6 +206,8 @@ export interface ItemsPage {
 export interface ItemDetail {
   id: string;
   body: string;
+  /** The issue this one is a sub-issue of. */
+  parent: RelatedIssue | null;
   /** Sub-issues of an issue. */
   subIssues: {
     id: string;
