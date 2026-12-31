@@ -157,7 +157,7 @@ export const ItemRow = memo(function ItemRow({
       {!restricted && bulk && (
         <BulkRowCheckbox
           number={item.key}
-          label={`Select ${itemIdentifier(c, projectOwner) || c.title}`}
+          label={`Select ${`${itemIdentifier(c, projectOwner)} ${c.title}`.trim()}`}
           tabbable={false}
           // Phone: the gutter appears once selecting (enter from the row's menu).
           className={bulk.active ? undefined : "@max-[480px]/canvas:hidden"}

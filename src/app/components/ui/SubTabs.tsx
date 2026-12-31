@@ -55,7 +55,8 @@ export function SubTabs({
     <nav aria-label={label} className={cn("flex min-w-0 items-center gap-2 py-3", className)}>
       <div
         ref={row}
-        className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]"
+        // The padding leaves room for focus rings, which the scroll box would cut off.
+        className="-m-0.5 flex min-w-0 items-center gap-1 overflow-x-auto p-0.5 [scrollbar-width:none]"
       >
         {tabs.map((t) => {
           const Icon = t.icon;

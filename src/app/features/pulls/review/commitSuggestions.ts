@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { pullsKeys } from "@/app/features/pulls/hooks";
+import { catchUpPr, pullsKeys } from "@/app/features/pulls/hooks";
 import type { PullRequest } from "@/app/features/pulls/schemas";
 import { repoFileQueryOptions } from "@/app/hooks/useRepoFile";
 import { evictETagsForRepo, getGitHubClient } from "@/app/lib/github/client";
@@ -108,6 +108,7 @@ export function useCommitSuggestions(owner: string, repo: string, pr: PullReques
           pullsKeys.mergeStatus(owner, repo, number),
         ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
       );
+      catchUpPr(queryClient, owner, repo, number);
     },
   });
 }

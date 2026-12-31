@@ -309,7 +309,7 @@ function ReleaseForm({
               defaultBranch={defaultBranch}
               kinds={["branch"]}
               onChange={(ref) => set({ target: ref })}
-              className="max-w-full self-start"
+              className="w-fit! max-w-full self-start"
             />
           </Field>
         )}

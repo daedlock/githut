@@ -56,6 +56,9 @@ export const LAYOUT_LABEL: Record<Layout, string> = {
 };
 const LAYOUTS: Layout[] = ["TABLE_LAYOUT", "BOARD_LAYOUT", "ROADMAP_LAYOUT"];
 
+/** The view being named after it was made: opening it can mount these tabs afresh. */
+let newViewId: string | null = null;
+
 export function ViewTabs({
   views,
   activeKey,
@@ -84,7 +87,15 @@ export function ViewTabs({
   onDelete: (view: View) => void;
   onCopyLink: (view: View) => void;
 }) {
-  const [renaming, setRenaming] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(newViewId);
+  // The menu holds focus until it has closed, so the name field waits for that.
+  const renameAfterMenu = useRef<string | null>(null);
+  const onMenuClosed = (e: Event) => {
+    if (!renameAfterMenu.current) return;
+    e.preventDefault();
+    setRenaming(renameAfterMenu.current);
+    renameAfterMenu.current = null;
+  };
 
   const viewMenu = (v: View, kind: "context" | "dropdown") => {
     const Item = kind === "context" ? ContextMenuItem : DropdownMenuItem;
@@ -96,7 +107,11 @@ export function ViewTabs({
       <>
         {canEdit && (
           <>
-            <Item onSelect={() => setRenaming(v.id)}>
+            <Item
+              onSelect={() => {
+                renameAfterMenu.current = v.id;
+              }}
+            >
               <Pencil />
               Rename
             </Item>
@@ -176,6 +191,7 @@ export function ViewTabs({
                 <RenameInput
                   initial={v.name}
                   onDone={(name) => {
+                    newViewId = null;
                     setRenaming(null);
                     if (name && name !== v.name) onRename(v, name);
                   }}
@@ -199,7 +215,9 @@ export function ViewTabs({
             wrap: (tab: React.ReactNode) => (
               <ContextMenu>
                 <ContextMenuTrigger asChild>{tab}</ContextMenuTrigger>
-                <ContextMenuContent className="w-48">{viewMenu(v, "context")}</ContextMenuContent>
+                <ContextMenuContent className="w-48" onCloseAutoFocus={onMenuClosed}>
+                  {viewMenu(v, "context")}
+                </ContextMenuContent>
               </ContextMenu>
             ),
             menu: (
@@ -219,7 +237,7 @@ export function ViewTabs({
                   </TooltipTrigger>
                   <TooltipContent>View actions</TooltipContent>
                 </Tooltip>
-                <DropdownMenuContent align="start" className="w-48">
+                <DropdownMenuContent align="start" className="w-48" onCloseAutoFocus={onMenuClosed}>
                   {viewMenu(v, "dropdown")}
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -248,7 +266,9 @@ export function ViewTabs({
                     key={l}
                     onSelect={async () => {
                       const view = await onCreate(l);
-                      if (view) setRenaming(view.id);
+                      if (!view) return;
+                      newViewId = view.id;
+                      setRenaming(view.id);
                     }}
                   >
                     <I />

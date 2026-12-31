@@ -5,6 +5,7 @@
  */
 import type { QueryClient } from "@tanstack/react-query";
 import { snapshotWriter } from "./persist";
+import type { Item } from "./types";
 
 // ─── Order ──────────────────────────────────────────────────────────────────
 
@@ -163,4 +164,56 @@ export async function track<T>(
 export async function writesSettled(qc: QueryClient, projectId: string) {
   const a = activityOf(qc, projectId);
   while (a.pending) await new Promise<void>((resolve) => a.waiting.push(resolve));
+}
+
+// ─── Moves between lists ────────────────────────────────────────────────────
+
+/** GitHub's lists show an archive, restore or removal some seconds late. */
+const LAG_MS = 15_000;
+
+interface Move {
+  projectId: string;
+  /** The list the item is in now; null once it left the project. */
+  archived: boolean | null;
+  item?: Item;
+  until: number;
+}
+const moves = new WeakMap<QueryClient, Map<string, Move>>();
+const movesOf = (qc: QueryClient) => {
+  const m = moves.get(qc) ?? new Map<string, Move>();
+  moves.set(qc, m);
+  return m;
+};
+
+/** Note which list an item went to, for refreshes GitHub answers too early. */
+export function noteMove(
+  qc: QueryClient,
+  projectId: string,
+  id: string,
+  archived: boolean | null,
+  item?: Item,
+) {
+  movesOf(qc).set(id, { projectId, archived, item, until: Date.now() + LAG_MS });
+}
+
+/** A list as GitHub just answered, with the recent moves it doesn't show yet. */
+export function withMoves(
+  qc: QueryClient,
+  projectId: string,
+  archived: boolean,
+  items: Item[],
+  shown: Item[],
+) {
+  const recent = movesOf(qc);
+  let out = items;
+  for (const [id, move] of recent) {
+    if (move.until < Date.now()) recent.delete(id);
+    else if (move.projectId !== projectId) continue;
+    else if (move.archived !== archived) out = out.filter((i) => i.id !== id);
+    else if (!out.some((i) => i.id === id)) {
+      const item = shown.find((i) => i.id === id) ?? move.item;
+      if (item) out = [...out, item];
+    }
+  }
+  return out;
 }

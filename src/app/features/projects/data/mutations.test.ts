@@ -229,6 +229,30 @@ test("archiving some of a batch keeps the refused ones in place", async () => {
   expect(list(qc).map((i) => i.id)).toEqual(["b", "c"]);
 });
 
+test("an archived item stays moved when GitHub's list is still the old one", async () => {
+  fail = () => false;
+  const [a, b] = [issue("lag-a"), issue("lag-b")];
+  const qc = seed([a, b]);
+  qc.setQueryData(projectKeys.items("P", true), { items: [], totalCount: 0, complete: true });
+  const undo = await archiveWrite(qc, "P", ["lag-a"]);
+  const archived = () =>
+    qc.getQueryData<{ items: Item[] }>(projectKeys.items("P", true))!.items.map((i) => i.id);
+  expect(archived()).toEqual(["lag-a"]);
+  const refresh = async (on: boolean, answer: Item[]) => {
+    pages.length = 0;
+    const read = qc.fetchQuery(itemsQuery(qc, "P", on));
+    await tick();
+    pages[0]!(answer);
+    return (await read).items.map((i) => i.id);
+  };
+  expect(await refresh(false, [a, b])).toEqual(["lag-b"]);
+  expect(await refresh(true, [])).toEqual(["lag-a"]);
+  await undo();
+  expect(archived()).toEqual([]);
+  expect(await refresh(false, [b])).toContain("lag-a");
+  expect(await refresh(true, [a])).toEqual([]);
+});
+
 test("a failed remove puts the item back where it was", async () => {
   const qc = seed([issue("a"), issue("b"), issue("c")]);
   fail = () => true;

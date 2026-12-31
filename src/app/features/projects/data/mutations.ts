@@ -19,7 +19,7 @@ import type {
   ProjectMeta,
   View,
 } from "./types";
-import { inOrder, openSlot, track, watchWrites, writing } from "./writeQueue";
+import { inOrder, noteMove, openSlot, track, watchWrites, writing } from "./writeQueue";
 
 export { errorText } from "./errors";
 
@@ -323,8 +323,9 @@ export async function archiveWrite(
   const from = projectKeys.items(projectId, !archived);
   const to = projectKeys.items(projectId, archived);
   const before = qc.getQueryData<ItemsData>(from)?.items ?? [];
-  const patch = (fn: (items: Item[]) => Item[]) =>
-    qc.setQueryData<ItemsData>(from, (d) => (d ? { ...d, items: fn(d.items) } : d));
+  const patchList = (key: typeof from, fn: (items: Item[]) => Item[]) =>
+    qc.setQueryData<ItemsData>(key, (d) => (d ? { ...d, items: fn(d.items) } : d));
+  const patch = (fn: (items: Item[]) => Item[]) => patchList(from, fn);
   const run = async (ids: string[], on: boolean) => {
     const results = await track(qc, [projectId], () => send(ids, on), someFailed);
     const done = ids.filter((_, n) => results[n]!.status === "fulfilled");
@@ -335,14 +336,31 @@ export async function archiveWrite(
     const take = (items: Item[]) => items.filter((i) => !set.has(i.id));
     const back = (which: ReadonlySet<string>) => (items: Item[]) => putBack(items, before, which);
     patch(on ? take : back(set));
+    const moved = before
+      .filter((i) => set.has(i.id))
+      .map((i) => ({ ...i, isArchived: on ? archived : !archived }));
     const results = await Promise.allSettled(
       ids.map((id) => inOrder(id, () => api.archiveItem(projectId, id, on ? archived : !archived))),
     );
     const failed = new Set(ids.filter((_, n) => results[n]!.status === "rejected"));
     if (failed.size) patch(on ? back(failed) : (items) => items.filter((i) => !failed.has(i.id)));
-    const done = ids.length - failed.size;
-    bumpArchived(qc, projectId, (on === archived ? 1 : -1) * done);
-    if (done) void qc.invalidateQueries({ queryKey: to });
+    const done = ids.filter((id) => !failed.has(id));
+    for (const id of done)
+      noteMove(
+        qc,
+        projectId,
+        id,
+        on ? archived : !archived,
+        moved.find((i) => i.id === id),
+      );
+    // The other list: shown at once if it is loaded, and read again when opened.
+    const arrived = moved.filter((i) => !failed.has(i.id));
+    patchList(to, (items) => [
+      ...items.filter((i) => !done.includes(i.id)),
+      ...(on ? arrived : []),
+    ]);
+    bumpArchived(qc, projectId, (on === archived ? 1 : -1) * done.length);
+    if (done.length) void qc.invalidateQueries({ queryKey: to });
     return results;
   };
   await run(itemIds, true);
@@ -390,6 +408,7 @@ export async function removeWrite(
       );
       const failed = new Set(itemIds.filter((_, n) => settled[n]!.status === "rejected"));
       if (failed.size) patchItems(qc, projectId, (items) => putBack(items, before, failed));
+      for (const id of itemIds) if (!failed.has(id)) noteMove(qc, projectId, id, null);
       return settled;
     },
     someFailed,

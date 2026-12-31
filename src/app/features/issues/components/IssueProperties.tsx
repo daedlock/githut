@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { GitBranch, Plus, X } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { Button } from "@/app/components/ui/button";
 import {
   DropdownMenu,
@@ -312,6 +312,7 @@ export function AddSubIssue({
 }) {
   const relate = useRelateIssue(owner, repo, number);
   const [picking, setPicking] = useState(false);
+  const pickNext = useRef(false);
   return (
     <span className="relative inline-flex">
       <DropdownMenu>
@@ -319,8 +320,13 @@ export function AddSubIssue({
         <DropdownMenuContent
           align="end"
           className="min-w-44"
-          // Focus moves on to the picker, not back to the button.
-          onCloseAutoFocus={(e) => picking && e.preventDefault()}
+          // The picker opens once the menu is gone: a closing menu would dismiss it.
+          onCloseAutoFocus={(e) => {
+            if (!pickNext.current) return;
+            pickNext.current = false;
+            e.preventDefault();
+            setPicking(true);
+          }}
         >
           <DropdownMenuItem asChild>
             <Link
@@ -331,7 +337,11 @@ export function AddSubIssue({
               Create a sub-issue
             </Link>
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => setPicking(true)}>
+          <DropdownMenuItem
+            onSelect={() => {
+              pickNext.current = true;
+            }}
+          >
             Add an existing issue
           </DropdownMenuItem>
         </DropdownMenuContent>

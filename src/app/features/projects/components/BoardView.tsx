@@ -1051,7 +1051,7 @@ const SortableCard = memo(function SortableCard({
   focused: boolean;
 }) {
   const disabled = !props.canEdit || item.content.type === "Redacted";
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: item.id,
     disabled,
     transition: props.reduced ? null : { duration: DURATION.base, easing: EASE_CSS },
@@ -1070,7 +1070,6 @@ const SortableCard = memo(function SortableCard({
         contentVisibility: isDragging ? undefined : "auto",
         containIntrinsicSize: "auto 96px",
       }}
-      {...attributes}
       {...listeners}
       tabIndex={-1}
       {...(restricted ? {} : bulk?.rowProps)}
@@ -1080,10 +1079,10 @@ const SortableCard = memo(function SortableCard({
       )}
     >
       {!restricted && bulk && (
-        <div className="[&>div]:top-2 [&>div]:left-2">
+        <div className="[&>div]:top-3 [&>div]:left-3">
           <BulkRowCheckbox
             number={item.key}
-            label={`Select ${itemIdentifier(item.content, props.config.projectOwner) || item.content.title}`}
+            label={`Select ${`${itemIdentifier(item.content, props.config.projectOwner)} ${item.content.title}`.trim()}`}
           />
         </div>
       )}
@@ -1094,6 +1093,7 @@ const SortableCard = memo(function SortableCard({
             config={props.config}
             focused={focused}
             selected={!!bulk?.selected}
+            selecting={!restricted && !!bulk?.active}
             current={props.panelItemId === item.id}
             departing={props.departing.get(item.id)}
           />
@@ -1109,6 +1109,7 @@ const CardBody = memo(function CardBody({
   config,
   focused,
   selected,
+  selecting,
   current,
   departing,
   overlay,
@@ -1117,6 +1118,8 @@ const CardBody = memo(function CardBody({
   config: RowConfig;
   focused?: boolean;
   selected?: boolean;
+  /** Some card is selected, so every card shows its checkbox. */
+  selecting?: boolean;
   current?: boolean;
   departing?: string;
   overlay?: boolean;
@@ -1135,7 +1138,15 @@ const CardBody = memo(function CardBody({
         overlay && "bg-popover shadow-lg ring-foreground/10",
       )}
     >
-      <div className="flex min-w-0 items-center gap-2">
+      <div
+        className={cn(
+          "flex min-w-0 items-center gap-2",
+          // The checkbox takes the start of this line while it shows.
+          selecting
+            ? "pl-6"
+            : "group-hover/bulk:pl-6 group-focus-within/bulk:pl-6 [@media(hover:none)]:group-data-bulk-row/bulk:pl-6",
+        )}
+      >
         {restricted ? (
           <span className="flex items-center gap-1 text-caption text-muted-foreground">
             <Lock className="size-3" aria-hidden />

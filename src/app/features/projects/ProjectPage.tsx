@@ -1280,6 +1280,7 @@ export function ProjectPage({
 
   async function restoreSelected(targets: Item[]) {
     const show = await fadeOut(targets.map((t) => t.id));
+    stable.commit(targets.map((t) => t.id));
     const done = await attempt("Couldn't restore", () =>
       archiveItems(
         targets.map((t) => t.id),
@@ -1297,6 +1298,7 @@ export function ProjectPage({
 
   async function archiveSelected(targets: Item[]) {
     const show = await fadeOut(targets.map((t) => t.id));
+    stable.commit(targets.map((t) => t.id));
     arm();
     try {
       const undo = await archiveItems(targets.map((t) => t.id));
@@ -1342,6 +1344,7 @@ export function ProjectPage({
     };
     return async () => {
       const show = await fadeOut(left.map((t) => t.id));
+      stable.commit(left.map((t) => t.id));
       arm();
       try {
         const undo = await removeItems(left.map((t) => t.id));

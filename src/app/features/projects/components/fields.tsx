@@ -160,6 +160,11 @@ export function OptionPicker({
       ariaLabel={`Set ${field.name}`}
       placeholder={`${field.name}…`}
       items={items}
+      emptyText={
+        items.length === 0
+          ? `${field.name} has no values yet. Add them in Project settings.`
+          : undefined
+      }
       selectedIds={selected}
       mixedIds={mixedIds}
       closeOnSelect

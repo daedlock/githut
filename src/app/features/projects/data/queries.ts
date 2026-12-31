@@ -24,7 +24,7 @@ import {
 } from "./api";
 import { persisted, restore } from "./persist";
 import type { Item, OwnerKind, ProjectMeta, ProjectSummary } from "./types";
-import { writesSettled } from "./writeQueue";
+import { withMoves, writesSettled } from "./writeQueue";
 
 export const projectKeys = {
   all: ["projects"] as const,
@@ -148,7 +148,10 @@ export const itemsQuery = (qc: QueryClient, projectId: string, archived = false)
           qc.setQueryData<ItemsData>(key, published);
         }
       }
-      return { items, totalCount, complete: true } satisfies ItemsData;
+      const shown = qc.getQueryData<ItemsData>(key)?.items ?? [];
+      const current = withMoves(qc, projectId, archived, items, shown);
+      totalCount += current.length - items.length;
+      return { items: current, totalCount, complete: true } satisfies ItemsData;
     }),
   });
 };

@@ -561,7 +561,8 @@ function Iterations({
   onDelete: (it: Iteration) => void;
 }) {
   const [allFinished, setAllFinished] = useState(false);
-  const duration = field.configuration?.duration ?? 14;
+  // GitHub says 0 for a field that has never had an iteration.
+  const duration = field.configuration?.duration || 14;
   const finished = list.filter((it) => phase(it) === "Finished");
   const shown = allFinished ? list : list.filter((it) => !finished.includes(it));
   return (

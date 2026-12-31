@@ -58,7 +58,7 @@ export async function saveIterations(
   await api.updateField(field.id, {
     iterationConfiguration: {
       startDate: iterations[0]?.startDate ?? new Date().toISOString().slice(0, 10),
-      duration: live.configuration?.duration ?? field.configuration?.duration ?? 14,
+      duration: live.configuration?.duration || field.configuration?.duration || 14,
       iterations: iterations.map((it) => ({
         ...sentId(it.id),
         title: it.title,

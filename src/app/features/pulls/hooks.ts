@@ -1286,8 +1286,27 @@ export function useMergePr(owner: string, repo: string, number: number) {
         queryClient.invalidateQueries({ queryKey: pullsKeys.timeline(owner, repo, number) }),
         invalidatePrLists(queryClient, owner, repo),
       ]);
+      catchUpPr(queryClient, owner, repo, number);
     },
   });
+}
+
+/**
+ * GitHub answers a merge or a new commit before its own pages know about it: the
+ * timeline misses the commit and the branch can't be deleted yet. Look again.
+ */
+export function catchUpPr(queryClient: QueryClient, owner: string, repo: string, number: number) {
+  for (const delay of [2_000, 6_000]) {
+    setTimeout(() => {
+      for (const queryKey of [
+        pullsKeys.detail(owner, repo, number),
+        pullsKeys.mergeStatus(owner, repo, number),
+        pullsKeys.commits(owner, repo, number),
+        pullsKeys.timeline(owner, repo, number),
+      ])
+        void queryClient.invalidateQueries({ queryKey });
+    }, delay);
+  }
 }
 
 export function useSetPrAutoMerge(owner: string, repo: string, number: number) {
@@ -1902,7 +1921,7 @@ export function useUpdatePr(owner: string, repo: string, number: number) {
     onError: (_err, _vars, ctx) => {
       if (ctx?.prev) queryClient.setQueryData(ctx.key, ctx.prev);
     },
-    onSuccess: async (updated, vars) => {
+    onSuccess: (updated, vars) => {
       queryClient.setQueryData(pullsKeys.detail(owner, repo, number), updated);
       // The description can link issues; a new base changes the whole comparison.
       const stale: (readonly unknown[])[] = [
@@ -1917,12 +1936,10 @@ export function useUpdatePr(owner: string, repo: string, number: number) {
           pullsKeys.commits(owner, repo, number),
         );
       }
-      await Promise.all([
-        ...stale.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
-        vars.title !== undefined || vars.base !== undefined
-          ? invalidatePrLists(queryClient, owner, repo)
-          : undefined,
-      ]);
+      // The answer is already showing, so the editor needn't wait for these.
+      for (const queryKey of stale) void queryClient.invalidateQueries({ queryKey });
+      if (vars.title !== undefined || vars.base !== undefined)
+        void invalidatePrLists(queryClient, owner, repo);
     },
   });
 }
