@@ -52,12 +52,10 @@ describe("proxyGitHubImage", () => {
     expect(proxyGitHubImage(url)).toBe(url);
   });
 
-  test("routes GitHub hosts through the worker proxy with the token", () => {
+  test("routes GitHub hosts through the worker proxy, keeping the token out of the address", () => {
     useAuthStore.setState({ token: "tok" });
     const url = "https://raw.githubusercontent.com/acme/app/main/logo.png";
-    expect(proxyGitHubImage(url)).toBe(
-      `/api/github-image?url=${encodeURIComponent(url)}&token=tok`,
-    );
+    expect(proxyGitHubImage(url)).toBe(`/api/github-image?url=${encodeURIComponent(url)}`);
     expect(proxyGitHubImage("https://example.com/a.png")).toBe("https://example.com/a.png");
   });
 });

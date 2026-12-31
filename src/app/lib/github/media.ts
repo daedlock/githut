@@ -100,8 +100,26 @@ export function githubBlobUrl(owner: string, repo: string, ref: string, path: st
 }
 
 /**
+ * Gives the media proxy the session token. A cookie only that path receives,
+ * and only from our own pages, so a copied image address carries no token.
+ */
+export function syncMediaCookie(token: string | null): void {
+  if (typeof document === "undefined" || typeof location === "undefined") return;
+  const secure = location.protocol === "https:" ? "; Secure" : "";
+  const value = token ? encodeURIComponent(token) : "";
+  const life = token ? "" : "; Max-Age=0";
+  // biome-ignore lint/suspicious/noDocumentCookie: an <img> asks for its bytes before the async Cookie Store API could answer
+  document.cookie = `githut_media=${value}; Path=/api/github-image; SameSite=Strict${secure}${life}`;
+}
+
+syncMediaCookie(useAuthStore.getState().token);
+useAuthStore.subscribe((state, previous) => {
+  if (state.token !== previous.token) syncMediaCookie(state.token);
+});
+
+/**
  * Media elements can't send an Authorization header, so GitHub-hosted assets
- * are routed through the worker proxy with the session token when one exists.
+ * are routed through the worker proxy, which reads the session's cookie.
  * Non-GitHub URLs and anonymous sessions pass through untouched.
  */
 export function proxyGitHubImage(src: string): string {
@@ -112,7 +130,6 @@ export function proxyGitHubImage(src: string): string {
   } catch {
     return src;
   }
-  const token = useAuthStore.getState().token;
-  if (!token) return src;
-  return `/api/github-image?url=${encodeURIComponent(src)}&token=${encodeURIComponent(token)}`;
+  if (!useAuthStore.getState().token) return src;
+  return `/api/github-image?url=${encodeURIComponent(src)}`;
 }

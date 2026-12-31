@@ -3,7 +3,7 @@ import { onlineManager } from "@tanstack/react-query";
 import { useAuthStore } from "@/app/stores/auth";
 import { getGitHubClient } from "./github/client";
 import { queryClient } from "./query";
-import { resumeSession } from "./session";
+import { followOtherWindows, resumeSession } from "./session";
 
 const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
 
@@ -74,4 +74,52 @@ test("offline mutations fail before optimistic changes and never run on reconnec
   await queryClient.resumePausedMutations();
   expect(changes).toBe(0);
   expect(sends).toBe(0);
+});
+
+test("a sign-out in another window is followed, not undone", () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const saved = new Map<string, string>();
+  const location = { href: "/" };
+  let notify: (e: StorageEvent) => void = () => {};
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => saved.set(key, value),
+      removeItem: (key: string) => saved.delete(key),
+    },
+  });
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      location,
+      addEventListener: (_: string, listener: typeof notify) => {
+        notify = listener;
+      },
+      removeEventListener: () => {},
+    },
+  });
+  try {
+    useAuthStore.getState().setToken("mine", 1);
+    const signedOut = JSON.stringify({ state: { token: null, accountId: null }, version: 0 });
+    saved.set("githut.auth", signedOut);
+    // A `/user` answer that lands before the event must not save the token again.
+    useAuthStore.getState().verifyAccount("mine", 1);
+    expect(saved.get("githut.auth")).toBe(signedOut);
+
+    const stop = followOtherWindows();
+    notify({ key: "githut.auth", newValue: signedOut } as StorageEvent);
+    stop();
+    expect(useAuthStore.getState().token).toBeNull();
+    expect(location.href).toBe("/login");
+  } finally {
+    for (const [key, d] of [
+      ["localStorage", original],
+      ["window", originalWindow],
+    ] as const) {
+      if (d) Object.defineProperty(globalThis, key, d);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
 });

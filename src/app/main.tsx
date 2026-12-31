@@ -6,7 +6,7 @@ import { NotFound } from "@/app/components/NotFound";
 import { TabHost } from "@/app/components/shell/TabHost";
 import { bootstrapAuthFromHash } from "@/app/lib/auth";
 import { queryClient } from "@/app/lib/query";
-import { listenForSignIn } from "@/app/lib/session";
+import { followOtherWindows, listenForSignIn } from "@/app/lib/session";
 import { setTabRouterFactory, startBrowserSync } from "@/app/lib/tabRouters";
 import { useAuthStore } from "@/app/stores/auth";
 import {
@@ -85,6 +85,7 @@ if (authStart === "handoff") {
 } else {
   startBrowserSync();
   listenForSignIn();
+  followOtherWindows();
   createRoot(rootEl).render(
     <StrictMode>
       <QueryClientProvider client={queryClient}>

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { useAuthStore } from "@/app/stores/auth";
-import { bootstrapAuthFromHash } from "./auth";
+import { bootstrapAuthFromHash, startLogin } from "./auth";
 
 const globals = ["window", "history", "sessionStorage", "localStorage"] as const;
 const original = new Map(
@@ -31,7 +31,10 @@ test("an OAuth redirect in this window cannot consume another window's popup mar
   });
   Object.defineProperty(globalThis, "sessionStorage", {
     configurable: true,
-    value: storage({ "githut.oauth_token": "new-token" }),
+    value: storage({
+      "githut.oauth_token": "new-token",
+      "githut.login_pending": String(Date.now()),
+    }),
   });
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
@@ -57,15 +60,21 @@ function browser(url: string) {
     const start = bootstrapAuthFromHash();
     return { start, path: `${location.pathname}${location.search}${location.hash}` };
   };
-  return { first: load(url), load };
+  /** Pressing Sign in, then coming back from GitHub. */
+  const signIn = () => {
+    Object.assign(globalThis.window, { location: { href: "" } });
+    startLogin();
+    return load("/#t=token");
+  };
+  return { first: load(url), load, signIn };
 }
 
 test("signing in returns to the shared link that asked for it", () => {
-  const { first, load } = browser("/octo/app/pull/7?x=1#issuecomment-3");
+  const { first, load, signIn } = browser("/octo/app/pull/7?x=1#issuecomment-3");
   expect(first.start).toBe("none");
   // A failed attempt lands on the login page and must not lose the link.
   expect(load("/login?error=access_denied").start).toBe("none");
-  expect(load("/#t=token")).toEqual({
+  expect(signIn()).toEqual({
     start: "none",
     path: "/octo/app/pull/7?x=1#issuecomment-3",
   });
@@ -74,6 +83,16 @@ test("signing in returns to the shared link that asked for it", () => {
 });
 
 test("signing in from the login page itself restores the workspace", () => {
+  const { signIn } = browser("/login");
+  expect(signIn().start).toBe("redirect");
+});
+
+test("a token nobody here asked for is ignored", () => {
   const { load } = browser("/login");
-  expect(load("/#t=token").start).toBe("redirect");
+  expect(load("/#t=planted")).toEqual({ start: "none", path: "/login?error=bad_state" });
+  expect(useAuthStore.getState().token).toBeNull();
+
+  useAuthStore.getState().setToken("mine");
+  expect(load("/#t=planted")).toEqual({ start: "none", path: "/" });
+  expect(useAuthStore.getState().token).toBe("mine");
 });

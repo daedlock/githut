@@ -1,4 +1,5 @@
 import { type Context, Hono } from "hono";
+import { getCookie } from "hono/cookie";
 import type { Env } from "./env";
 import { fetchGitHubMeta, githubPathFor, injectMeta, isLinkPreviewBot } from "./og";
 import { previewOrigin } from "./previewAuth";
@@ -211,15 +212,15 @@ function untrustedMediaHeaders(type: string | null | undefined): Headers {
 // ─── GitHub image/video proxy ─────────────────────────────────────────────
 //
 // GitHub's user-attachments URLs return 404 without a session cookie.
-// Media elements can't send Authorization headers, so the token comes via
-// query param. Keep the existing endpoint for images and video attachments.
+// Media elements can't send Authorization headers, so the token comes in a
+// SameSite=Strict cookie scoped to this path (see syncMediaCookie). Never in
+// the URL: people copy image addresses.
 
 app.get("/api/github-image", async (c) => {
-  const reqUrl = new URL(c.req.url);
-  const token = reqUrl.searchParams.get("token");
-  const url = reqUrl.searchParams.get("url");
-  if (!token || !url)
-    return c.json({ error: "missing_params", debug: { hasToken: !!token, hasUrl: !!url } }, 400);
+  const token = getCookie(c, "githut_media");
+  const url = c.req.query("url");
+  if (!url) return c.json({ error: "missing_params" }, 400);
+  if (!token) return c.json({ error: "missing_auth" }, 401);
 
   const ALLOWED_HOSTS = [
     "github.com",
@@ -283,7 +284,12 @@ app.get("/api/github-image", async (c) => {
       const svg = renderBadgeSvg(label, status, color);
       return new Response(svg, {
         status: 200,
-        headers: { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=120" },
+        headers: {
+          "Content-Type": "image/svg+xml",
+          "Cache-Control": "private, max-age=120",
+          // The next account on this browser must not get this one's copy.
+          Vary: "Cookie",
+        },
       });
     } catch {
       // Fall through to normal fetch on error
@@ -320,6 +326,7 @@ app.get("/api/github-image", async (c) => {
 function githubAssetResponse(asset: Response): Response {
   const headers = untrustedMediaHeaders(asset.headers.get("Content-Type"));
   headers.set("Cache-Control", "private, max-age=300");
+  headers.set("Vary", "Cookie");
   // Preserve 206/416 and range metadata so native players can seek without
   // downloading the entire recording. Stream the body without buffering it.
   for (const name of ["Accept-Ranges", "Content-Range", "Content-Length"]) {

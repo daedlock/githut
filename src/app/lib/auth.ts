@@ -6,7 +6,9 @@ import { useAuthStore } from "@/app/stores/auth";
 const OAUTH_TOKEN_KEY = "githut.oauth_token";
 /** Stored only in the sign-in popup's sessionStorage, never shared across windows. */
 const REAUTH_PENDING_KEY = "githut.reauth_pending";
-const REAUTH_TTL_MS = 15 * 60 * 1000;
+/** This window started a sign-in; a token that arrives without it is someone else's. */
+const LOGIN_PENDING_KEY = "githut.login_pending";
+const PENDING_TTL_MS = 15 * 60 * 1000;
 /** Same-origin channel the sign-in popup hands its token over on. */
 export const AUTH_CHANNEL = "githut.auth";
 
@@ -46,7 +48,14 @@ export function bootstrapAuthFromHash(): AuthBootstrap {
 
   // The OAuth callback lands on `<origin>/#t=…` whichever window started it.
   // A pending marker means a workspace window opened us as a popup.
-  if (takeReauthPending()) {
+  const login = takePending(LOGIN_PENDING_KEY);
+  const reauth = takePending(REAUTH_PENDING_KEY);
+  // A link to `/#t=…` must not swap the session for the link author's.
+  if (!login && !reauth) {
+    if (!useAuthStore.getState().token) history.replaceState(null, "", "/login?error=bad_state");
+    return "none";
+  }
+  if (reauth) {
     useAuthStore.getState().setToken(token);
     try {
       const channel = new BroadcastChannel(AUTH_CHANNEL);
@@ -66,17 +75,22 @@ export function bootstrapAuthFromHash(): AuthBootstrap {
   return "none";
 }
 
-function takeReauthPending(): boolean {
+function takePending(key: string): boolean {
   try {
-    const at = Number(sessionStorage.getItem(REAUTH_PENDING_KEY));
-    sessionStorage.removeItem(REAUTH_PENDING_KEY);
-    return at > 0 && Date.now() - at < REAUTH_TTL_MS;
+    const at = Number(sessionStorage.getItem(key));
+    sessionStorage.removeItem(key);
+    return at > 0 && Date.now() - at < PENDING_TTL_MS;
   } catch {
     return false;
   }
 }
 
 export function startLogin() {
+  try {
+    sessionStorage.setItem(LOGIN_PENDING_KEY, String(Date.now()));
+  } catch {
+    // Without session storage the token can't be claimed; the login page says so.
+  }
   window.location.href = "/api/auth/login";
 }
 
