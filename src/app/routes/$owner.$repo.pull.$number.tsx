@@ -9,9 +9,9 @@ import { prDetailQueryOptions, useFullPr, usePrReviews } from "@/app/features/pu
 
 export const Route = createFileRoute("/$owner/$repo/pull/$number")({
   parseParams: (raw) => ({ number: Number(raw.number) }),
-  // GitHub's `/pull/:n/files` is our review view.
+  // GitHub's `/pull/:n/files` (now also `/changes`) is our review view.
   beforeLoad: ({ location, params }) => {
-    if (/\/files\/?$/.test(location.pathname))
+    if (/\/(?:files|changes)\/?$/.test(location.pathname))
       throw redirect({ to: "/$owner/$repo/pr/$number", params, replace: true });
   },
   loader: ({ context, params }) => {
@@ -66,7 +66,13 @@ function PrDetailLayout() {
           <aside className="w-full shrink-0 @4xl/pane:w-72">
             <div className="@4xl/pane:sticky @4xl/pane:top-16">
               {pr ? (
-                <PrSidebar owner={owner} repo={repo} pr={pr} reviews={reviewsQuery.data ?? []} />
+                <PrSidebar
+                  key={`${owner}/${repo}/${number}`}
+                  owner={owner}
+                  repo={repo}
+                  pr={pr}
+                  reviews={reviewsQuery.data ?? []}
+                />
               ) : (
                 <MetadataSkeleton />
               )}

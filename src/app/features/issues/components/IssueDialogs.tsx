@@ -48,9 +48,7 @@ export function DuplicateDialog({
 }: DialogProps & { number: number; onPick: (item: RelatedItem) => void }) {
   const [text, setText] = useState("");
   const search = useRelatedIssueSearch(owner, repo, text, open);
-  const results = (search.data ?? []).filter(
-    (item) => relatedLabel(item, owner, repo) !== `#${number}`,
-  );
+  const results = search.results.filter((item) => relatedLabel(item, owner, repo) !== `#${number}`);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="gap-3">
@@ -68,9 +66,9 @@ export function DuplicateDialog({
           />
           <CommandList className="h-64">
             <CommandEmpty>
-              {search.isLoading
+              {search.isSearching
                 ? "Searching…"
-                : search.isError
+                : search.error
                   ? `Couldn't search. ${describeError(search.error)}`
                   : "No issues match"}
             </CommandEmpty>

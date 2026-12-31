@@ -181,6 +181,7 @@ export type FieldValue =
   | { kind: "number"; number: number }
   | { kind: "date"; date: string }
   | { kind: "option"; optionId: string }
+  | { kind: "options"; optionIds: string[] }
   | { kind: "iteration"; iterationId: string };
 
 export interface Item {

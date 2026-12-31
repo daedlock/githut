@@ -2,7 +2,7 @@
  * Field values and their editors (docs/design/projects.md §4, §6.2). The same
  * editors back row chips, board cards, the item panel and the bulk bar.
  */
-import { CalendarDays, CircleChevronDown, Hash, Repeat2, Type } from "lucide-react";
+import { CalendarDays, CircleChevronDown, Hash, ListChecks, Repeat2, Type } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/app/components/ui/button";
@@ -49,6 +49,12 @@ export function OptionGlyph({
   );
 }
 
+const optionNames = (field: Field, ids: string[]) =>
+  (field.options ?? [])
+    .filter((o) => ids.includes(o.id))
+    .map((o) => o.name)
+    .join(", ");
+
 /** Text of a value for chips, tooltips and accessible names. */
 export function valueText(schema: ProjectSchema, field: Field, value: FieldValue | undefined) {
   if (!value) return "";
@@ -63,6 +69,8 @@ export function valueText(schema: ProjectSchema, field: Field, value: FieldValue
       return String(value.number);
     case "text":
       return value.text;
+    case "options":
+      return optionNames(field, value.optionIds);
   }
   return field.name;
 }
@@ -76,7 +84,9 @@ export const fieldIcon = (field: Field) =>
         ? Hash
         : field.dataType === "SINGLE_SELECT"
           ? CircleChevronDown
-          : Type;
+          : field.dataType === "MULTI_SELECT"
+            ? ListChecks
+            : Type;
 
 /** Picker items for a single-select or iteration field. */
 export function useFieldOptions(schema: ProjectSchema, field: Field): PickerItem[] {
@@ -345,6 +355,12 @@ export function chipContent(
         icon: <Hash className="size-3 text-(--color-fg-faint)" />,
         text: String(value.number),
       };
+    case "options": {
+      const text = optionNames(field, value.optionIds);
+      return text
+        ? { icon: <ListChecks className="size-3 text-(--color-fg-faint)" />, text }
+        : null;
+    }
     case "text":
       return value.text
         ? { icon: <Type className="size-3 text-(--color-fg-faint)" />, text: value.text }

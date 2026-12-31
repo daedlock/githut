@@ -7,11 +7,14 @@ import {
   localDay,
   parseFilter,
   pillsToTerms,
+  quote,
   RAW,
+  splitValues,
+  supported,
   termsToPills,
 } from "./filter";
 import { groupByField, groupItems, sortItems } from "./grouping";
-import { iterationPhase, projectSchema, statusKind } from "./schema";
+import { hasEditor, iterationPhase, projectSchema, statusKind } from "./schema";
 
 const status: Field = {
   id: "f_status",
@@ -326,5 +329,28 @@ describe("saved view grouping and sorting", () => {
       ]).map((i) => i.id);
     expect(ids("ASC")).toEqual(["3", "4", "1", "2"]);
     expect(ids("DESC")).toEqual(["4", "1", "3", "2"]);
+  });
+});
+
+describe("field kinds", () => {
+  test("number groups sort by value, not as text", () => {
+    const items = [10, 9, 100].map((number, n) =>
+      item(`PVTI_${n}`, {}, { f_est: { kind: "number", number } }),
+    );
+    const groups = groupItems(schema, items, { kind: "field", fieldId: "f_est" });
+    expect(groups.filter((g) => g.items.length).map((g) => g.label)).toEqual(["9", "10", "100"]);
+  });
+
+  test("multi-select fields are shown but neither edited, grouped nor filtered here", () => {
+    const areas: Field = { id: "f_areas", name: "Areas", dataType: "MULTI_SELECT", options: [] };
+    const s = projectSchema([areas]);
+    expect(s.custom).toEqual([areas]);
+    expect(hasEditor(areas)).toBe(false);
+    expect(groupByField(s, areas.id)).toEqual({ kind: "none" });
+    expect(supported(s, parseFilter("areas:Web")[0]!)).toBe(false);
+  });
+
+  test("a picked value with a comma stays one value", () => {
+    expect(splitValues(quote("Web, mobile"))).toEqual(["Web, mobile"]);
   });
 });

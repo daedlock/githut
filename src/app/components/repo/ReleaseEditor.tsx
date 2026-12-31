@@ -1,10 +1,16 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, ExternalLink, Lock, Sparkles } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { EmptyState, ErrorState } from "@/app/components/PageState";
 import { RefPicker } from "@/app/components/repo/RefPicker";
 import { ReleaseSkeleton } from "@/app/components/repo/ReleaseCard";
+import {
+  originOf,
+  type ReleaseFields,
+  readReleaseDraft,
+  releaseInput,
+} from "@/app/components/repo/releaseDraft";
 import { Button } from "@/app/components/ui/button";
 import { ComposeBox } from "@/app/components/ui/ComposeBox";
 import { Container } from "@/app/components/ui/Container";
@@ -24,6 +30,8 @@ import { useRepo } from "@/app/hooks/useRepo";
 import { refNameProblem, useRefSearch } from "@/app/hooks/useRepoRefs";
 import {
   type Release,
+  releaseChanged,
+  releaseSnapshot,
   useGenerateNotes,
   useLatestRelease,
   useRelease,
@@ -31,7 +39,7 @@ import {
 } from "@/app/hooks/useRepoReleases";
 import { useCanMutate } from "@/app/lib/connectivity";
 import { describeError, errorStatus } from "@/app/lib/github/errors";
-import { draftKey, useDraft } from "@/app/stores/drafts";
+import { draftKey, useDraft, useDraftsStore } from "@/app/stores/drafts";
 
 type PageProps = { owner: string; repo: string };
 
@@ -43,8 +51,13 @@ export function NewReleasePage({ owner, repo, tag }: PageProps & { tag?: string 
   );
 }
 
-export function EditReleasePage({ owner, repo, tag }: PageProps & { tag: string }) {
-  const release = useRelease(owner, repo, tag);
+export function EditReleasePage({
+  owner,
+  repo,
+  tag,
+  id,
+}: PageProps & { tag: string; id?: number }) {
+  const release = useRelease(owner, repo, tag, id);
   const latest = useLatestRelease(owner, repo);
   return (
     <WriteGate owner={owner} repo={repo} title="Edit release">
@@ -123,24 +136,6 @@ function WriteGate({
   );
 }
 
-type Draft = {
-  tag: string;
-  target?: string;
-  name: string;
-  body: string;
-  prerelease: boolean;
-  latest: boolean;
-};
-
-function parseDraft(text: string): Draft | null {
-  if (!text) return null;
-  try {
-    return JSON.parse(text) as Draft;
-  } catch {
-    return null;
-  }
-}
-
 function ReleaseForm({
   owner,
   repo,
@@ -151,26 +146,38 @@ function ReleaseForm({
   const defaultBranch = useRepo(owner, repo).data?.default_branch;
   const navigate = useNavigate();
   const { canMutate, reason } = useCanMutate();
-  const saved: Draft = {
-    tag: release?.tag_name ?? initialTag ?? "",
-    target: release?.draft ? release.target_commitish : undefined,
-    name: release?.name ?? "",
-    body: release?.body ?? "",
-    prerelease: release?.prerelease ?? false,
-    latest: release && !release.draft ? !!isLatest : true,
-  };
+  const saved = originOf(release, { tag: initialTag, isLatest });
   // Kept on this device until it is saved, like any other unsent text.
-  const [stored, store, discard] = useDraft(
-    draftKey(`${owner}/${repo}/release/${release?.id ?? `new:${initialTag ?? ""}`}`, "edit"),
+  const key = draftKey(
+    `${owner}/${repo}/release/${release?.id ?? `new:${initialTag ?? ""}`}`,
+    "edit",
   );
-  const draft = parseDraft(stored) ?? saved;
-  const edited = !!parseDraft(stored) && JSON.stringify(draft) !== JSON.stringify(saved);
-  const set = (next: Partial<Draft>) => store(JSON.stringify({ ...draft, ...next }));
+  const [stored, store, discard] = useDraft(key);
+  const { fields: draft, origin, edited } = readReleaseDraft(stored, saved);
+  /** The draft as it is now, for work that began in an earlier render. */
+  const latestDraft = () =>
+    readReleaseDraft(useDraftsStore.getState().drafts[key]?.body ?? "", saved);
+  const set = (next: Partial<ReleaseFields>) => {
+    const now = latestDraft();
+    store(JSON.stringify({ ...now.fields, ...next, origin: now.origin }));
+  };
+  const moved =
+    !!release && !!origin.release && releaseChanged(origin.release, releaseSnapshot(release));
 
   const save = useSaveRelease(owner, repo);
   const generate = useGenerateNotes(owner, repo);
   const [touched, setTouched] = useState(false);
   const [replacing, setReplacing] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
+  /** Generated notes that would overwrite something typed while they were made. */
+  const [held, setHeld] = useState<{ name: string; body: string } | null>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const tag = draft.tag.trim();
   const problem = refNameProblem(tag);
   const searched = useDebouncedValue(tag, 250);
@@ -185,22 +192,15 @@ function ReleaseForm({
     try {
       const result = await save.mutateAsync({
         id: release?.id,
-        input: {
-          tag_name: tag,
-          ...(exists ? {} : { target_commitish: target }),
-          name: draft.name.trim(),
-          body: draft.body,
-          draft: asDraft,
-          prerelease: draft.prerelease,
-          // Neither a draft nor a prerelease can be the latest.
-          make_latest: draft.latest && !draft.prerelease && !asDraft ? "true" : "false",
-        },
+        input: releaseInput(draft, origin, { asDraft, tagExists: exists, target }),
+        original: origin.release,
       });
       discard();
       toast.success(asDraft ? "Draft saved" : published ? "Release updated" : `Published ${tag}`);
       void navigate({
         to: "/$owner/$repo/releases/tag/$tag",
         params: { owner, repo, tag: result.tag_name },
+        search: { id: result.draft ? result.id : undefined },
         replace: true,
       });
     } catch {
@@ -208,19 +208,26 @@ function ReleaseForm({
     }
   }
 
+  const putNotes = (notes: { name: string; body: string }) =>
+    set({ body: notes.body, name: latestDraft().fields.name || notes.name });
+
   async function writeNotes() {
+    const before = latestDraft().fields;
     try {
       const notes = await generate.mutateAsync({
         tag_name: tag,
         ...(exists ? {} : { target_commitish: target }),
       });
-      set({ body: notes.body, name: draft.name || notes.name });
+      if (!mounted.current) return;
+      const now = latestDraft().fields;
+      if (now.body === before.body && now.tag === before.tag) putNotes(notes);
+      else setHeld(notes);
     } catch (error) {
       toast.error("Couldn't write the notes", { description: describeError(error) });
     }
   }
 
-  const busy = save.isPending;
+  const busy = save.isPending || generate.isPending;
   return (
     <form
       className="flex min-w-0 flex-col gap-5"
@@ -232,10 +239,32 @@ function ReleaseForm({
       {edited && (
         <p className="flex flex-wrap items-center gap-2 text-ui text-muted-foreground">
           Unsaved changes are kept on this device.
-          <Button type="button" size="xs" variant="ghost" onClick={discard}>
+          <Button type="button" size="xs" variant="ghost" onClick={() => setDiscarding(true)}>
             Discard them
           </Button>
         </p>
+      )}
+      {moved && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted px-3 py-2 text-ui"
+        >
+          <p className="min-w-0 flex-1 basis-60">
+            Someone else changed this release after you began. Discard your changes to see theirs,
+            or keep yours to replace theirs when you save.
+          </p>
+          <Button
+            type="button"
+            size="xs"
+            variant="secondary"
+            onClick={() => {
+              save.reset();
+              store(JSON.stringify({ ...latestDraft().fields, origin: saved }));
+            }}
+          >
+            Keep mine
+          </Button>
+        </div>
       )}
       <FieldGroup>
         <Field data-invalid={touched && !!problem}>
@@ -301,7 +330,7 @@ function ReleaseForm({
               type="button"
               size="xs"
               variant="secondary"
-              disabled={!!problem || generate.isPending || !canMutate}
+              disabled={!!problem || busy || !canMutate}
               title={reason ?? (problem ? "Enter a tag first" : undefined)}
               onClick={() => (draft.body.trim() ? setReplacing(true) : void writeNotes())}
             >
@@ -350,7 +379,7 @@ function ReleaseForm({
       )}
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" disabled={busy || !canMutate} title={reason}>
-          {busy ? "Saving…" : published ? "Save changes" : "Publish release"}
+          {save.isPending ? "Saving…" : published ? "Save changes" : "Publish release"}
         </Button>
         {!published && (
           <Button
@@ -366,7 +395,8 @@ function ReleaseForm({
         {release && (
           <Button asChild variant="ghost" className="ml-auto">
             <a
-              href={`https://github.com/${owner}/${repo}/releases/edit/${encodeURIComponent(release.tag_name)}`}
+              // GitHub gives a draft a link of its own, whatever its tag.
+              href={release.html_url.replace("/releases/tag/", "/releases/edit/")}
               target="_blank"
               rel="noreferrer"
             >
@@ -383,6 +413,27 @@ function ReleaseForm({
         description="The generated notes take the place of what you have written."
         confirmLabel="Replace"
         onConfirm={writeNotes}
+      />
+      <ConfirmDialog
+        open={!!held}
+        onOpenChange={(open) => !open && setHeld(null)}
+        title="Replace what you wrote?"
+        description="You changed the release while the notes were being generated. Replacing puts them where your text is now."
+        confirmLabel="Replace"
+        cancelLabel="Keep mine"
+        onConfirm={() => held && putNotes(held)}
+      />
+      <ConfirmDialog
+        open={discarding}
+        onOpenChange={setDiscarding}
+        title="Discard your changes?"
+        description="What you wrote here is gone for good."
+        confirmLabel="Discard"
+        destructive
+        onConfirm={() => {
+          save.reset();
+          discard();
+        }}
       />
     </form>
   );

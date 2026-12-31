@@ -154,6 +154,7 @@ export function RoadmapView(props: RoadmapViewProps) {
 
   // ─── Zoom: keep the anchor date fixed (layout effect, before paint) ───────
   const anchor = useRef<{ ms: number; screenX: number } | null>(null);
+  const drawnFrom = useRef(range.start);
   const setZoom = useCallback(
     (next: Zoom, screenX?: number) => {
       const el = scrollRef.current;
@@ -172,7 +173,15 @@ export function RoadmapView(props: RoadmapViewProps) {
     if (!el || !a) return;
     el.scrollLeft = Math.round(LEFT + xOf(a.ms) - a.screenX);
     anchor.current = null;
+    drawnFrom.current = range.start;
   }, [zoom, xOf, scrollRef]);
+  // An earlier bar can move the start of the range: the dates on screen stay put.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const moved = drawnFrom.current - range.start;
+    drawnFrom.current = range.start;
+    if (el && moved) el.scrollLeft += Math.round((moved / DAY) * px);
+  }, [range.start, px, scrollRef]);
 
   const scrollToToday = useCallback(() => {
     const el = scrollRef.current;
@@ -587,6 +596,9 @@ const RoadmapRow = memo(function RoadmapRow({
   const shown = draft ?? span;
   const snapLive = zoom !== "quarter";
 
+  /** Events in the "Add dates" popover bubble here through its portal. */
+  const onTrack = (e: { currentTarget: HTMLElement; target: EventTarget }) =>
+    e.currentTarget.contains(e.target as Node);
   const dayAt = (clientX: number, el: HTMLElement) => {
     const rect = el.getBoundingClientRect();
     return rangeStart + Math.floor((clientX - rect.left) / px) * DAY;
@@ -778,7 +790,7 @@ const RoadmapRow = memo(function RoadmapRow({
         data-track
         className="relative h-full flex-1"
         onPointerMove={(e) => {
-          if (span || !canEdit || drag.current) return;
+          if (span || !canEdit || drag.current || !onTrack(e)) return;
           const day = dayAt(e.clientX, e.currentTarget);
           if (ghost != null) setGhost(day);
           else {
@@ -791,7 +803,7 @@ const RoadmapRow = memo(function RoadmapRow({
           setGhost(null);
         }}
         onClick={(e) => {
-          if (span || !canEdit || ghost == null) return;
+          if (span || !canEdit || ghost == null || !onTrack(e)) return;
           const day = dayAt(e.clientX, e.currentTarget);
           void onSchedule(isoDay(day), isoDay(day + (defaultLength - 1) * DAY));
           setGhost(null);

@@ -204,7 +204,7 @@ export function useCreatePull(owner: string, repo: string) {
         [
           labels.length > 0,
           "The labels weren't added.",
-          () => setLabels(owner, repo, number, labels),
+          () => setLabels(owner, repo, number, { add: labels, remove: [] }),
         ],
         [
           milestone !== null,

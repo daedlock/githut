@@ -11,6 +11,11 @@ test("opens pasted GitHub addresses inside the app", () => {
   expect(paletteTarget("github.com/o/r/issues/4")?.href).toBe("/o/r/issues/4");
 });
 
+test("an address with an encoded % still opens", () => {
+  expect(paletteTarget("github.com/o/r/blob/main/100%25.md")).toBeTruthy();
+  expect(paletteTarget("github.com/o/r#50%")).toEqual({ label: "/o/r#50%", href: "/o/r#50%" });
+});
+
 test("leaves everything else to search", () => {
   for (const q of ["react", "fix a/b test", "a/b/c", "owner/", "o/..", "https://example.com/a/b"])
     expect(paletteTarget(q)).toBeNull();

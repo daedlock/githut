@@ -20,6 +20,7 @@ import {
 } from "./triage";
 
 const T = Date.parse("2026-10-17T10:00:00Z");
+const LATER = T + 3_600_000;
 const thread = (id: string, updated = "2026-10-17T09:00:00Z", unread = true): Notification => ({
   id,
   unread,
@@ -36,9 +37,9 @@ test("done hides at once, waits out undo, then lands in the Done list", () => {
   const feed = [thread("1"), thread("2")];
   let state = leave(empty, [feed[0]!], T);
   expect(ids(inboxItems(feed, state))).toEqual(["2"]);
-  expect(dueLeaving(state, feed, T + UNDO_WINDOW_MS - 1).commit).toEqual([]);
+  expect(dueLeaving(state, feed, T + UNDO_WINDOW_MS - 1, LATER).commit).toEqual([]);
   expect(ids(inboxItems(feed, undoLeave(state, ["1"])))).toEqual(["1", "2"]);
-  expect(dueLeaving(state, feed, T + UNDO_WINDOW_MS).commit).toEqual(["1"]);
+  expect(dueLeaving(state, feed, T + UNDO_WINDOW_MS, LATER).commit).toEqual(["1"]);
   state = finishLeave(state, ["1"]);
   expect(state.leaving).toEqual({});
   expect(ids(state.done.map((record) => record.item))).toEqual(["1"]);
@@ -53,7 +54,7 @@ test("new activity during the undo window cancels Done", () => {
   const state = leave(empty, [thread("1")], T);
   const feed = [thread("1", "2026-10-17T10:00:01Z")];
   expect(ids(inboxItems(feed, state))).toEqual(["1"]);
-  expect(dueLeaving(state, feed, T + UNDO_WINDOW_MS)).toEqual({ commit: [], cancel: ["1"] });
+  expect(dueLeaving(state, feed, T + UNDO_WINDOW_MS, LATER)).toEqual({ commit: [], cancel: ["1"] });
 });
 
 test("moving back from Done shows the thread even though the feed dropped it", () => {
@@ -95,10 +96,25 @@ test("new activity ends a snooze early without marking it woken", () => {
 });
 
 test("ending a snooze by hand keeps the thread visible if the feed lost it", () => {
-  const state = unsnooze(snooze(empty, [thread("1")], T + 1), ["1"], T);
+  const state = unsnooze(snooze(empty, [thread("1")], T + 1), ["1"], [], T);
   expect(ids(inboxItems([], state))).toEqual(["1"]);
   expect(inboxItems([], markKeptRead(state, ["1"]))[0]!.unread).toBe(false);
   expect(wake(state, [], T + 31 * 86_400_000).state.kept).toEqual({});
+});
+
+test("ending a snooze keeps no copy of a thread the feed still lists", () => {
+  const feed = [thread("new", "2026-10-17T09:30:00Z"), thread("1")];
+  const state = unsnooze(snooze(empty, [feed[1]!], T + 1), ["1"], feed, T);
+  expect(state).toEqual(empty);
+  expect(ids(inboxItems(feed, state))).toEqual(["new", "1"]);
+});
+
+test("Done waits for a feed fetched after the undo window", () => {
+  const state = leave(empty, [thread("1")], T);
+  const due = T + UNDO_WINDOW_MS;
+  expect(dueLeaving(state, [], due * 2, 0).commit).toEqual([]);
+  expect(dueLeaving(state, [], due * 2, due - 1).commit).toEqual([]);
+  expect(dueLeaving(state, [], due * 2, due).commit).toEqual(["1"]);
 });
 
 test("snooze times: evening only while it's ahead, next week is Monday morning", () => {

@@ -6,7 +6,12 @@ import { useAuthStore } from "@/app/stores/auth";
 import { clearRateLimit } from "@/app/stores/rateLimit";
 import type { Notification, NotificationFeed } from "./api";
 import { markDone, runTriage, undoDone } from "./inboxActions";
-import { markEverythingRead, NOTIFICATIONS_KEY, useNotificationState } from "./service";
+import {
+  markEverythingRead,
+  NOTIFICATIONS_KEY,
+  refreshNotifications,
+  useNotificationState,
+} from "./service";
 import { UNDO_WINDOW_MS, useTriageStore } from "./triage";
 
 const item = (id: string, repo = "a/b"): Notification => ({
@@ -43,6 +48,7 @@ beforeEach(() => {
     pages: 1,
     hasMore: false,
     pollInterval: 60_000,
+    fetchedAt: T + UNDO_WINDOW_MS,
   });
 });
 afterEach(() => {
@@ -84,6 +90,44 @@ test("a refused Done brings the thread back and says so", async () => {
   expect(useTriageStore.getState().done).toEqual([]);
   expect(cached().items).toHaveLength(2);
   expect(error).toHaveBeenCalledTimes(1);
+});
+
+test("an overdue Done waits for a fresh feed, and new activity cancels it", async () => {
+  github(200, [{ ...item("1"), updated_at: "2026-10-17T10:30:00Z" }, item("2", "c/d")]);
+  queryClient.setQueryData<NotificationFeed>(NOTIFICATIONS_KEY, { ...cached(), fetchedAt: T });
+  const old = Date.now() - 3_600_000;
+  markDone([item("1"), item("2", "c/d")], old);
+  await runTriage();
+  expect(calls).toEqual([]);
+  await refreshNotifications(Number.MAX_SAFE_INTEGER);
+  await runTriage();
+  expect(calls).toEqual(["GET /notifications", "DELETE /notifications/threads/2"]);
+  expect(cached().items.map((row) => row.id)).toEqual(["1"]);
+});
+
+test("trying a refused Done again leaves no undo window and lists it as done now", async () => {
+  github(403, { message: "Forbidden" });
+  const error = spyOn(toast, "error").mockImplementation(() => "id");
+  markDone([item("1")], T);
+  await runTriage(T + UNDO_WINDOW_MS);
+  const { action } = error.mock.calls[0]![1] as unknown as { action: { onClick: () => void } };
+  const before = Date.now();
+  action.onClick();
+  const { at } = useTriageStore.getState().leaving["1"]!;
+  expect(at).toBeGreaterThanOrEqual(before - UNDO_WINDOW_MS);
+  expect(at).toBeLessThanOrEqual(Date.now() - UNDO_WINDOW_MS);
+});
+
+test("mark all read covers threads kept here and their unread marks", async () => {
+  github(202, { message: "ok" });
+  useTriageStore.setState({
+    kept: { "8": { item: item("8"), at: T }, "9": { item: item("9", "c/d"), at: T } },
+  });
+  useNotificationState.setState({ unread: { "8": T, "9": T } });
+  await markEverythingRead("a/b");
+  const { kept } = useTriageStore.getState();
+  expect([kept["8"]!.item.unread, kept["9"]!.item.unread]).toEqual([false, true]);
+  expect(useNotificationState.getState().unread).toEqual({ "9": T });
 });
 
 test("mark all read: one request, for everything or one repository", async () => {

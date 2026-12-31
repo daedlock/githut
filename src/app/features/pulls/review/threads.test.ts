@@ -145,7 +145,7 @@ describe("pending comments", () => {
   });
 
   test("go stale when the line changed, left the diff, or the file is gone", () => {
-    const stale = { commitId: "new", stale: true };
+    const stale = { stale: true };
     expect(remapPending(pending(), "new", "a\nB\n", "a\nC\n", lines)).toEqual(stale);
     const pushedDown = `${"z\n".repeat(8)}a\nB\n`;
     expect(remapPending(pending(), "new", "a\nB\n", pushedDown, lines)).toEqual(stale);

@@ -80,15 +80,32 @@ export function parseIssueReference(
   return { owner: elsewhere[1]!, repo: elsewhere[2]!, number: Number(elsewhere[3]) };
 }
 
+/**
+ * What a search box may offer. Nothing while an answer for other text is all
+ * there is: Enter would pick an issue the text doesn't name.
+ */
+export function searchResults(
+  text: string,
+  searched: string,
+  query: { data?: RelatedItem[]; error: unknown; isLoading: boolean; isPlaceholderData: boolean },
+): { results: RelatedItem[]; isSearching: boolean; error: unknown } {
+  const isSearching = text.trim() !== searched || query.isLoading || query.isPlaceholderData;
+  return {
+    results: isSearching ? NO_RESULTS : (query.data ?? NO_RESULTS),
+    isSearching,
+    error: isSearching ? null : query.error,
+  };
+}
+const NO_RESULTS: RelatedItem[] = [];
+
 /** Issues to relate to: the recently updated ones, then whatever is typed. */
 export function useRelatedIssueSearch(owner: string, repo: string, text: string, enabled: boolean) {
   const token = useAuthStore((s) => s.token);
   const typed = useDebouncedValue(text.trim(), 250);
-  return useQuery({
+  const query = useQuery({
     queryKey: ["repo-related-issues", owner, repo, typed],
     enabled: enabled && !!token,
     staleTime: 60_000,
-    placeholderData: (previous) => previous,
     queryFn: async (): Promise<RelatedItem[]> => {
       const reference = parseIssueReference(typed, owner, repo);
       if (reference) {
@@ -118,4 +135,5 @@ export function useRelatedIssueSearch(owner: string, repo: string, text: string,
       return data.search.nodes.flatMap((node) => toRelated(node) ?? []);
     },
   });
+  return searchResults(text, typed, query);
 }

@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
+  type DispatchInput,
+  editedValues,
   initialValues,
   parseDispatchInputs,
   serializeInputs,
@@ -84,4 +86,19 @@ describe("the Run workflow form", () => {
       dry_run: "true",
     });
   });
+});
+
+test("edits that don't fit the input on another branch give way to its default", () => {
+  const input = (over: Partial<DispatchInput>): DispatchInput[] => [
+    { key: "a", type: "string", required: false, ...over },
+  ];
+  const typed = { a: { type: "string", value: "beta" } } as const;
+  expect(editedValues(input({ default: "x" }), typed)).toEqual({ a: "beta" });
+  expect(editedValues(input({ type: "boolean", default: "true" }), typed)).toEqual({ a: true });
+  const picked = { a: { type: "choice", value: "beta" } } as const;
+  const choice = (options: string[]) => input({ type: "choice", options });
+  expect(editedValues(choice(["stable", "beta"]), picked)).toEqual({ a: "beta" });
+  expect(editedValues(choice(["stable"]), picked)).toEqual({ a: "stable" });
+  const none = { a: { type: "choice", value: "" } } as const;
+  expect(editedValues(choice(["stable"]), none)).toEqual({ a: "" });
 });

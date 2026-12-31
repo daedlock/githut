@@ -1,14 +1,16 @@
 import { type InfiniteData, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useState } from "react";
+import { closeAsDuplicate, issueGraph } from "@/app/features/issues/graph";
 import { issueKeys } from "@/app/features/issues/keys";
 import type { RepoIssue } from "@/app/features/issues/schemas";
-import { patchIssue, refreshListsSoon } from "@/app/features/issues/writes";
+import { beginWrite, refreshListsSoon, takeTurn } from "@/app/features/issues/writes";
 import { type PrListItem, pullsKeys } from "@/app/features/pulls/hooks";
 import type { RepoLabel } from "@/app/features/pulls/pickers";
 import {
   type BulkAction,
   type BulkJob,
   type BulkKind,
+  type BulkStatus,
   describeAction,
   describeFailure,
   invertJobs,
@@ -47,7 +49,46 @@ function isNotFound(error: unknown) {
   return error instanceof Error && "status" in error && error.status === 404;
 }
 
-async function sendJob({ owner, repo, kind }: BulkTarget, { number, action }: BulkJob) {
+/** GitHub's name for why an issue changed state. */
+const stateReason = (status: BulkStatus) =>
+  status === "open" ? "reopened" : status === "closed" ? "completed" : status;
+
+/**
+ * Reopening makes GitHub forget which issue this one repeated. The event of
+ * closing it still says, so closing it again can name the same one.
+ */
+async function restoreDuplicate(owner: string, repo: string, number: number) {
+  const data = await issueGraph<{
+    repository: {
+      issue: {
+        id: string;
+        timelineItems: {
+          nodes: { stateReason?: string | null; duplicateOf?: { id?: string } | null }[];
+        };
+      } | null;
+    } | null;
+  }>(
+    owner,
+    repo,
+    `query($owner: String!, $repo: String!, $number: Int!) {
+      repository(owner: $owner, name: $repo) {
+        issue(number: $number) {
+          id
+          timelineItems(last: 20, itemTypes: [CLOSED_EVENT]) {
+            nodes { ... on ClosedEvent { stateReason duplicateOf { ... on Issue { id } } } }
+          }
+        }
+      }
+    }`,
+    { owner, repo, number },
+  );
+  const issue = data.repository?.issue;
+  if (!issue) throw new Error("The issue couldn't be loaded.");
+  const closing = issue.timelineItems.nodes.findLast((event) => event.stateReason === "DUPLICATE");
+  await closeAsDuplicate(owner, repo, issue.id, closing?.duplicateOf?.id ?? null);
+}
+
+export async function sendJob({ owner, repo, kind }: BulkTarget, { number, action }: BulkJob) {
   const client = getGitHubClient();
   const issue = { owner, repo, issue_number: number };
   if (action.type === "status") {
@@ -61,15 +102,11 @@ async function sendJob({ owner, repo, kind }: BulkTarget, { number, action }: Bu
       });
       return;
     }
+    if (action.value === "duplicate") return restoreDuplicate(owner, repo, number);
     await client.request("PATCH /repos/{owner}/{repo}/issues/{issue_number}", {
       ...issue,
       state,
-      state_reason:
-        action.value === "open"
-          ? "reopened"
-          : action.value === "not_planned"
-            ? "not_planned"
-            : "completed",
+      state_reason: stateReason(action.value),
     });
     return;
   }
@@ -162,7 +199,7 @@ function changeIssue(issue: RepoIssue, action: BulkAction, lookups: BulkLookups)
   return {
     ...issue,
     state: open ? "open" : "closed",
-    state_reason: open ? "reopened" : action.value === "not_planned" ? "not_planned" : "completed",
+    state_reason: stateReason(action.value),
     closed_at: open ? null : (issue.closed_at ?? new Date().toISOString()),
     updated_at,
   };
@@ -219,32 +256,30 @@ function patchPulls(
   }
 }
 
-/** Show a batch at once; the result puts back the rows whose write failed. */
+/** Show a batch at once; the result settles one job, putting its row back if it failed. */
 function applyJobs(
   qc: QueryClient,
   target: BulkTarget,
   jobs: readonly BulkJob[],
   lookups: BulkLookups,
-): (failed: readonly BulkJob[]) => void {
+): (job: BulkJob, failed: boolean) => void {
   if (target.kind === "pulls") {
     patchPulls(qc, target, jobs, lookups);
-    return (failed) =>
-      patchPulls(
-        qc,
-        target,
-        failed.map((job) => ({ number: job.number, action: job.undo })),
-        lookups,
-      );
+    return ({ number, undo }, failed) => {
+      if (failed) patchPulls(qc, target, [{ number, action: undo }], lookups);
+    };
   }
   const { owner, repo } = target;
-  const reverts = new Map(
+  const writes = new Map(
     jobs.map((job) => [
       job,
-      patchIssue(qc, owner, repo, job.number, (issue) => changeIssue(issue, job.action, lookups)),
+      beginWrite(qc, owner, repo, job.number, (issue) => changeIssue(issue, job.action, lookups)),
     ]),
   );
-  return (failed) => {
-    for (const job of failed) reverts.get(job)?.();
+  return (job, failed) => {
+    const write = writes.get(job);
+    if (failed) write?.revert();
+    else write?.commit();
   };
 }
 
@@ -311,16 +346,28 @@ export function useBulkActions(target: BulkTarget, lookups: BulkLookups) {
         });
         return;
       }
-      const putBack = applyJobs(qc, current, jobs, currentLookups);
+      const settleJob = applyJobs(qc, current, jobs, currentLookups);
+      // Take every place in line now: a later batch or edit of the same row must
+      // wait even for the jobs this one hasn't reached yet.
+      const turns = new Map(
+        jobs.map((job) => [job, takeTurn(current.owner, current.repo, job.number)]),
+      );
       // The last result no longer describes the list; a new one follows shortly.
       setNotice((previous) => (previous?.tone === "success" ? null : previous));
       for (const job of jobs) touched.current.add(job.number);
       inflight.current++;
       setPending((count) => count + 1);
 
-      const failures = await runBulkJobs(jobs, (job) => sendJob(current, job));
+      const failures = await runBulkJobs(jobs, async (job) => {
+        try {
+          await turns.get(job)?.(() => sendJob(current, job));
+          settleJob(job, false);
+        } catch (error) {
+          settleJob(job, true);
+          throw error;
+        }
+      });
       const failed = new Set(failures.map((failure) => failure.job));
-      putBack(failures.map(({ job }) => job));
       const done = jobs.filter((job) => !failed.has(job));
       const id = nextNoticeId++;
       if (failures.length) {

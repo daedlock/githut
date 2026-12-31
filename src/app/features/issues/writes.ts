@@ -98,41 +98,145 @@ function store(
   remember(owner, repo, issue, before);
 }
 
-/** Put back only the fields this write changed, so a later write to others survives. */
-export function revertPatch(current: RepoIssue, before: RepoIssue, after: RepoIssue): RepoIssue {
-  const out: Record<string, unknown> = { ...current };
-  // By value: the query cache rebuilds changed lists, so they lose their identity.
-  const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
-  for (const key of Object.keys(after) as (keyof RepoIssue)[]) {
-    if (!same(after[key], before[key]) && same(current[key], after[key])) out[key] = before[key];
-  }
-  return out as RepoIssue;
-}
-
-/**
- * Change an issue everywhere it is cached, at once. Returns the way back for a
- * write that fails; it does nothing when the issue isn't cached anywhere.
- */
+/** Change an issue everywhere it is cached, at once. Does nothing when it isn't cached. */
 export function patchIssue(
   qc: QueryClient,
   owner: string,
   repo: string,
   number: number,
   change: (issue: RepoIssue) => RepoIssue,
-): () => void {
+) {
   const before = readIssue(qc, owner, repo, number);
-  if (!before) return () => {};
-  const after = change(before);
-  store(qc, owner, repo, after, before);
-  return () => {
+  if (before) store(qc, owner, repo, change(before), before);
+}
+
+// ─── Writes in flight ──────────────────────────────────────────────────────
+
+type Pending = {
+  change: (issue: RepoIssue) => RepoIssue;
+  /** Undefined when the issue wasn't cached: there was nothing to show. */
+  before: RepoIssue | undefined;
+  after: RepoIssue | undefined;
+  fields: Set<keyof RepoIssue>;
+};
+
+const issueKey = (owner: string, repo: string, number: number) =>
+  `${repoKey(owner, repo)}#${number}`;
+const pendingWrites = new Map<string, Pending[]>();
+useAuthStore.subscribe((state, previous) => {
+  if (state.token !== previous.token) pendingWrites.clear();
+});
+
+// By value: the query cache rebuilds changed lists, so they lose their identity.
+const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+function show(write: Pending, issue: RepoIssue): RepoIssue {
+  const after = write.change(issue);
+  write.before = issue;
+  write.after = after;
+  for (const key of Object.keys(after) as (keyof RepoIssue)[])
+    if (!same(after[key], issue[key])) write.fields.add(key);
+  return after;
+}
+
+/** The issue without a write, but with anything newer a refetch has since brought. */
+function takeOff(issue: RepoIssue, { before, after, fields }: Pending): RepoIssue {
+  if (!before || !after) return issue;
+  const ours = [...fields].filter((key) => same(issue[key], after[key]));
+  return { ...issue, ...pick(before, ours) };
+}
+
+const pick = (issue: RepoIssue, fields: Iterable<keyof RepoIssue>): Partial<RepoIssue> =>
+  Object.fromEntries([...fields].map((key) => [key, issue[key]]));
+
+export type IssueWrite = {
+  /** It worked. `server` is GitHub's version of the issue, if it sent one. */
+  commit: (server?: RepoIssue) => void;
+  /** It failed: put back what it changed. */
+  revert: () => void;
+};
+
+/**
+ * Show a write at once, then settle it. Settling touches only the fields this
+ * write changed and lays later writes still in flight back on top, so neither
+ * its answer nor its failure hides them. `change` may therefore run again, even on
+ * an issue that already has it, and must then change nothing more.
+ */
+export function beginWrite(
+  qc: QueryClient,
+  owner: string,
+  repo: string,
+  number: number,
+  change: (issue: RepoIssue) => RepoIssue,
+): IssueWrite {
+  const key = issueKey(owner, repo, number);
+  const write: Pending = { change, before: undefined, after: undefined, fields: new Set() };
+  const cached = readIssue(qc, owner, repo, number);
+  if (cached) store(qc, owner, repo, show(write, cached), cached);
+  pendingWrites.set(key, [...(pendingWrites.get(key) ?? []), write]);
+
+  /** Leave the queue; the writes made after this one, or null if already settled. */
+  const leave = () => {
+    const queue = pendingWrites.get(key) ?? [];
+    const index = queue.indexOf(write);
+    if (index < 0) return null;
+    const rest = queue.filter((other) => other !== write);
+    if (rest.length) pendingWrites.set(key, rest);
+    else pendingWrites.delete(key);
+    return rest.slice(index);
+  };
+  const settle = (later: Pending[], values: RepoIssue, failed: boolean) => {
     const current = readIssue(qc, owner, repo, number);
-    if (current) store(qc, owner, repo, revertPatch(current, before, after), before);
+    const { after, fields } = write;
+    let next = values;
+    if (current && after) {
+      next = later.reduceRight(takeOff, current);
+      next = failed ? takeOff(next, write) : { ...next, ...pick(values, fields) };
+    }
+    for (const other of later) next = show(other, next);
+    store(qc, owner, repo, next, (failed ? values : current) ?? null);
+  };
+
+  return {
+    commit: (server) => {
+      const later = leave();
+      if (later && server) settle(later, server, false);
+    },
+    revert: () => {
+      const later = leave();
+      if (later && write.before) settle(later, write.before, true);
+    },
   };
 }
 
-/** Take the server's answer to a write as the issue's current version. */
-export function commitIssue(qc: QueryClient, owner: string, repo: string, issue: RepoIssue) {
-  store(qc, owner, repo, issue, readIssue(qc, owner, repo, issue.number) ?? null);
+const lines = new Map<string, Promise<void>>();
+
+/**
+ * Take a place in the line of requests that change one issue or pull request.
+ * GitHub may finish two requests in either order, so each waits for the ones
+ * before it. The returned function must be called, or the line stops there.
+ */
+export function takeTurn(owner: string, repo: string, number: number) {
+  const key = issueKey(owner, repo, number);
+  const { token } = useAuthStore.getState();
+  const previous = lines.get(key);
+  let leave = () => {};
+  const left = new Promise<void>((resolve) => {
+    leave = resolve;
+  });
+  lines.set(key, left);
+  return async <T>(send: () => Promise<T>): Promise<T> => {
+    try {
+      await previous;
+      // What one account asked for must not be sent as another.
+      if (useAuthStore.getState().token !== token)
+        throw new Error("Your sign-in changed before this was sent.");
+      return await send();
+    } finally {
+      leave();
+      if (lines.get(key) === left) lines.delete(key);
+    }
+  };
 }
 
 /** A new issue: show it in the lists it belongs to before search knows about it. */

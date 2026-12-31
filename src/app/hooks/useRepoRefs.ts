@@ -136,6 +136,7 @@ const BranchNodeSchema = z.object({
       }),
     ),
   }),
+  openPulls: z.object({ nodes: z.array(z.object({ number: z.number() })) }),
   target: z
     .object({
       oid: z.string(),
@@ -185,6 +186,8 @@ export type BranchOverview = {
     state: "OPEN" | "CLOSED" | "MERGED";
     isDraft: boolean;
   } | null;
+  /** Open pull requests from this branch, which deleting it would close. */
+  openPulls: number[];
 };
 
 export type BranchPage = {
@@ -211,6 +214,7 @@ function toBranch(node: z.infer<typeof BranchNodeSchema>): BranchOverview {
       : null,
     checks: node.target?.statusCheckRollup?.state ?? null,
     pull: node.associatedPullRequests.nodes[0] ?? null,
+    openPulls: node.openPulls.nodes.map((pull) => pull.number),
   };
 }
 
@@ -239,6 +243,7 @@ export const branchPagesQueryOptions = (owner: string, repo: string) =>
             associatedPullRequests(first: 1, orderBy: {field: CREATED_AT, direction: DESC}) {
               nodes { number title state isDraft }
             }
+            openPulls: associatedPullRequests(first: 10, states: OPEN) { nodes { number } }
             target {
               oid
               ... on Commit {
@@ -372,6 +377,31 @@ export function useDivergence(
   });
 }
 
+/** What deleting a branch would take with it, as sentences for the dialog that asks. */
+export function deleteWarning(
+  branch: Pick<BranchOverview, "pull" | "openPulls">,
+  divergence: Divergence | undefined,
+  base: string | undefined,
+): string {
+  const out: string[] = [];
+  const pulls = branch.openPulls.map((number) => `#${number}`);
+  if (pulls.length === 1) out.push(`Pull request ${pulls[0]} is open from it and will be closed.`);
+  else if (pulls.length)
+    out.push(`Pull requests ${pulls.join(", ")} are open from it and will be closed.`);
+  if (!divergence)
+    out.push(
+      `It hasn't been compared with ${base ?? "the default branch"}, so it may have commits that aren't there.`,
+    );
+  // A squash merge leaves the branch's own commits behind on purpose.
+  else if (divergence.ahead && (branch.pull?.state !== "MERGED" || pulls.length))
+    out.push(
+      divergence.ahead === 1
+        ? `It has 1 commit that isn't in ${base}.`
+        : `It has ${divergence.ahead.toLocaleString()} commits that aren't in ${base}.`,
+    );
+  return out.join(" ");
+}
+
 // ─── Tags ──────────────────────────────────────────────────────────────────
 
 const TagPageSchema = z.object({
@@ -494,6 +524,8 @@ export function invalidateRefs(client: QueryClient, owner: string, repo: string)
     "repo-branch-overview",
     "repo-tags",
     "repo-ref-counts",
+    "repo-divergence",
+    "fork-status",
   ])
     void client.invalidateQueries({ queryKey: [key, owner, repo] });
 }
@@ -546,25 +578,78 @@ export function useCreateBranch(owner: string, repo: string) {
   });
 }
 
-export function useDeleteRef(owner: string, repo: string, kind: RefKind) {
+/** The commit a branch is at now, or null when there is no such branch. */
+export async function branchHead(
+  owner: string,
+  repo: string,
+  branch: string,
+): Promise<string | null> {
+  try {
+    const res = await getGitHubClient().request("GET /repos/{owner}/{repo}/git/ref/{ref}", {
+      owner,
+      repo,
+      ref: `heads/${branch}`,
+    });
+    return res.data.object.sha;
+  } catch (error) {
+    // 409 is an empty repository.
+    if (errorStatus(error) === 404 || errorStatus(error) === 409) return null;
+    throw error;
+  }
+}
+
+/**
+ * Deletes a branch only while it is at `sha`, the commit on show. Answers with
+ * that commit, for putting the branch back, or null when it was already gone.
+ */
+export async function deleteBranch(
+  owner: string,
+  repo: string,
+  { name, sha }: { name: string; sha: string },
+): Promise<string | null> {
+  const head = await branchHead(owner, repo, name);
+  if (!head) return null;
+  if (head !== sha)
+    throw new Error(
+      `${name} has changed since this page loaded, so it wasn't deleted. Close this and look at it again.`,
+    );
+  await deleteRef(owner, repo, `heads/${name}`);
+  return head;
+}
+
+async function deleteRef(owner: string, repo: string, ref: string) {
+  await getGitHubClient().request("DELETE /repos/{owner}/{repo}/git/refs/{ref}", {
+    owner,
+    repo,
+    ref,
+  });
+}
+
+export function useDeleteBranch(owner: string, repo: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (name: string) => {
-      await getGitHubClient().request("DELETE /repos/{owner}/{repo}/git/refs/{ref}", {
-        owner,
-        repo,
-        ref: `${kind === "branch" ? "heads" : "tags"}/${name}`,
-      });
-    },
+    mutationFn: (branch: { name: string; sha: string }) => deleteBranch(owner, repo, branch),
     onSettled: () => invalidateRefs(queryClient, owner, repo),
   });
 }
+
+export function useDeleteTag(owner: string, repo: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) => deleteRef(owner, repo, `tags/${name}`),
+    onSettled: () => invalidateRefs(queryClient, owner, repo),
+  });
+}
+
+/** The key `useIsBranch` reads, for a caller that has just made the branch. */
+export const isBranchKey = (owner: string, repo: string, name: string | undefined) =>
+  ["repo-refs", owner, repo, "is-branch", name] as const;
 
 /** Tells a branch from a tag or commit: only a branch can take new commits. */
 export function useIsBranch(owner: string, repo: string, name: string | undefined) {
   const token = useAuthStore((s) => s.token);
   return useQuery({
-    queryKey: ["repo-refs", owner, repo, "is-branch", name],
+    queryKey: isBranchKey(owner, repo, name),
     enabled: !!token && !!name,
     staleTime: 5 * 60_000,
     queryFn: async () => {

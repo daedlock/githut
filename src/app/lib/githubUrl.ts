@@ -193,9 +193,13 @@ function repoHref(owner: string, name: string, rest: string[], url: URL): string
     case "actions": {
       if (!id) return `${base}/actions`;
       if (id !== "runs" || !/^\d+$/.test(more[0] ?? "")) return null;
-      const job = more.indexOf("job");
+      const numberAfter = (name: string) => {
+        const at = more.indexOf(name);
+        return at > 0 && /^\d+$/.test(more[at + 1] ?? "") ? Number(more[at + 1]) : undefined;
+      };
       return appHref(`${base}/actions/runs/${more[0]}`, {
-        job: job > 0 && /^\d+$/.test(more[job + 1] ?? "") ? Number(more[job + 1]) : undefined,
+        job: numberAfter("job"),
+        attempt: numberAfter("attempts"),
       });
     }
     case "releases":

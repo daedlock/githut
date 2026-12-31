@@ -290,7 +290,7 @@ function ThreadComment({
   const login = comment.user?.login ?? "ghost";
   const hiddenReason = comment.minimized?.reason ?? hidden?.get(comment.node_id);
   const isHidden = hiddenReason != null;
-  // Still on its way to GitHub: nothing to link to or edit yet.
+  // Still on its way to GitHub: nothing to link to, react to or edit yet.
   const saved = comment.id > 0;
 
   return (
@@ -320,8 +320,11 @@ function ThreadComment({
           isAuthor={login === author}
           reactions={comment.reactions}
           myReactions={myReactions ?? EMPTY_MY_REACTIONS}
-          onToggleReaction={(content, existingReactionId) =>
-            toggleReaction.mutate({ commentId: comment.id, content, existingReactionId })
+          onToggleReaction={
+            saved
+              ? (content, existingReactionId) =>
+                  toggleReaction.mutate({ commentId: comment.id, content, existingReactionId })
+              : undefined
           }
           canEdit={saved && access.canWrite && (access.me?.login === login || access.canModerate)}
           rawBody={comment.body}

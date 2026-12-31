@@ -298,9 +298,29 @@ function writeMine(
   target: ReactionTarget,
   update: (mine: MyReactionsMap) => MyReactionsMap,
 ) {
-  queryClient.setQueryData<ViewerReactions>(key, (data) =>
-    withMine(data, target, update(mineFor(data, target))),
+  const partial = isPartial(queryClient, key);
+  queryClient.setQueryData<ViewerReactions>(
+    key,
+    (data) => withMine(data, target, update(mineFor(data, target))),
+    partial ? { updatedAt: 0 } : undefined,
   );
+}
+
+/**
+ * Nothing loaded yet, or only what was toggled before it did. Such an entry
+ * holds a few of the viewer's reactions, so it is dated 0 and never fresh.
+ */
+function isPartial(queryClient: QueryClient, key: QueryKey) {
+  return !queryClient.getQueryState(key)?.dataUpdatedAt;
+}
+
+/**
+ * Load the rest once the last toggle in flight settles: a toggle cancels the
+ * load it interrupts, and loading sooner could miss one still being sent.
+ */
+export function loadPartialReactions(queryClient: QueryClient, key: QueryKey) {
+  if (isPartial(queryClient, key) && queryClient.isMutating({ mutationKey: key, exact: true }) <= 1)
+    void queryClient.invalidateQueries({ queryKey: key });
 }
 
 /** Optimistically flips one reaction; returns what to restore on failure. */
@@ -467,7 +487,7 @@ async function sendReactionToggle(
  *   onMutate  — flip the count in `countsKey` and the viewer's state in `reactionsKey`
  *   onError   — restore the counts and that one target's viewer state
  *   onSuccess — record the new reaction's id so the next click can DELETE it
- *   onSettled — resync the counts
+ *   onSettled — resync the counts, and finish a first load the toggle interrupted
  * Toggles in one conversation run one after another (mutation scope), so a
  * quick add-then-remove deletes the reaction the add created.
  */
@@ -493,6 +513,7 @@ export function useViewerReactionToggle<V extends ReactionToggleVars, T>(
   const reactionsKey = viewerReactionKeys[conversation.kind](owner, repo, conversation.number);
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: reactionsKey,
     scope: { id: JSON.stringify(reactionsKey) },
     mutationFn: (vars: V) => sendReactionToggle(owner, repo, targetOf(vars), vars, meId),
     onMutate: async (vars) => {
@@ -523,6 +544,7 @@ export function useViewerReactionToggle<V extends ReactionToggleVars, T>(
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: countsKey });
+      loadPartialReactions(queryClient, reactionsKey);
     },
   });
 }

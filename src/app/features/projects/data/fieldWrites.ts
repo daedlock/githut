@@ -6,7 +6,10 @@ import type { Field, Iteration, OwnerKind, SelectOption } from "./types";
 
 /** Entries not on GitHub yet carry a local id, which is never sent. */
 export const NEW_ID = "new:";
-const sentId = (id: string) => (id.startsWith(NEW_ID) ? {} : { id });
+let created = 0;
+export const newId = () => `${NEW_ID}${++created}`;
+export const isNew = (id: string) => id.startsWith(NEW_ID);
+const sentId = (id: string) => (isNew(id) ? {} : { id });
 
 async function currentField(metaKey: readonly unknown[], fieldId: string) {
   const [, , kind, login, number] = metaKey as [string, string, OwnerKind, string, number];

@@ -63,7 +63,7 @@ describe("toInternalHref", () => {
     ["/octo/app/actions", "/octo/app/actions"],
     ["/octo/app/actions/runs/55", "/octo/app/actions/runs/55"],
     ["/octo/app/actions/runs/55/job/66", "/octo/app/actions/runs/55?job=66"],
-    ["/octo/app/actions/runs/55/attempts/2", "/octo/app/actions/runs/55"],
+    ["/octo/app/actions/runs/55/attempts/2", "/octo/app/actions/runs/55?attempt=2"],
     ["/octo/app/actions/workflows/ci.yml", null],
     // Releases
     ["/octo/app/releases", "/octo/app/releases"],

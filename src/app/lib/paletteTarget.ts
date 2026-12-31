@@ -1,5 +1,14 @@
 import { toInternalHref } from "@/app/lib/githubUrl";
 
+/** A repository or file name can hold a bare `%`, which doesn't decode. */
+function readable(href: string): string {
+  try {
+    return decodeURI(href);
+  } catch {
+    return href;
+  }
+}
+
 /**
  * The page a palette query names outright: a pasted GitHub address,
  * `owner/repo`, or `owner/repo#123`. Null when it is a search.
@@ -8,7 +17,7 @@ export function paletteTarget(query: string): { label: string; href: string } | 
   const q = query.trim();
   if (/^(https?:\/\/)?(www\.)?github\.com\/\S+$/i.test(q)) {
     const href = toInternalHref(/^https?:/i.test(q) ? q : `https://${q}`);
-    return href ? { label: decodeURI(href), href } : null;
+    return href ? { label: readable(href), href } : null;
   }
   const match = /^([a-z\d](?:[a-z\d-]*[a-z\d])?)\/([\w.-]+?)(?:#(\d+))?$/i.exec(q);
   if (!match) return null;

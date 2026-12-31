@@ -1,4 +1,6 @@
 import { CommitDialog } from "@/app/components/repo/CommitDialog";
+import { WorkflowNotice } from "@/app/components/repo/WorkflowNotice";
+import { useLockedWorkflow } from "@/app/hooks/useTokenScopes";
 
 export function DeleteFileDialog({
   open,
@@ -20,6 +22,7 @@ export function DeleteFileDialog({
   sha: string;
   onDeleted: (branch: string) => void;
 }) {
+  const locked = useLockedWorkflow([path]);
   return (
     <CommitDialog
       open={open}
@@ -38,7 +41,12 @@ export function DeleteFileDialog({
       confirmLabel="Delete file"
       destructive
       changes={() => ({ deletions: [path], expected: { [path]: sha } })}
-      onCommitted={(result) => onDeleted(result.branch)}
+      blocked={
+        locked && (
+          <WorkflowNotice owner={owner} repo={repo} branch={branch} path={path} action="delete" />
+        )
+      }
+      onCommitted={(result, here) => here && onDeleted(result.branch)}
     />
   );
 }

@@ -1,7 +1,7 @@
 /** Settings → Fields: names, options and iterations (docs/design/projects.md §8). */
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, ChevronRight, Plus, Trash2, X } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useReducer, useRef, useState } from "react";
 import { Button } from "@/app/components/ui/button";
 import {
   DropdownMenu,
@@ -16,9 +16,19 @@ import { type PickerItem, SidebarPicker } from "@/app/features/pulls/components/
 import { TipButton } from "@/app/features/pulls/components/TipButton";
 import { cn } from "@/app/lib/cn";
 import * as api from "../data/api";
-import { allIterations, NEW_ID, saveIterations, saveOptions } from "../data/fieldWrites";
+import { allIterations, isNew, newId, saveIterations, saveOptions } from "../data/fieldWrites";
+import {
+  editEntry,
+  type ListEdit,
+  type ListEdits,
+  listEdits,
+  moveEntry,
+  removeEntry,
+} from "../data/listEdits";
+import { patchMeta } from "../data/mutations";
 import { type ItemsData, projectKeys } from "../data/queries";
 import type { Field, Item, Iteration, OptionColor, ProjectMeta, SelectOption } from "../data/types";
+import { inOrder } from "../data/writeQueue";
 import { iterationRangeLabel } from "../model/grouping";
 import type { ProjectSchema } from "../model/schema";
 import { DatePicker, fieldIcon, todayIso } from "./fields";
@@ -68,6 +78,32 @@ export function FieldSettings({
 }) {
   const qc = useQueryClient();
   const [openId, setOpenId] = useState<string | null>(null);
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  // Kept here so edits that are still saving outlive a collapsed field.
+  const editing = useRef(new Map<string, unknown>());
+  const editsOf = <T extends SelectOption | Iteration>(
+    f: Field,
+    read: (field: Field) => T[],
+    save: typeof saveOptions | typeof saveIterations,
+  ) => {
+    const now = () => qc.getQueryData<ProjectMeta>(metaKey)?.fields.find((x) => x.id === f.id) ?? f;
+    const edits =
+      (editing.current.get(f.id) as ListEdits<T> | undefined) ??
+      listEdits<T>({
+        key: `field:${f.id}`,
+        read: () => read(now()),
+        save: (after) =>
+          (save as (...args: [typeof qc, typeof metaKey, Field, T[]]) => Promise<void>)(
+            qc,
+            metaKey,
+            now(),
+            after,
+          ),
+        changed: redraw,
+      });
+    editing.current.set(f.id, edits);
+    return edits;
+  };
   const withFields = (fn: (fields: Field[]) => Field[]) => (m: ProjectMeta) => ({
     ...m,
     fields: fn(m.fields),
@@ -89,7 +125,15 @@ export function FieldSettings({
       <div className="-mx-2 flex flex-col">
         {schema.custom.map((f) => {
           const Icon = fieldIcon(f);
-          const list = f.options ?? (f.dataType === "ITERATION" ? allIterations(f) : null);
+          const options =
+            f.dataType === "SINGLE_SELECT"
+              ? editsOf<SelectOption>(f, (x) => x.options ?? [], saveOptions)
+              : null;
+          const iterations =
+            f.dataType === "ITERATION"
+              ? editsOf<Iteration>(f, allIterations, saveIterations)
+              : null;
+          const list = (options ?? iterations)?.shown();
           const expanded = openId === f.id;
           return (
             <div key={f.id}>
@@ -111,14 +155,20 @@ export function FieldSettings({
                   label={`Name of ${f.name}`}
                   value={f.name}
                   disabled={disabled}
-                  onSave={(name) =>
+                  onSave={(name) => {
+                    const apply = withFields((fs) =>
+                      fs.map((x) => (x.id === f.id ? { ...x, name } : x)),
+                    );
                     void write(f.id, "Couldn't rename the field", {
-                      apply: withFields((fs) =>
-                        fs.map((x) => (x.id === f.id ? { ...x, name } : x)),
-                      ),
-                      send: () => api.updateField(f.id, { name }),
-                    })
-                  }
+                      apply,
+                      send: () =>
+                        inOrder(`field:${f.id}`, async () => {
+                          await api.updateField(f.id, { name });
+                          // A re-read by an earlier save may have put the old name back.
+                          patchMeta(qc, metaKey, apply);
+                        }),
+                    });
+                  }}
                 />
                 {saved(f.id)}
                 <span className="shrink-0 text-caption tabular-nums text-muted-foreground">
@@ -146,17 +196,17 @@ export function FieldSettings({
                   </span>
                 )}
               </div>
-              {expanded && f.options && (
+              {expanded && options && (
                 <Options
-                  key={JSON.stringify(f.options)}
-                  options={f.options}
+                  list={options.shown()}
+                  busy={options.busy()}
                   disabled={disabled}
-                  onChange={(after) =>
-                    write(f.id, "Couldn't save the options", {
-                      send: () => saveOptions(qc, metaKey, f, after),
+                  onEdit={(edit) =>
+                    void write(f.id, "Couldn't save the options", {
+                      send: () => options.run(edit),
                     })
                   }
-                  onDelete={(o, after) =>
+                  onDelete={(o) =>
                     confirm({
                       title: `Delete the option “${o.name}”?`,
                       body: `${used((i) => {
@@ -165,21 +215,23 @@ export function FieldSettings({
                       })}This can't be undone.`,
                       action: "Delete option",
                       destructive: true,
-                      run: () => saveOptions(qc, metaKey, f, after),
+                      run: () => options.run(removeEntry(o.id)),
                     })
                   }
                 />
               )}
-              {expanded && f.dataType === "ITERATION" && (
+              {expanded && iterations && (
                 <Iterations
                   field={f}
+                  list={iterations.shown()}
+                  busy={iterations.busy()}
                   disabled={disabled}
-                  onChange={(after) =>
-                    write(f.id, "Couldn't save the iterations", {
-                      send: () => saveIterations(qc, metaKey, f, after),
+                  onEdit={(edit) =>
+                    void write(f.id, "Couldn't save the iterations", {
+                      send: () => iterations.run(edit),
                     })
                   }
-                  onDelete={(it, after) =>
+                  onDelete={(it) =>
                     confirm({
                       title: `Delete “${it.title}”?`,
                       body: `${used((i) => {
@@ -188,7 +240,7 @@ export function FieldSettings({
                       })}This can't be undone.`,
                       action: "Delete iteration",
                       destructive: true,
-                      run: () => saveIterations(qc, metaKey, f, after),
+                      run: () => iterations.run(removeEntry(it.id)),
                     })
                   }
                 />
@@ -277,6 +329,36 @@ function NewField({ onCreate }: { onCreate: (name: string, type: NewType) => Pro
   );
 }
 
+/** Text being typed. It follows the saved value, except while the input has focus. */
+function useDraft(value: string) {
+  const [draft, setDraft] = useState(value);
+  /** The value the edit started from; null when not editing. */
+  const from = useRef<string | null>(null);
+  useEffect(() => {
+    if (from.current === null) setDraft(value);
+  }, [value]);
+  return {
+    draft,
+    setDraft,
+    start: () => {
+      from.current = value;
+    },
+    /** Ends the edit: what was typed, or null if that is nothing new. */
+    finish: () => {
+      const typed = draft.trim();
+      const changed = typed !== "" && typed !== (from.current ?? value);
+      from.current = null;
+      if (!changed) setDraft(value);
+      return changed ? typed : null;
+    },
+    reset: () => {
+      from.current = null;
+      setDraft(value);
+      return null;
+    },
+  };
+}
+
 /** Reads as text; edits in place. ↵ or leaving saves, Esc reverts. */
 function InlineName({
   label,
@@ -289,19 +371,18 @@ function InlineName({
   disabled: boolean;
   onSave: (v: string) => void;
 }) {
-  const [draft, setDraft] = useState(value);
+  const { draft, setDraft, start, finish, reset } = useDraft(value);
   const cancelled = useRef(false);
-  useEffect(() => setDraft(value), [value]);
   if (disabled) return <span className="min-w-0 flex-1 truncate px-1 text-ui">{value}</span>;
   return (
     <input
       aria-label={label}
       value={draft}
       onChange={(e) => setDraft(e.target.value)}
+      onFocus={start}
       onBlur={() => {
-        const next = draft.trim();
-        if (cancelled.current || !next) setDraft(value);
-        else if (next !== value) onSave(next);
+        const next = cancelled.current ? reset() : finish();
+        if (next) onSave(next);
         cancelled.current = false;
       }}
       onKeyDown={(e) => {
@@ -319,41 +400,19 @@ function InlineName({
   );
 }
 
-/** One edit at a time: the next one starts from what GitHub answered. */
-function useListEdit<T>(initial: T[], onChange: (after: T[]) => Promise<boolean>) {
-  const [list, setList] = useState(initial);
-  const [busy, setBusy] = useState(false);
-  const commit = async (after: T[]) => {
-    if (busy) return;
-    const before = list;
-    setList(after);
-    setBusy(true);
-    if (!(await onChange(after))) setList(before);
-    setBusy(false);
-  };
-  return { list, busy, commit };
-}
-
 function Options({
-  options,
+  list,
+  busy,
   disabled,
-  onChange,
+  onEdit,
   onDelete,
 }: {
-  options: SelectOption[];
+  list: SelectOption[];
+  busy: boolean;
   disabled: boolean;
-  onChange: (after: SelectOption[]) => Promise<boolean>;
-  onDelete: (option: SelectOption, after: SelectOption[]) => void;
+  onEdit: (edit: ListEdit<SelectOption>) => void;
+  onDelete: (option: SelectOption) => void;
 }) {
-  const { list, busy, commit } = useListEdit(options, onChange);
-  const locked = disabled || busy;
-  const edit = (id: string, patch: Partial<SelectOption>) =>
-    void commit(list.map((x) => (x.id === id ? { ...x, ...patch } : x)));
-  const move = (i: number, by: -1 | 1) => {
-    const next = [...list];
-    next.splice(i + by, 0, ...next.splice(i, 1));
-    void commit(next);
-  };
   return (
     <div className="flex flex-col pb-2 pl-7" aria-busy={busy}>
       {list.map((o, i) => (
@@ -364,40 +423,30 @@ function Options({
           <ColorPicker
             name={o.name}
             value={o.color}
-            disabled={locked}
-            onChange={(color) => edit(o.id, { color })}
+            disabled={disabled || isNew(o.id)}
+            onChange={(color) => onEdit(editEntry(o.id, { color }))}
           />
           <InlineName
             label={`Name of the option ${o.name}`}
             value={o.name}
-            disabled={disabled}
-            onSave={(name) => edit(o.id, { name })}
+            disabled={disabled || isNew(o.id)}
+            onSave={(name) => onEdit(editEntry(o.id, { name }))}
           />
-          {!disabled && (
+          {!disabled && !isNew(o.id) && (
             <span className={hoverOnly}>
               <TipButton
                 icon={ArrowUp}
                 label={`Move ${o.name} up`}
-                disabled={locked || i === 0}
-                onClick={() => move(i, -1)}
+                disabled={i === 0}
+                onClick={() => onEdit(moveEntry(o.id, -1))}
               />
               <TipButton
                 icon={ArrowDown}
                 label={`Move ${o.name} down`}
-                disabled={locked || i === list.length - 1}
-                onClick={() => move(i, 1)}
+                disabled={i === list.length - 1}
+                onClick={() => onEdit(moveEntry(o.id, 1))}
               />
-              <TipButton
-                icon={Trash2}
-                label={`Delete ${o.name}`}
-                disabled={locked}
-                onClick={() =>
-                  onDelete(
-                    o,
-                    list.filter((x) => x.id !== o.id),
-                  )
-                }
-              />
+              <TipButton icon={Trash2} label={`Delete ${o.name}`} onClick={() => onDelete(o)} />
             </span>
           )}
         </div>
@@ -405,17 +454,10 @@ function Options({
       {!disabled && (
         <AddRow
           label="Add option"
-          disabled={busy}
-          onAdd={(name) =>
-            void commit([
-              ...list,
-              {
-                id: `${NEW_ID}${list.length}`,
-                name,
-                color: COLORS[list.length % COLORS.length]!,
-              },
-            ])
-          }
+          onAdd={(name) => {
+            const option = { id: newId(), name, color: COLORS[list.length % COLORS.length]! };
+            onEdit((l) => [...l, option]);
+          }}
         />
       )}
     </div>
@@ -423,22 +465,14 @@ function Options({
 }
 
 /** A name first: options are never created as "Option 4" and renamed after. */
-function AddRow({
-  label,
-  disabled,
-  onAdd,
-}: {
-  label: string;
-  disabled: boolean;
-  onAdd: (name: string) => void;
-}) {
+function AddRow({ label, onAdd }: { label: string; onAdd: (name: string) => void }) {
   const [name, setName] = useState("");
   return (
     <form
       className="flex h-8 items-center gap-1 rounded-md px-1"
       onSubmit={(e) => {
         e.preventDefault();
-        if (!name.trim() || disabled) return;
+        if (!name.trim()) return;
         onAdd(name.trim());
         setName("");
       }}
@@ -454,7 +488,7 @@ function AddRow({
         className="h-7 min-w-0 flex-1 rounded-sm bg-transparent px-1 text-ui outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
       />
       {name.trim() && (
-        <Button type="submit" variant="secondary" size="xs" disabled={disabled}>
+        <Button type="submit" variant="secondary" size="xs">
           Add
         </Button>
       )}
@@ -513,21 +547,20 @@ const phase = (it: Iteration) =>
 
 function Iterations({
   field,
+  list,
+  busy,
   disabled,
-  onChange,
+  onEdit,
   onDelete,
 }: {
   field: Field;
+  list: Iteration[];
+  busy: boolean;
   disabled: boolean;
-  onChange: (after: Iteration[]) => Promise<boolean>;
-  onDelete: (it: Iteration, after: Iteration[]) => void;
+  onEdit: (edit: ListEdit<Iteration>) => void;
+  onDelete: (it: Iteration) => void;
 }) {
-  const initial = useMemo(() => allIterations(field), [field]);
-  const { list, busy, commit } = useListEdit(initial, onChange);
   const [allFinished, setAllFinished] = useState(false);
-  const locked = disabled || busy;
-  const edit = (id: string, patch: Partial<Iteration>) =>
-    void commit(list.map((x) => (x.id === id ? { ...x, ...patch } : x)));
   const duration = field.configuration?.duration ?? 14;
   const finished = list.filter((it) => phase(it) === "Finished");
   const shown = allFinished ? list : list.filter((it) => !finished.includes(it));
@@ -552,11 +585,11 @@ function Iterations({
           <InlineName
             label={`Name of ${it.title}`}
             value={it.title}
-            disabled={disabled}
-            onSave={(title) => edit(it.id, { title })}
+            disabled={disabled || isNew(it.id)}
+            onSave={(title) => onEdit(editEntry(it.id, { title }))}
           />
           <span className="shrink-0 text-caption text-muted-foreground">{phase(it)}</span>
-          {disabled ? (
+          {disabled || isNew(it.id) ? (
             <span className="shrink-0 text-caption tabular-nums text-muted-foreground">
               {iterationRangeLabel(it.startDate, it.duration)}
             </span>
@@ -565,8 +598,7 @@ function Iterations({
               <DatePicker
                 label={`Start of ${it.title}`}
                 value={it.startDate}
-                disabled={locked}
-                onChange={(startDate) => startDate && edit(it.id, { startDate })}
+                onChange={(startDate) => startDate && onEdit(editEntry(it.id, { startDate }))}
                 trigger={
                   <Button
                     variant="ghost"
@@ -581,20 +613,13 @@ function Iterations({
               <DaysInput
                 label={`Length of ${it.title} in days`}
                 value={it.duration}
-                disabled={locked}
-                onSave={(d) => edit(it.id, { duration: d })}
+                onSave={(duration) => onEdit(editEntry(it.id, { duration }))}
               />
               <span className={hoverOnly}>
                 <TipButton
                   icon={Trash2}
                   label={`Delete ${it.title}`}
-                  disabled={locked}
-                  onClick={() =>
-                    onDelete(
-                      it,
-                      list.filter((x) => x.id !== it.id),
-                    )
-                  }
+                  onClick={() => onDelete(it)}
                 />
               </span>
             </>
@@ -606,18 +631,15 @@ function Iterations({
           variant="ghost"
           size="xs"
           className="self-start text-muted-foreground"
-          disabled={busy}
           onClick={() => {
             const last = list.at(-1);
-            void commit([
-              ...list,
-              {
-                id: `${NEW_ID}${list.length}`,
-                title: `${field.name} ${list.length + 1}`,
-                startDate: last ? addDays(last.startDate, last.duration) : todayIso(),
-                duration,
-              },
-            ]);
+            const next = {
+              id: newId(),
+              title: `${field.name} ${list.length + 1}`,
+              startDate: last ? addDays(last.startDate, last.duration) : todayIso(),
+              duration,
+            };
+            onEdit((l) => [...l, next]);
           }}
         >
           <Plus data-icon="inline-start" />
@@ -631,28 +653,24 @@ function Iterations({
 function DaysInput({
   label,
   value,
-  disabled,
   onSave,
 }: {
   label: string;
   value: number;
-  disabled: boolean;
   onSave: (days: number) => void;
 }) {
-  const [draft, setDraft] = useState(String(value));
-  useEffect(() => setDraft(String(value)), [value]);
+  const { draft, setDraft, start, finish, reset } = useDraft(String(value));
   return (
     <span className="flex shrink-0 items-center gap-1 text-caption text-muted-foreground">
       <input
         aria-label={label}
         inputMode="numeric"
         value={draft}
-        readOnly={disabled}
         onChange={(e) => setDraft(e.target.value.replace(/\D/g, "").slice(0, 3))}
+        onFocus={start}
         onBlur={() => {
-          const n = Number(draft);
-          if (n > 0 && n !== value) onSave(n);
-          else setDraft(String(value));
+          const days = Number(draft) > 0 ? finish() : reset();
+          if (days) onSave(Number(days));
         }}
         onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
         className="h-6 w-8 rounded-sm bg-transparent text-right tabular-nums outline-none focus-visible:bg-background focus-visible:ring-1 focus-visible:ring-ring"

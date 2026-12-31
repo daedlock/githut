@@ -19,6 +19,7 @@ import type {
   ProjectMeta,
   View,
 } from "./types";
+import { inOrder, openSlot, track, watchWrites, writing } from "./writeQueue";
 
 export { errorText } from "./errors";
 
@@ -78,44 +79,63 @@ export function putBack(items: Item[], before: Item[], ids: ReadonlySet<string>)
   return out;
 }
 
-/** The first failure of a batch, rethrown as is (so it can be explained) with the ids that failed. */
-function throwFailed(ids: string[], results: PromiseSettledResult<unknown>[]) {
+export type Undo = () => Promise<void>;
+
+/**
+ * The first failure of a batch, rethrown as is (so it can be explained) with
+ * the ids that failed and, when some went through, an Undo for those.
+ */
+function throwFailed(ids: string[], results: PromiseSettledResult<unknown>[], undo?: Undo) {
   const failed = ids.filter((_, n) => results[n]!.status === "rejected");
   if (!failed.length) return;
   const { reason } = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
-  throw Object.assign(reason instanceof Error ? reason : new Error(String(reason)), { failed });
+  throw Object.assign(reason instanceof Error ? reason : new Error(String(reason)), {
+    failed,
+    undo,
+  });
 }
 /** Which items a failed batch left unchanged. */
 export const failedIds = (e: unknown) => (e as { failed?: string[] } | null)?.failed ?? null;
 
+const someFailed = (results: PromiseSettledResult<unknown>[]) =>
+  results.some((r) => r.status === "rejected");
+/** Undo for the part of a failed batch that went through. */
+export const undoOf = (e: unknown) => (e as { undo?: Undo } | null)?.undo;
+
 const findItem = (qc: QueryClient, projectId: string, itemId: string) =>
   qc.getQueryData<ItemsData>(projectKeys.items(projectId))?.items.find((i) => i.id === itemId);
 
-/**
- * Write order per item. Rapid edits overlap (⇧→ three times): a response or
- * re-read from an earlier write must not land over a newer optimistic value,
- * so each write takes a number and only the latest may touch the cache.
- */
-const writeSeq = new Map<string, number>();
-function beginWrite(itemId: string) {
-  const n = (writeSeq.get(itemId) ?? 0) + 1;
-  writeSeq.set(itemId, n);
-  return n;
-}
-const isLatest = (itemId: string, n: number) => writeSeq.get(itemId) === n;
+/** Projects whose loaded items include an issue: its edits show in all of them. */
+const projectsWith = (qc: QueryClient, contentId: string) =>
+  qc
+    .getQueriesData<ItemsData>({ queryKey: ["projects", "items"] })
+    .flatMap(([key, data]) =>
+      data?.items.some((i) => i.content.id === contentId) ? [key[2] as string] : [],
+    );
 
 /** Re-read one item after a write so server-side effects (workflows) land. */
-async function reconcile(qc: QueryClient, projectId: string, itemId: string, seq: number) {
+async function reconcile(qc: QueryClient, projectId: string, itemId: string) {
+  const contentId = findItem(qc, projectId, itemId)?.content.id;
+  const itemCurrent = watchWrites(itemId);
+  const contentCurrent = contentId ? watchWrites(contentId) : () => true;
+  // A newer write is in flight: its own re-read will reconcile.
+  if (!itemCurrent()) return;
   try {
     const fresh = await api.fetchItem(itemId);
-    // A newer write is in flight: its own re-read will reconcile.
-    if (fresh && isLatest(itemId, seq)) patchItem(qc, projectId, itemId, () => fresh);
+    if (fresh && itemCurrent())
+      patchItem(qc, projectId, itemId, (i) =>
+        contentCurrent() ? fresh : { ...fresh, content: i.content },
+      );
   } catch {
     // The optimistic value stays; the next refresh reconciles.
   }
   // The edit may have moved the item in or out of a filter GitHub evaluates.
   void qc.invalidateQueries({ queryKey: projectKeys.members(projectId) });
 }
+
+/** Load the item list again in the background (after the writes in flight). */
+const reloadItems = (qc: QueryClient, projectId: string) =>
+  void qc.invalidateQueries({ queryKey: projectKeys.items(projectId) });
 
 // ─── Fields ─────────────────────────────────────────────────────────────────
 
@@ -126,6 +146,59 @@ export function withValue(item: Item, fieldId: string, value: FieldValue | null)
   return { ...item, values };
 }
 
+/**
+ * Write a field's value per item: shown at once, sent in order per item. A
+ * failed one goes back to what GitHub holds, unless a newer edit is showing.
+ * `before` collects the values the writes replace.
+ */
+function sendField(
+  qc: QueryClient,
+  projectId: string,
+  field: Field,
+  next: ReadonlyMap<string, FieldValue | null>,
+  before = new Map<string, FieldValue | null>(),
+) {
+  const show = (id: string, value: FieldValue | null) =>
+    patchItem(qc, projectId, id, (i) => withValue(i, field.id, value));
+  const ids = [...next.keys()];
+  return track(
+    qc,
+    [projectId],
+    () => {
+      const writes = ids.map((id) => ({
+        id,
+        value: next.get(id)!,
+        done: writing(id),
+        slot: openSlot<FieldValue | null>(
+          `${id}|${field.id}`,
+          findItem(qc, projectId, id)?.values[field.id] ?? null,
+        ),
+      }));
+      patchItems(qc, projectId, (items) =>
+        items.map((i) => (next.has(i.id) ? withValue(i, field.id, next.get(i.id)!) : i)),
+      );
+      return Promise.allSettled(
+        writes.map(({ id, value, done, slot }) =>
+          inOrder(id, async () => {
+            before.set(id, slot.confirmed());
+            try {
+              await api.setItemField(projectId, id, field, value);
+              slot.landed(value);
+            } catch (e) {
+              if (slot.failed()) show(id, slot.confirmed());
+              throw e;
+            } finally {
+              done();
+            }
+          }),
+        ),
+      );
+    },
+    // One saved item is read again on its own; a batch reloads the list once.
+    (results) => ids.length > 1 || someFailed(results),
+  );
+}
+
 /** Set one field on items: optimistic, ordered per item, reverted on failure. Returns Undo. */
 export async function setFieldWrite(
   qc: QueryClient,
@@ -133,46 +206,29 @@ export async function setFieldWrite(
   itemIds: string[],
   field: Field,
   value: FieldValue | null,
-) {
-  const before = new Map(
-    itemIds.map((id) => [id, findItem(qc, projectId, id)?.values[field.id] ?? null]),
+): Promise<Undo> {
+  const before = new Map<string, FieldValue | null>();
+  const results = await sendField(
+    qc,
+    projectId,
+    field,
+    new Map(itemIds.map((id) => [id, value])),
+    before,
   );
-  const seq = new Map(itemIds.map((id) => [id, beginWrite(id)]));
-  patchItems(qc, projectId, (items) =>
-    items.map((i) => (before.has(i.id) ? withValue(i, field.id, value) : i)),
-  );
-  const results = await Promise.allSettled(
-    itemIds.map((id) => api.setItemField(projectId, id, field, value)),
-  );
-  const failed = itemIds.filter((_, n) => results[n]!.status === "rejected");
-  if (failed.length) {
-    // Revert only where no newer write has landed on top since.
-    const revert = new Set(failed.filter((id) => isLatest(id, seq.get(id)!)));
-    patchItems(qc, projectId, (items) =>
-      items.map((i) => (revert.has(i.id) ? withValue(i, field.id, before.get(i.id) ?? null) : i)),
-    );
-    throwFailed(itemIds, results);
-  }
-  if (itemIds.length === 1) void reconcile(qc, projectId, itemIds[0]!, seq.get(itemIds[0]!)!);
+  const done = itemIds.filter((_, n) => results[n]!.status === "fulfilled");
   /** Undo: write each item's previous value back. */
-  return async () => {
-    const undoSeq = new Map(itemIds.map((id) => [id, beginWrite(id)]));
-    patchItems(qc, projectId, (items) =>
-      items.map((i) => (before.has(i.id) ? withValue(i, field.id, before.get(i.id) ?? null) : i)),
+  const undo = async () => {
+    const undone = await sendField(
+      qc,
+      projectId,
+      field,
+      new Map(done.map((id) => [id, before.get(id) ?? null])),
     );
-    const undone = await Promise.allSettled(
-      itemIds.map((id) => api.setItemField(projectId, id, field, before.get(id) ?? null)),
-    );
-    // What couldn't be undone still has the new value.
-    const kept = new Set(
-      itemIds.filter((id, n) => undone[n]!.status === "rejected" && isLatest(id, undoSeq.get(id)!)),
-    );
-    if (kept.size)
-      patchItems(qc, projectId, (items) =>
-        items.map((i) => (kept.has(i.id) ? withValue(i, field.id, value) : i)),
-      );
-    throwFailed(itemIds, undone);
+    throwFailed(done, undone);
   };
+  throwFailed(itemIds, results, done.length ? undo : undefined);
+  if (itemIds.length === 1) void reconcile(qc, projectId, itemIds[0]!);
+  return undo;
 }
 
 export function useSetField(projectId: string | undefined) {
@@ -191,35 +247,57 @@ export function reorder(items: Item[], itemId: string, afterId: string | null) {
   if (!moving) return items;
   const rest = items.filter((i) => i.id !== itemId);
   const at = afterId ? rest.findIndex((i) => i.id === afterId) + 1 : 0;
+  // Not in the list (or the item itself): stay put rather than jump to the top.
+  if (afterId && !at) return items;
   return [...rest.slice(0, at), moving, ...rest.slice(at)];
+}
+
+/** What a move to the end goes after; null when the item is there already. */
+export const lastOther = (items: Item[], itemId: string) => {
+  const last = items.at(-1);
+  return !last || last.id === itemId ? null : last.id;
+};
+
+/** Move an item in GitHub's order: optimistic, one at a time per project. Returns Undo. */
+export async function moveWrite(
+  qc: QueryClient,
+  projectId: string,
+  itemId: string,
+  afterId: string | null,
+): Promise<Undo> {
+  const items = () => qc.getQueryData<ItemsData>(projectKeys.items(projectId))?.items ?? [];
+  const above = () => {
+    const list = items();
+    const index = list.findIndex((i) => i.id === itemId);
+    return index > 0 ? list[index - 1]!.id : null;
+  };
+  const send = (after: string | null, before = { after: null as string | null }) =>
+    track(qc, [projectId], () => {
+      const slot = openSlot(`${itemId}|position`, above());
+      patchItems(qc, projectId, (list) => reorder(list, itemId, after));
+      return inOrder(`order:${projectId}`, async () => {
+        before.after = slot.confirmed();
+        try {
+          await api.moveItem(projectId, itemId, after);
+          slot.landed(after);
+        } catch (e) {
+          // Put just this item back (a snapshot restore would undo newer writes too).
+          if (slot.failed())
+            patchItems(qc, projectId, (list) => reorder(list, itemId, slot.confirmed()));
+          throw e;
+        }
+      });
+    });
+  const before = { after: null as string | null };
+  await send(afterId, before);
+  return () => send(before.after);
 }
 
 export function useMoveItem(projectId: string | undefined) {
   const qc = useQueryClient();
   return useCallback(
-    async (itemId: string, afterId: string | null) => {
-      if (!projectId) return;
-      const list = qc.getQueryData<ItemsData>(projectKeys.items(projectId))?.items ?? [];
-      const index = list.findIndex((i) => i.id === itemId);
-      const previousAfter = index > 0 ? list[index - 1]!.id : null;
-      patchItems(qc, projectId, (items) => reorder(items, itemId, afterId));
-      try {
-        await api.moveItem(projectId, itemId, afterId);
-      } catch (e) {
-        // Put just this item back (a snapshot restore would undo newer writes too).
-        patchItems(qc, projectId, (items) => reorder(items, itemId, previousAfter));
-        throw e;
-      }
-      return async () => {
-        patchItems(qc, projectId, (items) => reorder(items, itemId, previousAfter));
-        try {
-          await api.moveItem(projectId, itemId, previousAfter);
-        } catch (e) {
-          patchItems(qc, projectId, (items) => reorder(items, itemId, afterId));
-          throw e;
-        }
-      };
-    },
+    (itemId: string, afterId: string | null) =>
+      projectId ? moveWrite(qc, projectId, itemId, afterId) : Promise.resolve(undefined),
     [qc, projectId],
   );
 }
@@ -248,19 +326,24 @@ export async function archiveWrite(
   const patch = (fn: (items: Item[]) => Item[]) =>
     qc.setQueryData<ItemsData>(from, (d) => (d ? { ...d, items: fn(d.items) } : d));
   const run = async (ids: string[], on: boolean) => {
+    const results = await track(qc, [projectId], () => send(ids, on), someFailed);
+    const done = ids.filter((_, n) => results[n]!.status === "fulfilled");
+    throwFailed(ids, results, on && done.length ? () => run(done, false) : undefined);
+  };
+  const send = async (ids: string[], on: boolean) => {
     const set = new Set(ids);
     const take = (items: Item[]) => items.filter((i) => !set.has(i.id));
     const back = (which: ReadonlySet<string>) => (items: Item[]) => putBack(items, before, which);
     patch(on ? take : back(set));
     const results = await Promise.allSettled(
-      ids.map((id) => api.archiveItem(projectId, id, on ? archived : !archived)),
+      ids.map((id) => inOrder(id, () => api.archiveItem(projectId, id, on ? archived : !archived))),
     );
     const failed = new Set(ids.filter((_, n) => results[n]!.status === "rejected"));
     if (failed.size) patch(on ? back(failed) : (items) => items.filter((i) => !failed.has(i.id)));
     const done = ids.length - failed.size;
     bumpArchived(qc, projectId, (on === archived ? 1 : -1) * done);
     if (done) void qc.invalidateQueries({ queryKey: to });
-    throwFailed(ids, results);
+    return results;
   };
   await run(itemIds, true);
   return () => run(itemIds, false);
@@ -283,63 +366,92 @@ const projectFields = (qc: QueryClient, projectId: string) =>
 /**
  * Remove items from the project. Undo adds the issue or pull request again,
  * which GitHub treats as a new item, so its field values and place are written
- * back one by one. Drafts are deleted by GitHub and can't come back.
+ * back one by one. Drafts are deleted by GitHub and can't come back. When some
+ * can't be removed, the error carries their ids and Undo for the others.
+ * `loaded` stands in for a project whose items aren't in the cache.
  */
-export async function removeWrite(qc: QueryClient, projectId: string, itemIds: string[]) {
+export async function removeWrite(
+  qc: QueryClient,
+  projectId: string,
+  itemIds: string[],
+  loaded?: { items: Item[]; fields: Field[] },
+): Promise<Undo | undefined> {
   const ids = new Set(itemIds);
-  const before = qc.getQueryData<ItemsData>(projectKeys.items(projectId))?.items ?? [];
-  patchItems(qc, projectId, (items) => items.filter((i) => !ids.has(i.id)));
-  const results = await Promise.allSettled(itemIds.map((id) => api.removeItem(projectId, id)));
-  const failed = new Set(itemIds.filter((_, n) => results[n]!.status === "rejected"));
-  if (failed.size) patchItems(qc, projectId, (items) => putBack(items, before, failed));
-  throwFailed(itemIds, results);
-  const restorable = before.filter(
-    (i) => ids.has(i.id) && i.content.id && i.content.type !== "DraftIssue",
+  const listed = qc.getQueryData<ItemsData>(projectKeys.items(projectId))?.items ?? [];
+  const placed = new Set(listed.map((i) => i.id));
+  const before = [...listed, ...(loaded?.items.filter((i) => !placed.has(i.id)) ?? [])];
+  const results = await track(
+    qc,
+    [projectId],
+    async () => {
+      patchItems(qc, projectId, (items) => items.filter((i) => !ids.has(i.id)));
+      const settled = await Promise.allSettled(
+        itemIds.map((id) => inOrder(id, () => api.removeItem(projectId, id))),
+      );
+      const failed = new Set(itemIds.filter((_, n) => settled[n]!.status === "rejected"));
+      if (failed.size) patchItems(qc, projectId, (items) => putBack(items, before, failed));
+      return settled;
+    },
+    someFailed,
   );
-  if (!restorable.length) return undefined;
-  return async () => {
-    const fields = new Map(projectFields(qc, projectId).map((f) => [f.id, f]));
+  const gone = new Set(itemIds.filter((_, n) => results[n]!.status === "fulfilled"));
+  const restorable = before.filter(
+    (i) => gone.has(i.id) && i.content.id && i.content.type !== "DraftIssue",
+  );
+  const fieldsBefore = loaded?.fields ?? projectFields(qc, projectId);
+  const restore = async () => {
+    const live = projectFields(qc, projectId);
+    const fields = new Map((live.length ? live : fieldsBefore).map((f) => [f.id, f]));
     /** Restored items have new ids; later ones may sit after them. */
     const renamed = new Map<string, string>();
     const incomplete = new Set<string>();
     let cause: unknown;
-    try {
-      for (const item of restorable) {
-        const itemId = await api.addExisting(projectId, item.content.id!);
-        renamed.set(item.id, itemId);
-        const listed = qc.getQueryData<ItemsData>(projectKeys.items(projectId))?.items ?? [];
-        const above = before
-          .slice(0, before.indexOf(item))
-          .reverse()
-          .map((i) => renamed.get(i.id) ?? i.id)
-          .find((id) => listed.some((i) => i.id === id) || [...renamed.values()].includes(id));
-        const writes = Object.entries(item.values).flatMap(([fieldId, value]) => {
-          const field = fields.get(fieldId);
-          // The title belongs to the issue, not to the project.
-          if (!field || field.dataType === "TITLE") return [];
-          return [
-            api.setItemField(projectId, itemId, field, value).catch((e) => {
-              incomplete.add(field.name);
-              cause ??= e;
-            }),
-          ];
-        });
-        await Promise.all([
-          ...writes,
+    for (const item of restorable) {
+      const itemId = await api.addExisting(projectId, item.content.id!);
+      renamed.set(item.id, itemId);
+      const now = qc.getQueryData<ItemsData>(projectKeys.items(projectId))?.items ?? [];
+      const above = before
+        .slice(0, before.indexOf(item))
+        .reverse()
+        .map((i) => renamed.get(i.id) ?? i.id)
+        .find((id) => now.some((i) => i.id === id) || [...renamed.values()].includes(id));
+      const writes = Object.entries(item.values).flatMap(([fieldId, value]) => {
+        const field = fields.get(fieldId);
+        // The title belongs to the issue, not to the project.
+        if (!field || field.dataType === "TITLE") return [];
+        return [
+          api.setItemField(projectId, itemId, field, value).catch((e) => {
+            incomplete.add(field.name);
+            cause ??= e;
+          }),
+        ];
+      });
+      // Without the list we don't know its place: GitHub adds it at the end.
+      if (placed.has(item.id))
+        writes.push(
           api.moveItem(projectId, itemId, above ?? null).catch((e) => {
             incomplete.add("its position");
             cause ??= e;
           }),
-        ]);
-      }
-    } finally {
-      await qc.invalidateQueries({ queryKey: projectKeys.items(projectId) });
+        );
+      await Promise.all(writes);
     }
     if (incomplete.size)
       throw new Error(
         errorText(cause, `The item is back, but without ${[...incomplete].join(", ")}`),
       );
   };
+  const undo = restorable.length
+    ? async () => {
+        try {
+          await track(qc, [projectId], restore);
+        } finally {
+          await qc.invalidateQueries({ queryKey: projectKeys.items(projectId) });
+        }
+      }
+    : undefined;
+  throwFailed(itemIds, results, undo);
+  return undo;
 }
 
 export function useRemoveItems(projectId: string | undefined) {
@@ -395,7 +507,10 @@ export class PartialCreate extends Error {
   }
 }
 
-export async function createItem(qc: QueryClient, req: CreateRequest): Promise<string> {
+export const createItem = (qc: QueryClient, req: CreateRequest): Promise<string> =>
+  track(qc, [req.projectId], () => create(qc, req));
+
+async function create(qc: QueryClient, req: CreateRequest): Promise<string> {
   const p: CreateProgress = { ...req.resume };
   // 1. Create or locate content, then add to the project.
   if (!p.itemId) {
@@ -442,8 +557,10 @@ export async function createItem(qc: QueryClient, req: CreateRequest): Promise<s
     }
   }
   // Bring the confirmed item into the cache at its place.
-  const fresh = await api.fetchItem(p.itemId);
-  if (fresh)
+  // It exists by now: failing here would make a retry create it twice.
+  const fresh = await api.fetchItem(p.itemId).catch(() => null);
+  if (!fresh) reloadItems(qc, req.projectId);
+  else
     patchItems(qc, req.projectId, (items) => {
       const without = items.filter((i) => i.id !== fresh.id);
       if (req.afterId === undefined) return [...without, fresh];
@@ -458,7 +575,7 @@ export function useConvertDraft(projectId: string | undefined) {
     async (itemId: string, repositoryId: string) => {
       if (!projectId) return;
       await api.convertDraft(itemId, repositoryId);
-      await reconcile(qc, projectId, itemId, beginWrite(itemId));
+      await reconcile(qc, projectId, itemId);
     },
     [qc, projectId],
   );
@@ -481,43 +598,68 @@ export async function updateContentWrite(
   if (!content.id) return;
   const { id } = content;
   const detailKey = projectKeys.detail(id);
-  const before = {
-    ...(patch.title != null ? { title: content.title } : {}),
-    ...(patch.state ? { state: content.state, stateReason: content.stateReason } : {}),
-  };
-  const bodyBefore = qc.getQueryData<{ body: string }>(detailKey)?.body;
   const setBody = (body: string) =>
     qc.setQueryData(detailKey, (d: { body: string } | undefined) => (d ? { ...d, body } : d));
-  patchContent(qc, id, (c) => ({
-    ...c,
-    ...(patch.title != null ? { title: patch.title } : {}),
-    ...(patch.state === "open" ? { state: "OPEN", stateReason: null } : {}),
-    ...(patch.state === "closed"
-      ? {
-          state: "CLOSED",
-          stateReason: patch.stateReason === "not_planned" ? "NOT_PLANNED" : "COMPLETED",
-        }
-      : {}),
-  }));
-  if (patch.body != null) setBody(patch.body);
-  try {
-    if (content.type === "DraftIssue")
-      await api.updateDraft(id, {
-        ...(patch.title != null ? { title: patch.title } : {}),
-        ...(patch.body != null ? { body: patch.body } : {}),
-      });
-    else
-      await api.updateIssue(content, {
-        ...(patch.title != null ? { title: patch.title } : {}),
-        ...(patch.body != null ? { body: patch.body } : {}),
-        ...(patch.state ? { state: patch.state } : {}),
-        ...(patch.stateReason ? { state_reason: patch.stateReason } : {}),
-      });
-  } catch (e) {
-    patchContent(qc, id, (c) => ({ ...c, ...before }));
-    if (patch.body != null && bodyBefore != null) setBody(bodyBefore);
-    throw e;
-  }
+  await track(qc, projectsWith(qc, id), () => {
+    const now = latestContent(qc, content);
+    const bodyNow = qc.getQueryData<{ body: string }>(detailKey)?.body;
+    /** One value the edit changes: its slot, and how to show a value of it. */
+    const part = <T>(name: string, current: T, next: T, show: (value: T) => void) => {
+      const slot = openSlot(`${id}|${name}`, current);
+      show(next);
+      return {
+        landed: () => slot.landed(next),
+        failed: () => slot.failed() && show(slot.confirmed()),
+      };
+    };
+    const show = (over: Partial<ItemContent>) => patchContent(qc, id, (c) => ({ ...c, ...over }));
+    const parts = [
+      ...(patch.title != null
+        ? [part("title", now.title, patch.title, (title) => show({ title }))]
+        : []),
+      ...(patch.state
+        ? [
+            part<Pick<ItemContent, "state" | "stateReason">>(
+              "state",
+              { state: now.state, stateReason: now.stateReason },
+              patch.state === "open"
+                ? { state: "OPEN", stateReason: null }
+                : {
+                    state: "CLOSED",
+                    stateReason: patch.stateReason === "not_planned" ? "NOT_PLANNED" : "COMPLETED",
+                  },
+              show,
+            ),
+          ]
+        : []),
+      ...(patch.body != null && bodyNow != null
+        ? [part("body", bodyNow, patch.body, setBody)]
+        : []),
+    ];
+    const done = writing(id);
+    return inOrder(id, async () => {
+      try {
+        if (content.type === "DraftIssue")
+          await api.updateDraft(id, {
+            ...(patch.title != null ? { title: patch.title } : {}),
+            ...(patch.body != null ? { body: patch.body } : {}),
+          });
+        else
+          await api.updateIssue(content, {
+            ...(patch.title != null ? { title: patch.title } : {}),
+            ...(patch.body != null ? { body: patch.body } : {}),
+            ...(patch.state ? { state: patch.state } : {}),
+            ...(patch.stateReason ? { state_reason: patch.stateReason } : {}),
+          });
+        for (const p of parts) p.landed();
+      } catch (e) {
+        for (const p of parts) p.failed();
+        throw e;
+      } finally {
+        done();
+      }
+    });
+  });
   // The issue's own page and lists show the same title, text and state.
   if (content.repository && content.number != null) {
     const { owner, name } = content.repository;
@@ -536,19 +678,6 @@ export function useUpdateContent() {
     (content: ItemContent, patch: ContentPatch) => updateContentWrite(qc, content, patch),
     [qc],
   );
-}
-
-/** Set edits go out one at a time per issue, so adding then removing the same label ends removed. */
-const queues = new Map<string, Promise<unknown>>();
-function inOrder<T>(contentId: string, run: () => Promise<T>): Promise<T> {
-  const next = (queues.get(contentId) ?? Promise.resolve()).catch(() => {}).then(run);
-  queues.set(contentId, next);
-  void next
-    .finally(() => {
-      if (queues.get(contentId) === next) queues.delete(contentId);
-    })
-    .catch(() => {});
-  return next;
 }
 
 /**
@@ -603,17 +732,22 @@ async function editSet<T>(
   const have = new Set(set.list(latestContent(qc, content)).map(set.key));
   const added = add.filter((x) => !have.has(set.key(x)));
   const removed = remove.filter((x) => have.has(set.key(x)));
-  const run = async (a: T[], r: T[], backA: T[], backR: T[]) => {
-    const apply = (x: T[], y: T[]) =>
-      patchContent(qc, id, (c) => set.patch(c, applySet(set.list(c), x, y, set.key)));
-    apply(a, r);
-    try {
-      await inOrder(id, () => set.send(content, a.map(set.key), r.map(set.key)));
-    } catch (e) {
-      apply(backA, backR);
-      throw e;
-    }
-  };
+  // One at a time per issue, so adding then removing the same label ends removed.
+  const run = (a: T[], r: T[], backA: T[], backR: T[]) =>
+    track(qc, projectsWith(qc, id), async () => {
+      const apply = (x: T[], y: T[]) =>
+        patchContent(qc, id, (c) => set.patch(c, applySet(set.list(c), x, y, set.key)));
+      const done = writing(id);
+      apply(a, r);
+      try {
+        await inOrder(id, () => set.send(content, a.map(set.key), r.map(set.key)));
+      } catch (e) {
+        apply(backA, backR);
+        throw e;
+      } finally {
+        done();
+      }
+    });
   await run(add, remove, removed, added);
   return async () => {
     if (added.length || removed.length) await run(removed, added, added, removed);
@@ -644,11 +778,13 @@ export function useEditSet<T extends Person | Label>(
     async (contents: ItemContent[], add: T[], remove: T[]) => {
       const ids = contents.map((c) => c.id ?? "");
       const results = await Promise.allSettled(contents.map((c) => edit(qc, c, add, remove)));
-      throwFailed(ids, results);
-      return async () => {
+      const done = ids.filter((_, n) => results[n]!.status === "fulfilled");
+      const undo = async () => {
         const undos = results.flatMap((r) => (r.status === "fulfilled" ? [r.value()] : []));
-        throwFailed(ids, await Promise.allSettled(undos));
+        throwFailed(done, await Promise.allSettled(undos));
       };
+      throwFailed(ids, results, done.length ? undo : undefined);
+      return undo;
     },
     [qc, edit],
   );
@@ -680,17 +816,26 @@ export function useSetMilestone() {
       next: { id: string; title: string; dueOn: string | null; number: number } | null,
     ) => {
       if (!content.id) return;
-      const before = content.milestone;
-      patchContent(qc, content.id, (c) => ({
-        ...c,
-        milestone: next ? { id: next.id, title: next.title, dueOn: next.dueOn } : null,
-      }));
-      try {
-        await api.setMilestone(content, next?.number ?? null);
-      } catch (e) {
-        patchContent(qc, content.id, (c) => ({ ...c, milestone: before }));
-        throw e;
-      }
+      const { id } = content;
+      const show = (milestone: ItemContent["milestone"]) =>
+        patchContent(qc, id, (c) => ({ ...c, milestone }));
+      const to = next ? { id: next.id, title: next.title, dueOn: next.dueOn } : null;
+      await track(qc, projectsWith(qc, id), () => {
+        const slot = openSlot(`${id}|milestone`, latestContent(qc, content).milestone);
+        const done = writing(id);
+        show(to);
+        return inOrder(id, async () => {
+          try {
+            await api.setMilestone(content, next?.number ?? null);
+            slot.landed(to);
+          } catch (e) {
+            if (slot.failed()) show(slot.confirmed());
+            throw e;
+          } finally {
+            done();
+          }
+        });
+      });
     },
     [qc],
   );
@@ -708,6 +853,130 @@ export function patchMeta(
   return prev;
 }
 
+/** Take back an edit of the project (`before` to `after`), key by key, where it still shows. */
+export function revertMeta(
+  qc: QueryClient,
+  metaKey: readonly unknown[],
+  before: ProjectMeta,
+  after: ProjectMeta,
+) {
+  patchMeta(qc, metaKey, (m) => {
+    const back = Object.entries(before).filter(([k, v]) => {
+      const key = k as keyof ProjectMeta;
+      return after[key] !== v && m[key] === after[key];
+    });
+    return { ...m, ...Object.fromEntries(back) };
+  });
+  void qc.invalidateQueries({ queryKey: metaKey });
+}
+
+/**
+ * An optimistic edit of some keys of the project or one of its views, one
+ * request at a time. A failure puts back only the keys it changed, unless a
+ * newer edit is showing, and reads the project again.
+ */
+export function editKeys<T extends object>(
+  qc: QueryClient,
+  metaKey: readonly unknown[],
+  id: string,
+  read: (m: ProjectMeta) => T | undefined,
+  show: (m: ProjectMeta, over: Partial<T>) => ProjectMeta,
+  over: Partial<T>,
+  send: () => Promise<unknown>,
+): Promise<void> {
+  const meta = qc.getQueryData<ProjectMeta>(metaKey);
+  const now = meta && read(meta);
+  const keys = (Object.keys(over) as (keyof T & string)[]).map((key) => ({
+    key,
+    slot: openSlot<T[keyof T] | undefined>(`${id}|${key}`, now?.[key]),
+  }));
+  patchMeta(qc, metaKey, (m) => show(m, over));
+  return inOrder(`meta:${id}`, async () => {
+    try {
+      await send();
+      const shown = keys.flatMap(({ key, slot }) =>
+        slot.landed(over[key]) ? [[key, over[key]]] : [],
+      );
+      // A refresh that began earlier may have put the old values back.
+      patchMeta(qc, metaKey, (m) => show(m, Object.fromEntries(shown)));
+    } catch (e) {
+      const back = keys.flatMap(({ key, slot }) =>
+        slot.failed() ? [[key, slot.confirmed()]] : [],
+      );
+      if (now) patchMeta(qc, metaKey, (m) => show(m, Object.fromEntries(back)));
+      void qc.invalidateQueries({ queryKey: metaKey });
+      throw e;
+    }
+  });
+}
+
+export function updateViewWrite(
+  qc: QueryClient,
+  metaKey: readonly unknown[],
+  viewId: string,
+  patch: Parameters<typeof api.updateView>[1],
+) {
+  return editKeys<View>(
+    qc,
+    metaKey,
+    viewId,
+    (m) => m.views.find((v) => v.id === viewId),
+    (m, over) => ({
+      ...m,
+      views: m.views.map((v) => (v.id === viewId ? { ...v, ...over } : v)),
+    }),
+    {
+      ...(patch.name != null ? { name: patch.name } : {}),
+      ...(patch.layout ? { layout: patch.layout } : {}),
+      ...(patch.filter != null ? { filter: patch.filter || null } : {}),
+      ...(patch.visibleFieldIds ? { visibleFieldIds: patch.visibleFieldIds } : {}),
+    },
+    () => api.updateView(viewId, patch),
+  );
+}
+
+/** Delete a view. If GitHub refuses, just that tab returns, where it was. */
+export async function removeViewWrite(
+  qc: QueryClient,
+  metaKey: readonly unknown[],
+  viewId: string,
+) {
+  const before = patchMeta(qc, metaKey, (m) => ({
+    ...m,
+    views: m.views.filter((v) => v.id !== viewId),
+  }))?.views;
+  try {
+    await inOrder(`meta:${viewId}`, () => api.deleteView(viewId));
+  } catch (e) {
+    const at = before?.findIndex((v) => v.id === viewId) ?? -1;
+    if (at >= 0)
+      patchMeta(qc, metaKey, (m) =>
+        m.views.some((v) => v.id === viewId)
+          ? m
+          : { ...m, views: [...m.views.slice(0, at), before![at]!, ...m.views.slice(at)] },
+      );
+    void qc.invalidateQueries({ queryKey: metaKey });
+    throw e;
+  }
+}
+
+/** Change the project's own properties. */
+export const updateProjectWrite = (
+  qc: QueryClient,
+  metaKey: readonly unknown[],
+  projectId: string,
+  patch: Parameters<typeof api.updateProject>[1],
+) =>
+  editKeys<ProjectMeta>(
+    qc,
+    metaKey,
+    projectId,
+    (m) => m,
+    (m, over) => ({ ...m, ...over }),
+    patch,
+    () => api.updateProject(projectId, patch),
+  );
+
 export function useViewWrites(metaKey: readonly unknown[], projectId: string | undefined) {
   const qc = useQueryClient();
   return {
@@ -721,45 +990,11 @@ export function useViewWrites(metaKey: readonly unknown[], projectId: string | u
       [qc, metaKey, projectId],
     ),
     update: useCallback(
-      async (viewId: string, patch: Parameters<typeof api.updateView>[1]) => {
-        const prev = patchMeta(qc, metaKey, (m) => ({
-          ...m,
-          views: m.views.map((v) =>
-            v.id === viewId
-              ? {
-                  ...v,
-                  ...(patch.name != null ? { name: patch.name } : {}),
-                  ...(patch.layout ? { layout: patch.layout } : {}),
-                  ...(patch.filter != null ? { filter: patch.filter || null } : {}),
-                  ...(patch.visibleFieldIds ? { visibleFieldIds: patch.visibleFieldIds } : {}),
-                }
-              : v,
-          ),
-        }));
-        try {
-          await api.updateView(viewId, patch);
-        } catch (e) {
-          if (prev) qc.setQueryData(metaKey, prev);
-          throw e;
-        }
-      },
+      (viewId: string, patch: Parameters<typeof api.updateView>[1]) =>
+        updateViewWrite(qc, metaKey, viewId, patch),
       [qc, metaKey],
     ),
-    remove: useCallback(
-      async (viewId: string) => {
-        const prev = patchMeta(qc, metaKey, (m) => ({
-          ...m,
-          views: m.views.filter((v) => v.id !== viewId),
-        }));
-        try {
-          await api.deleteView(viewId);
-        } catch (e) {
-          if (prev) qc.setQueryData(metaKey, prev);
-          throw e;
-        }
-      },
-      [qc, metaKey],
-    ),
+    remove: useCallback((viewId: string) => removeViewWrite(qc, metaKey, viewId), [qc, metaKey]),
   };
 }
 
@@ -768,14 +1003,8 @@ export function useUpdateProject(metaKey: readonly unknown[], projectId: string 
   return useCallback(
     async (patch: Parameters<typeof api.updateProject>[1]) => {
       if (!projectId) return;
-      const prev = patchMeta(qc, metaKey, (m) => ({ ...m, ...patch }));
-      try {
-        await api.updateProject(projectId, patch);
-        void qc.invalidateQueries({ queryKey: ["projects", "owner"] });
-      } catch (e) {
-        if (prev) qc.setQueryData(metaKey, prev);
-        throw e;
-      }
+      await updateProjectWrite(qc, metaKey, projectId, patch);
+      void qc.invalidateQueries({ queryKey: ["projects", "owner"] });
     },
     [qc, metaKey, projectId],
   );

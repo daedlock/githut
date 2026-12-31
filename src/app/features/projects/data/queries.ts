@@ -24,6 +24,7 @@ import {
 } from "./api";
 import { persisted, restore } from "./persist";
 import type { Item, OwnerKind, ProjectMeta, ProjectSummary } from "./types";
+import { writesSettled } from "./writeQueue";
 
 export const projectKeys = {
   all: ["projects"] as const,
@@ -127,9 +128,16 @@ export const itemsQuery = (qc: QueryClient, projectId: string, archived = false)
       const items: Item[] = [];
       let after: string | null = null;
       let totalCount = 0;
-      for (;;) {
+      const checkAborted = () => {
         if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      };
+      // A page read before an edit is saved would show the old value again.
+      await writesSettled(qc, projectId);
+      for (;;) {
+        checkAborted();
         const page = await fetchItemsPage(projectId, after, archived);
+        // An edit made while we loaded cancels this refresh: publish and store nothing more.
+        checkAborted();
         items.push(...page.items);
         totalCount = page.totalCount;
         if (!page.hasNextPage || !page.endCursor) break;

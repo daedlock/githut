@@ -29,9 +29,9 @@ import { errorStatus } from "@/app/lib/github/errors";
 import { useActionsAccess, useEnvironments, useWorkflowDispatchSchema } from "../hooks";
 import { dispatchError } from "../lib/dispatchError";
 import {
+  type DispatchEdits,
   type DispatchInput,
-  type DispatchValues,
-  initialValues,
+  editedValues,
   serializeInputs,
   validateInputs,
 } from "../lib/parseDispatchInputs";
@@ -63,7 +63,7 @@ export function DispatchDialog({
     kind: "branch",
   });
   // Only what was typed is kept, so another ref's defaults show through.
-  const [edited, setEdited] = useState<DispatchValues>({});
+  const [edited, setEdited] = useState<DispatchEdits>({});
   const [tried, setTried] = useState(false);
   const { schema, isPending, error, refetch } = useWorkflowDispatchSchema(
     owner,
@@ -76,7 +76,7 @@ export function DispatchDialog({
   const dispatch = useDispatchWorkflow(owner, repo, me);
 
   const inputs = schema?.dispatchable ? schema.inputs : [];
-  const values: DispatchValues = { ...initialValues(inputs), ...edited };
+  const values = editedValues(inputs, edited);
   const errors = validateInputs(inputs, values);
 
   function submit(e: FormEvent) {
@@ -178,7 +178,9 @@ export function DispatchDialog({
                   input={input}
                   value={values[input.key]}
                   error={tried ? errors[input.key] : undefined}
-                  onChange={(value) => setEdited((prev) => ({ ...prev, [input.key]: value }))}
+                  onChange={(value) =>
+                    setEdited((prev) => ({ ...prev, [input.key]: { type: input.type, value } }))
+                  }
                 />
               ))
             )}

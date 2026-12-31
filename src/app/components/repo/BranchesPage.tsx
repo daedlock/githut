@@ -39,11 +39,12 @@ import {
   type BranchGroup,
   type BranchOverview,
   type Divergence,
+  deleteWarning,
   refNameProblem,
   selectBranches,
   useBranchPages,
   useCreateBranch,
-  useDeleteRef,
+  useDeleteBranch,
   useDivergence,
 } from "@/app/hooks/useRepoRefs";
 import { useCanMutate } from "@/app/lib/connectivity";
@@ -120,28 +121,32 @@ export function BranchesPage({
     shown.filter((b) => b.name !== defaultBranch).map((b) => b.name),
   );
   const create = useCreateBranch(owner, repo);
-  const remove = useDeleteRef(owner, repo, "branch");
+  const remove = useDeleteBranch(owner, repo);
   useListNavigation(!pages.isPending);
 
   async function deleteBranch(branch: BranchOverview) {
-    await remove.mutateAsync(branch.name);
+    const sha = await remove.mutateAsync({ name: branch.name, sha: branch.sha });
+    if (!sha) {
+      toast.success(`${branch.name} was already deleted`);
+      return;
+    }
     toast.success(`Deleted ${branch.name}`, {
       duration: 15_000,
       action: {
         label: "Restore",
-        onClick: () =>
-          create.mutate(
-            { name: branch.name, sha: branch.sha },
-            {
-              onSuccess: () => toast.success(`Restored ${branch.name}`),
-              onError: (error) =>
-                toast.error(`Couldn't restore ${branch.name}`, {
-                  description: describeError(error),
-                }),
-            },
-          ),
+        onClick: () => void restoreBranch(branch.name, sha),
       },
     });
+  }
+
+  // The toast outlives this page, and a mutation's own callbacks don't.
+  async function restoreBranch(name: string, sha: string) {
+    try {
+      await create.mutateAsync({ name, sha });
+      toast.success(`Restored ${name}`);
+    } catch (error) {
+      toast.error(`Couldn't restore ${name}`, { description: describeError(error) });
+    }
   }
 
   const row = (branch: BranchOverview) => (
@@ -296,13 +301,8 @@ export function BranchesPage({
         description={
           <>
             <span className="font-mono text-caption break-all">{deleting?.name}</span> is removed
-            from GitHub for everyone.
-            {deleting?.pull?.state === "OPEN" &&
-              ` Pull request #${deleting.pull.number} is open from it and will be closed.`}
-            {!!deleting &&
-              !!divergence.data?.[deleting.name]?.ahead &&
-              deleting.pull?.state !== "MERGED" &&
-              ` It has ${divergence.data[deleting.name]?.ahead} commits that aren't in ${defaultBranch}.`}{" "}
+            from GitHub for everyone.{" "}
+            {deleting && deleteWarning(deleting, divergence.data?.[deleting.name], defaultBranch)}{" "}
             You can restore it right after.
           </>
         }

@@ -6,6 +6,7 @@ import {
   toastFailure,
 } from "@/app/features/pulls/hooks";
 import { graphqlWrite } from "@/app/features/pulls/lib/graphqlWrite";
+import type { MergeText } from "@/app/features/pulls/lib/mergeText";
 import { evictETagsForRepo, getGitHubClient } from "@/app/lib/github/client";
 import { useAuthStore } from "@/app/stores/auth";
 
@@ -150,7 +151,6 @@ export function usePrExtras(owner: string, repo: string, number: number) {
 
 // ─── Merge commit text ─────────────────────────────────────────────────────
 
-export type MergeText = { title: string; body: string };
 export type MergeDefaults = {
   method: MergeMethod;
   text: Record<"merge" | "squash", MergeText>;

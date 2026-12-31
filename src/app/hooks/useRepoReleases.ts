@@ -134,17 +134,30 @@ export function useReleasePages(owner: string, repo: string) {
   });
 }
 
+async function fetchReleaseById(owner: string, repo: string, id: number, signal?: AbortSignal) {
+  const res = await getGitHubClient().request("GET /repos/{owner}/{repo}/releases/{release_id}", {
+    owner,
+    repo,
+    release_id: id,
+    request: { signal },
+  });
+  return ReleaseSchema.parse(res.data);
+}
+
 /**
- * One release by tag. GitHub only looks up published ones that way, so a
- * draft (visible to people with write access) is found in the listing.
+ * One release, by `id` when it is known: a tag can belong to a published
+ * release and any number of drafts at once. By tag, GitHub only looks up
+ * published ones, so a draft (visible to people with write access) is found in
+ * the listing.
  */
-export function useRelease(owner: string, repo: string, tag: string) {
+export function useRelease(owner: string, repo: string, tag: string, id?: number) {
   const token = useAuthStore((s) => s.token);
   return useQuery({
-    queryKey: ["repo-release", owner, repo, tag],
+    queryKey: ["repo-release", owner, repo, id ?? tag],
     enabled: !!token && !!owner && !!repo && !!tag,
     staleTime: 60_000,
     queryFn: async ({ signal }): Promise<Release> => {
+      if (id) return fetchReleaseById(owner, repo, id, signal);
       const client = getGitHubClient();
       try {
         const res = await client.request("GET /repos/{owner}/{repo}/releases/tags/{tag}", {
@@ -197,31 +210,79 @@ export type ReleaseInput = {
   body: string;
   draft: boolean;
   prerelease: boolean;
-  make_latest: "true" | "false";
+  /** Left out, GitHub keeps whichever release is the latest. */
+  make_latest?: "true" | "false";
 };
 
-/** Creates a release, or saves the one with `id`. */
+/** What an edit starts from, to notice when somebody else saves in between. */
+export type ReleaseSnapshot = {
+  tag: string;
+  target: string;
+  name: string;
+  body: string;
+  prerelease: boolean;
+  draft: boolean;
+};
+
+export function releaseSnapshot(release: Release): ReleaseSnapshot {
+  return {
+    tag: release.tag_name,
+    target: release.target_commitish,
+    name: release.name ?? "",
+    body: release.body ?? "",
+    prerelease: release.prerelease,
+    draft: release.draft,
+  };
+}
+
+export function releaseChanged(before: ReleaseSnapshot, now: ReleaseSnapshot): boolean {
+  return (Object.keys(now) as Array<keyof ReleaseSnapshot>).some((key) => before[key] !== now[key]);
+}
+
+type SaveRelease = {
+  id?: number;
+  input: ReleaseInput;
+  /** The release as it was when the edit began. */
+  original?: ReleaseSnapshot;
+};
+
+/** Creates a release, or saves the one with `id` unless it is no longer `original`. */
+export async function saveRelease(
+  owner: string,
+  repo: string,
+  { id, input, original }: SaveRelease,
+): Promise<Release> {
+  const client = getGitHubClient();
+  if (!id) {
+    const res = await client.request("POST /repos/{owner}/{repo}/releases", {
+      owner,
+      repo,
+      ...input,
+    });
+    return ReleaseSchema.parse(res.data);
+  }
+  if (original) {
+    const now = await fetchReleaseById(owner, repo, id).catch((error) => {
+      if (errorStatus(error) === 404)
+        throw new Error("This release was deleted while you were editing it.");
+      throw error;
+    });
+    if (releaseChanged(original, releaseSnapshot(now)))
+      throw new Error("Someone else changed this release after you began. Nothing was saved.");
+  }
+  const res = await client.request("PATCH /repos/{owner}/{repo}/releases/{release_id}", {
+    owner,
+    repo,
+    release_id: id,
+    ...input,
+  });
+  return ReleaseSchema.parse(res.data);
+}
+
 export function useSaveRelease(owner: string, repo: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ id, input }: { id?: number; input: ReleaseInput }): Promise<Release> => {
-      const client = getGitHubClient();
-      const { make_latest, ...rest } = input;
-      // GitHub rejects "latest" for drafts and prereleases.
-      const body =
-        input.draft || input.prerelease
-          ? { ...rest, make_latest: "false" as const }
-          : { ...rest, make_latest };
-      const res = id
-        ? await client.request("PATCH /repos/{owner}/{repo}/releases/{release_id}", {
-            owner,
-            repo,
-            release_id: id,
-            ...body,
-          })
-        : await client.request("POST /repos/{owner}/{repo}/releases", { owner, repo, ...body });
-      return ReleaseSchema.parse(res.data);
-    },
+    mutationFn: (vars: SaveRelease) => saveRelease(owner, repo, vars),
     onSettled: () => invalidateReleases(queryClient, owner, repo),
   });
 }

@@ -81,9 +81,7 @@ export function PrSidebar({ owner, repo, pr, reviews }: Props & { reviews: Revie
                 {...target}
                 selected={labels}
                 onToggle={(name, next) =>
-                  setLabels.mutate({
-                    names: next ? [...labels, name] : labels.filter((n) => n !== name),
-                  })
+                  setLabels.mutate(next ? { add: [name], remove: [] } : { add: [], remove: [name] })
                 }
               />
             )

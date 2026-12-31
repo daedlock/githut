@@ -40,6 +40,7 @@ export function ReleaseCard({
               <Link
                 to="/$owner/$repo/releases/tag/$tag"
                 params={{ owner, repo, tag: release.tag_name }}
+                search={{ id: release.draft ? release.id : undefined }}
                 data-keyboard-list-item
                 className="rounded-sm outline-none hover:underline focus-visible:ring-1 focus-visible:ring-ring"
               >

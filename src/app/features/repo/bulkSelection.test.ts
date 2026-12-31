@@ -64,6 +64,19 @@ describe("toBulkItem", () => {
   });
 });
 
+test("undoing a reopen closes a duplicate as a duplicate again", () => {
+  const duplicate = toBulkItem({
+    number: 6,
+    state: "closed",
+    state_reason: "duplicate",
+    labels: [],
+    assignees: [],
+  });
+  const undo = invertJobs(planJobs([duplicate], { type: "status", value: "open" }));
+  expect(undo.map((job) => job.action)).toEqual([{ type: "status", value: "duplicate" }]);
+  expect(describeAction("issues", undo[0]!.action, [6])).toBe("Closed #6 as duplicate");
+});
+
 describe("coverage", () => {
   test("reports all, some, or none", () => {
     const items = [item(1, { labels: ["bug"] }), item(2)];

@@ -334,7 +334,9 @@ function ThreadComment({
     [comment, thread, resolved],
   );
 
-  const isMine = !!meLogin && !!comment.user && meLogin === comment.user.login;
+  // Still on its way to GitHub: nothing to link to, react to or edit yet.
+  const saved = comment.id > 0;
+  const isMine = saved && !!meLogin && !!comment.user && meLogin === comment.user.login;
 
   const hidden = usePrExtras(owner, repo, number).data?.hidden;
   const hiddenReason = comment.minimized?.reason ?? hidden?.get(comment.node_id);
@@ -360,7 +362,7 @@ function ThreadComment({
       date={comment.created_at}
       reactions={comment.reactions}
       myReactions={myReactions}
-      onToggleReaction={onToggleReaction}
+      onToggleReaction={saved ? onToggleReaction : undefined}
       canEdit={isMine}
       rawBody={comment.body}
       onSave={async (next) => {
@@ -372,7 +374,7 @@ function ThreadComment({
       participants={participants}
       repoOwner={owner}
       repoName={repo}
-      url={comment.html_url}
+      url={saved ? comment.html_url : undefined}
       onQuote={onQuote && (() => onQuote(comment))}
       isSaving={updateMutation.isPending || deleteMutation.isPending}
     >

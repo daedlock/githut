@@ -29,6 +29,8 @@ export type NotificationFeed = {
   pollInterval: number;
   /** Threads this window removed since page 1 loaded; they shift later pages up. */
   removed?: number;
+  /** When the last poll was asked for; local edits to the feed leave it alone. */
+  fetchedAt?: number;
 };
 
 export const NOTIFICATIONS_PER_PAGE = 50;

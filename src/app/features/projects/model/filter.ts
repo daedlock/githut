@@ -68,7 +68,7 @@ export function parseFilter(query: string | null | undefined): Term[] {
   });
 }
 
-const quote = (v: string) => (/[\s,"]/.test(v) ? `"${v.replace(/"/g, "")}"` : v);
+export const quote = (v: string) => (/[\s,"]/.test(v) ? `"${v.replace(/"/g, "")}"` : v);
 
 export function formatTerm(t: Term) {
   if (!t.key) return t.values.map(quote).join(" ");

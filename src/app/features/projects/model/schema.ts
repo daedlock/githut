@@ -24,7 +24,10 @@ export interface ProjectSchema {
   iterationById: Map<string, { field: Field; iteration: Iteration; completed: boolean }>;
 }
 
-const CUSTOM = new Set(["TEXT", "NUMBER", "DATE", "SINGLE_SELECT", "ITERATION"]);
+const CUSTOM = new Set(["TEXT", "NUMBER", "DATE", "SINGLE_SELECT", "MULTI_SELECT", "ITERATION"]);
+
+/** Multi-select values are shown, but only GitHub edits them for now. */
+export const hasEditor = (field: Field) => field.dataType !== "MULTI_SELECT";
 
 export function projectSchema(fields: Field[]): ProjectSchema {
   const byId = new Map(fields.map((f) => [f.id, f]));

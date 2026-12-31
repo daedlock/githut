@@ -13,7 +13,7 @@ import { ProfileLink } from "@/app/components/user/ProfileLink";
 import { LabelPill } from "@/app/features/issues/components/LabelPill";
 import { cn } from "@/app/lib/cn";
 import type { Field, FieldValue, Item, ItemDetail, ProjectMeta } from "../data/types";
-import type { ProjectSchema } from "../model/schema";
+import { hasEditor, type ProjectSchema } from "../model/schema";
 import { type ContentKind, ContentPicker } from "./ContentPicker";
 import {
   DatePicker,
@@ -181,7 +181,8 @@ export function ItemProperties({
     const value = item.values[field.id];
     const set = (next: FieldValue | null) => void actions.setField([item], field, next);
     const typed = field.dataType === "TEXT" || field.dataType === "NUMBER";
-    const place = placed(field.id, !!valueText(schema, field, value), editFields);
+    const editable = editFields && hasEditor(field);
+    const place = placed(field.id, !!valueText(schema, field, value), editable);
     const text = valueText(schema, field, value);
     const withEditor = (trigger: ReactNode) =>
       field.dataType === "DATE" ? (
@@ -224,7 +225,7 @@ export function ItemProperties({
           key={field.id}
           label={field.name}
           edit={
-            editFields &&
+            editable &&
             (typed ? (
               <RowTrigger
                 aria-label={`Edit ${field.name}: ${text}`}

@@ -29,6 +29,8 @@ describe("line endings", () => {
   test("mixed endings are reported and take the commoner one", () => {
     expect(fromFile("a\r\nb\r\nc\nd")).toEqual({ text: "a\nb\nc\nd", eol: "\r\n", mixed: true });
     expect(fromFile("a\r\nb\nc\nd").eol).toBe("\n");
+    expect(fromFile("a\rb\n").mixed).toBe(true);
+    expect(fromFile("a\rb\r\n").mixed).toBe(true);
   });
   test("no line ending at all is LF", () => {
     expect(fromFile("")).toEqual({ text: "", eol: "\n", mixed: false });
@@ -92,4 +94,6 @@ test("editProblem refuses what a textarea would damage", () => {
   expect(editProblem({ ...file, kind: "binary" })).toBeString();
   expect(editProblem({ ...file, lfs: { oid: "0", size: 1 } })).toBeString();
   expect(editProblem({ ...file, size: 2_000_000 })).toBeString();
+  expect(editProblem({ ...file, content: "a\rb\n" })).toContain("(CR)");
+  expect(editProblem({ ...file, content: "a\r\nb\r\n" })).toBeNull();
 });

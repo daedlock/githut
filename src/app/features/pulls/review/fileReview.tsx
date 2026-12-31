@@ -306,6 +306,7 @@ function Composer({ composer }: { composer: Composer }) {
           startSide: composer.startSide,
           subjectType: composer.subjectType,
           commitId: composer.commitId ?? pr.head.sha,
+          baseSha: composer.baseSha ?? pr.base.sha,
           excerpt: lines.length ? lines.join("\n") : undefined,
           body,
         });
@@ -324,6 +325,7 @@ export function createFileReview({
   number,
   path,
   headSha,
+  baseSha,
   commenting,
 }: {
   owner: string;
@@ -332,6 +334,8 @@ export function createFileReview({
   path: string;
   /** The head the line numbers belong to, read when a box opens. */
   headSha: () => string;
+  /** The base branch's tip, for the lines on the old side. */
+  baseSha: () => string;
   commenting: boolean;
 }): DiffReviewHooks {
   const page = draftPage(owner, repo, number);
@@ -347,7 +351,7 @@ export function createFileReview({
     FileSection: (props) => <FileSection path={path} {...props} />,
     ...(commenting && {
       onAddComment: (anchor, options) => {
-        const next: Composer = { path, ...anchor, commitId: headSha() };
+        const next: Composer = { path, ...anchor, commitId: headSha(), baseSha: baseSha() };
         const active = useReviewStore.getState().composerByPr[page];
         if (options?.extend && active?.path === path) {
           // The same comment on more lines: its text moves with it.
@@ -363,7 +367,14 @@ export function createFileReview({
         open(next);
       },
       onCommentFile: () =>
-        open({ path, side: "RIGHT", line: 0, subjectType: "file", commitId: headSha() }),
+        open({
+          path,
+          side: "RIGHT",
+          line: 0,
+          subjectType: "file",
+          commitId: headSha(),
+          baseSha: baseSha(),
+        }),
     }),
   };
 }

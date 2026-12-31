@@ -23,7 +23,12 @@ export function PrShellHeader({
   return (
     <>
       <Container className="pt-5 pb-4 @3xl/pane:pt-6">
-        {pr ? <PrHeader owner={owner} repo={repo} pr={pr} /> : <PrHeaderSkeleton />}
+        {pr ? (
+          // Keyed, so a title being edited never carries over to another pull request.
+          <PrHeader key={`${owner}/${repo}/${number}`} owner={owner} repo={repo} pr={pr} />
+        ) : (
+          <PrHeaderSkeleton />
+        )}
       </Container>
 
       <div className="sticky top-0 z-30 border-b border-border bg-background">

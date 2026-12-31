@@ -28,7 +28,7 @@ import {
 import type { FilterFieldDef, FilterValuePickerProps } from "@/app/components/ui/filter-bar";
 import { cn } from "@/app/lib/cn";
 import type { Field, Item } from "../data/types";
-import { parseFilter, qualifier, RAW, splitValues, supported } from "../model/filter";
+import { parseFilter, qualifier, quote, RAW, splitValues, supported } from "../model/filter";
 import type { ProjectSchema } from "../model/schema";
 import { fieldIcon, OptionGlyph } from "./fields";
 
@@ -109,11 +109,13 @@ export function buildProjectFilterFields(schema: ProjectSchema, items: Item[]) {
     opts: { custom?: (typed: string) => Choice | null; mono?: boolean; to?: FilterFieldDef[] } = {},
   ) => {
     const byValue = new Map(choices.map((c) => [c.value.toLowerCase(), c]));
+    // An unquoted comma would split one name into two values.
+    const picks = choices.map((c) => (c.value.includes(",") ? { ...c, value: quote(c.value) } : c));
     (opts.to ?? menu).push({
       id,
       label,
       icon: icon as Icon,
-      ValuePicker: makePicker(choices, `Filter by ${label.toLowerCase()}…`, opts.custom),
+      ValuePicker: makePicker(picks, `Filter by ${label.toLowerCase()}…`, opts.custom),
       renderValue: (raw) => {
         const whole = byValue.get(raw.toLowerCase());
         const parts = whole ? [raw] : splitValues(raw);
@@ -149,6 +151,7 @@ export function buildProjectFilterFields(schema: ProjectSchema, items: Item[]) {
     const icon = f.id === schema.status?.id ? CircleDot : fieldIcon(f);
     switch (f.dataType) {
       case "SINGLE_SELECT":
+      case "MULTI_SELECT":
         return add(
           key,
           f.name,

@@ -13,7 +13,7 @@ import { PrStateIcon } from "@/app/features/pulls/components/PrStatePill";
 import { BulkRowCheckbox, useBulkRow } from "@/app/features/repo/components/BulkSelection";
 import { cn } from "@/app/lib/cn";
 import type { Field, Item } from "../data/types";
-import { closedWithoutStatus, type ProjectSchema } from "../model/schema";
+import { closedWithoutStatus, hasEditor, type ProjectSchema } from "../model/schema";
 import { chipContent, fmtDate, valueText } from "./fields";
 import {
   ItemId,
@@ -267,7 +267,7 @@ export const ItemRow = memo(function ItemRow({
                 <ChipButton
                   key={f.id}
                   label={`${f.name}: ${chip.text}`}
-                  disabled={!editable}
+                  disabled={!editable || !hasEditor(f)}
                   onClick={edit({ kind: "field", fieldId: f.id })}
                   // Beside the peek the title needs the room more than the later fields.
                   className={cn(chip.tone, i > 1 && "@max-[768px]/canvas:hidden")}

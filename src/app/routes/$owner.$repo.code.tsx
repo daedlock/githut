@@ -195,6 +195,18 @@ function CodePage() {
       />
     );
 
+  // And one that says "folder" about a file: the contents API answers with the file itself.
+  if (!isBlob && path && contents.data?.length === 1 && contents.data[0]?.path === path)
+    return (
+      <Navigate
+        to="/$owner/$repo/code"
+        params={{ owner, repo }}
+        search={{ path, branch: searchBranch, view: "blob" }}
+        hash={hash}
+        replace
+      />
+    );
+
   // Listing the commits of a repository with none is a 409.
   const isEmpty = !path && !searchBranch && errorStatus(head.error) === 409;
   const atRoot = !path;

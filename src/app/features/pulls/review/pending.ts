@@ -5,18 +5,32 @@ import { canCommentOn, describeLines } from "./threads";
 /**
  * Pending comments against a branch that moves. Each remembers the head commit
  * its line numbers belong to; when the head moves they are carried to the new
- * one, or marked stale when their lines are gone. A review never loses one.
+ * one, or marked stale when their lines are gone, for good: a stale comment
+ * keeps the commit it was written on. A review never loses one.
  */
 
-/** Comments written against another head than the one on screen. */
-export function outOfDate(pending: PendingComment[], headSha: string): PendingComment[] {
-  return pending.filter((c) => c.commitId !== headSha);
+const onOldSide = (c: PendingComment) =>
+  c.subjectType !== "file" && (c.side === "LEFT" || c.startSide === "LEFT");
+
+/** Comments written against another head, or on the old side of another base. */
+export function outOfDate(
+  pending: PendingComment[],
+  headSha: string,
+  baseSha?: string,
+): PendingComment[] {
+  return pending.filter(
+    (c) =>
+      !c.stale &&
+      (c.commitId !== headSha ||
+        (!!baseSha && !!c.baseSha && c.baseSha !== baseSha && onOldSide(c))),
+  );
 }
 
 /**
  * Where a pending comment goes on the new head. `oldText`/`newText` are the
  * file at both heads (null when missing there); `lines` are the lines the new
- * diff accepts comments on.
+ * diff accepts comments on. `base` is the file at both merge bases, when the
+ * old side of the diff changed too.
  */
 export function remapPending(
   c: PendingComment,
@@ -24,14 +38,16 @@ export function remapPending(
   oldText: string | null,
   newText: string | null,
   lines: Map<string, number>,
+  base?: { oldText: string | null; newText: string | null },
 ): PendingPatch {
   if (c.subjectType === "file") return { commitId: headSha, stale: false };
-  // The left side is the base, which a push to the head leaves alone.
-  const map =
-    oldText != null && newText != null && (c.side === "RIGHT" || c.startSide === "RIGHT")
-      ? mapLines(oldText, newText)
-      : new Map<number, number>();
-  const move = (side: "LEFT" | "RIGHT", line: number) => (side === "LEFT" ? line : map.get(line));
+  const between = (from: string | null, to: string | null) =>
+    from != null && to != null ? mapLines(from, to) : new Map<number, number>();
+  const right =
+    c.side === "RIGHT" || c.startSide === "RIGHT" ? between(oldText, newText) : undefined;
+  const left = base && onOldSide(c) ? between(base.oldText, base.newText) : undefined;
+  const move = (side: "LEFT" | "RIGHT", line: number) =>
+    side === "RIGHT" ? right?.get(line) : left ? left.get(line) : line;
   const line = move(c.side, c.line);
   const startLine = c.startLine == null ? undefined : move(c.startSide ?? c.side, c.startLine);
   const rangeKept = c.startLine == null || startLine != null;
@@ -42,7 +58,7 @@ export function remapPending(
   ) {
     return { commitId: headSha, line, startLine, stale: false };
   }
-  return { commitId: headSha, stale: true };
+  return { stale: true };
 }
 
 export type ReviewThreadInput = {

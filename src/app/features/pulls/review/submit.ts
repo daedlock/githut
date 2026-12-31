@@ -14,7 +14,7 @@ export type SubmitReviewVars = {
   pullRequestId: string;
   /** The head the comments were placed against. */
   commitId: string;
-  /** Who submitted: their pending comments and drafts are cleared on success. */
+  /** Who submitted: what was posted is cleared from their drafts on success. */
   owner: StorageOwner;
 };
 
@@ -120,10 +120,10 @@ export function useSubmitReview(owner: string, repo: string, number: number) {
   return useMutation({
     mutationFn: ({ owner: _submitter, ...vars }: SubmitReviewVars) =>
       submitReview(getGitHubClient(), { owner, repo, number }, vars),
-    // Hook-level, so the pending review is cleared even if the tab closed (or
+    // Hook-level, so what was posted is cleared even if the tab closed (or
     // the window switched accounts) while the request was in flight.
     onSuccess: async (_data, vars) => {
-      finishReview(vars.owner, owner, repo, number);
+      finishReview(vars.owner, owner, repo, number, vars);
       evictETagsForRepo(owner, repo);
       await Promise.all(
         [

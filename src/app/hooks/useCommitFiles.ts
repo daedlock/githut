@@ -1,5 +1,6 @@
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { invalidateRefs } from "@/app/hooks/useRepoRefs";
+import { useState } from "react";
+import { branchHead, invalidateRefs, isBranchKey } from "@/app/hooks/useRepoRefs";
 import { evictETagsForRepo, getGitHubClient } from "@/app/lib/github/client";
 import { errorStatus } from "@/app/lib/github/errors";
 import { bytesToBase64 } from "@/app/lib/github/fileBytes";
@@ -16,6 +17,8 @@ export type CommitInput = {
   deletions?: string[];
   /** What each path held when the change began: a blob SHA, or null when it must not exist. */
   expected?: Record<string, string | null>;
+  /** The repository had no commits when the change began. */
+  empty?: boolean;
 };
 
 export type CommitResult = { branch: string; oid: string };
@@ -70,21 +73,6 @@ export function commitError(error: unknown, branch: string): Error {
   return error instanceof Error ? error : new Error("The commit failed.");
 }
 
-async function branchHead(owner: string, repo: string, branch: string): Promise<string | null> {
-  try {
-    const res = await getGitHubClient().request("GET /repos/{owner}/{repo}/git/ref/{ref}", {
-      owner,
-      repo,
-      ref: `heads/${branch}`,
-    });
-    return res.data.object.sha;
-  } catch (error) {
-    // 409 is an empty repository.
-    if (errorStatus(error) === 404 || errorStatus(error) === 409) return null;
-    throw error;
-  }
-}
-
 async function blobsAt(
   owner: string,
   repo: string,
@@ -108,28 +96,90 @@ async function blobsAt(
   return Object.fromEntries(paths.map((path, i) => [path, res.repository[`f${i}`]?.oid ?? null]));
 }
 
-/** The first commit of an empty repository: there is no branch to commit onto yet. */
+/** The name Git gives this content, for telling whether a file is already in place. */
+export async function blobSha(bytes: Uint8Array): Promise<string> {
+  const header = new TextEncoder().encode(`blob ${bytes.length}\0`);
+  const all = new Uint8Array(header.length + bytes.length);
+  all.set(header);
+  all.set(bytes, header.length);
+  const hash = await crypto.subtle.digest("SHA-1", all);
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+type Changes = Pick<CommitInput, "headline" | "body" | "additions" | "deletions">;
+
+/** One commit on top of `head`, refused if the branch has moved. */
+async function commitOnto(
+  owner: string,
+  repo: string,
+  branch: string,
+  head: string,
+  { headline, body, additions = [], deletions = [] }: Changes,
+): Promise<CommitResult> {
+  try {
+    const res = await getGitHubClient().graphql<{
+      createCommitOnBranch: { commit: { oid: string } };
+    }>(
+      `mutation($input: CreateCommitOnBranchInput!) {
+        createCommitOnBranch(input: $input) { commit { oid } }
+      }`,
+      {
+        input: {
+          branch: { repositoryNameWithOwner: `${owner}/${repo}`, branchName: branch },
+          expectedHeadOid: head,
+          message: { headline, body: body || undefined },
+          fileChanges: {
+            additions: additions.map(({ path, bytes }) => ({
+              path,
+              contents: bytesToBase64(bytes),
+            })),
+            deletions: deletions.map((path) => ({ path })),
+          },
+        },
+      },
+    );
+    return { branch, oid: res.createCommitOnBranch.commit.oid };
+  } catch (error) {
+    throw commitError(error, branch);
+  }
+}
+
+/**
+ * An empty repository has no branch to commit onto. One file makes it, through
+ * the only endpoint that can, and the rest follow in a single commit.
+ */
 async function commitToEmpty(
   owner: string,
   repo: string,
   input: CommitInput,
 ): Promise<CommitResult> {
-  let oid = "";
-  for (const { path, bytes } of input.additions ?? []) {
-    const res = await getGitHubClient().request("PUT /repos/{owner}/{repo}/contents/{path}", {
-      owner,
-      repo,
-      path,
-      message: [input.headline, input.body].filter(Boolean).join("\n\n"),
-      content: bytesToBase64(bytes),
-      branch: input.branch,
-    });
-    oid = res.data.commit.sha ?? "";
-  }
-  return { branch: input.branch, oid };
+  const [first, ...rest] = input.additions ?? [];
+  if (!first) throw new Error("There is nothing to commit.");
+  const res = await getGitHubClient().request("PUT /repos/{owner}/{repo}/contents/{path}", {
+    owner,
+    repo,
+    path: first.path,
+    message: [input.headline, input.body].filter(Boolean).join("\n\n"),
+    content: bytesToBase64(first.bytes),
+    branch: input.branch,
+  });
+  const oid = res.data.commit.sha ?? "";
+  if (!rest.length) return { branch: input.branch, oid };
+  return commitOnto(owner, repo, input.branch, oid, { ...input, additions: rest });
 }
 
-async function ensureBranch(owner: string, repo: string, name: string, sha: string) {
+/** Branches one dialog has made, by name, with the commit each was made at. */
+export type MadeBranches = Map<string, string>;
+
+async function makeBranch(
+  owner: string,
+  repo: string,
+  name: string,
+  sha: string,
+  made: MadeBranches,
+) {
+  // Left by this dialog's last attempt, which failed after making the branch.
+  if (made.get(name) === sha && (await branchHead(owner, repo, name)) === sha) return;
   try {
     await getGitHubClient().request("POST /repos/{owner}/{repo}/git/refs", {
       owner,
@@ -138,19 +188,18 @@ async function ensureBranch(owner: string, repo: string, name: string, sha: stri
       sha,
     });
   } catch (error) {
-    if (errorStatus(error) !== 422) throw error;
-    const existing = await branchHead(owner, repo, name);
-    // Left at this very commit by an attempt that failed after making the branch.
-    if (existing === sha) return;
-    if (existing) throw new Error(`A branch named ${name} already exists. Choose another name.`);
+    if (errorStatus(error) === 422 && (await branchHead(owner, repo, name)))
+      throw new Error(`A branch named ${name} already exists. Choose another name.`);
     throw error;
   }
+  made.set(name, sha);
 }
 
 export async function commitFiles(
   owner: string,
   repo: string,
   input: CommitInput,
+  made: MadeBranches = new Map(),
 ): Promise<CommitResult> {
   const head = await branchHead(owner, repo, input.branch);
   if (!head) {
@@ -163,42 +212,29 @@ export async function commitFiles(
     return commitToEmpty(owner, repo, input);
   }
 
-  const paths = Object.keys(input.expected ?? {});
-  if (input.expected && paths.length) {
+  let additions = input.additions ?? [];
+  const { expected = {} } = input;
+  const paths = Object.keys(expected);
+  if (paths.length) {
     const actual = await blobsAt(owner, repo, head, paths);
-    const changed = changedPaths(input.expected, actual);
+    let changed = changedPaths(expected, actual);
+    if (input.empty && changed.length) {
+      // Files an earlier attempt got in before it failed are done, not in the way.
+      const shas = await Promise.all(additions.map(({ bytes }) => blobSha(bytes)));
+      const placed = new Set(
+        additions.flatMap(({ path }, i) => (actual[path] === shas[i] ? [path] : [])),
+      );
+      changed = changed.filter((path) => !placed.has(path));
+      additions = additions.filter(({ path }) => !placed.has(path));
+    }
     if (changed.length)
-      throw new ConflictError(conflictMessage(changed, input.expected, actual), changed);
+      throw new ConflictError(conflictMessage(changed, expected, actual), changed);
+    if (input.empty && !additions.length && !input.deletions?.length)
+      return { branch: input.branch, oid: head };
   }
 
-  const branch = input.newBranch ?? input.branch;
-  if (input.newBranch) await ensureBranch(owner, repo, input.newBranch, head);
-  try {
-    const res = await getGitHubClient().graphql<{
-      createCommitOnBranch: { commit: { oid: string } };
-    }>(
-      `mutation($input: CreateCommitOnBranchInput!) {
-        createCommitOnBranch(input: $input) { commit { oid } }
-      }`,
-      {
-        input: {
-          branch: { repositoryNameWithOwner: `${owner}/${repo}`, branchName: branch },
-          expectedHeadOid: head,
-          message: { headline: input.headline, body: input.body || undefined },
-          fileChanges: {
-            additions: (input.additions ?? []).map(({ path, bytes }) => ({
-              path,
-              contents: bytesToBase64(bytes),
-            })),
-            deletions: (input.deletions ?? []).map((path) => ({ path })),
-          },
-        },
-      },
-    );
-    return { branch, oid: res.createCommitOnBranch.commit.oid };
-  } catch (error) {
-    throw commitError(error, branch);
-  }
+  if (input.newBranch) await makeBranch(owner, repo, input.newBranch, head, made);
+  return commitOnto(owner, repo, input.newBranch ?? input.branch, head, { ...input, additions });
 }
 
 /** Everything read from a branch's files or history. */
@@ -209,6 +245,7 @@ const FILE_KEYS = [
   "repo-readme",
   "repo-blame",
   "path-commit",
+  "repo-file-history",
   "directory-commits",
   "repo-commits-infinite",
   "repo-commit-count",
@@ -218,10 +255,13 @@ const FILE_KEYS = [
 
 export function useCommitFiles(owner: string, repo: string) {
   const client = useQueryClient();
+  const [made] = useState<MadeBranches>(() => new Map());
   return useMutation({
-    mutationFn: (input: CommitInput) => commitFiles(owner, repo, input),
-    onSuccess: async () => {
+    mutationFn: (input: CommitInput) => commitFiles(owner, repo, input, made),
+    onSuccess: async ({ branch }) => {
       evictETagsForRepo(owner, repo);
+      // Known before the counts are, or a first commit's page would say it isn't a branch.
+      client.setQueryData(isBranchKey(owner, repo, branch), true);
       invalidateRefs(client, owner, repo);
       await Promise.all(
         FILE_KEYS.map((key) => client.invalidateQueries({ queryKey: [key, owner, repo] })),

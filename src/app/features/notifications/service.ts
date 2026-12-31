@@ -18,7 +18,7 @@ import {
   type NotificationFeed,
   nextNotificationPage,
 } from "./api";
-import { inboxItems, useTriageStore } from "./triage";
+import { inboxItems, markKeptRead, useTriageStore } from "./triage";
 
 export const NOTIFICATIONS_KEY = ["notifications", "workspace"] as const;
 export type NotificationAction = "read" | "unread" | "done" | "unsubscribe";
@@ -81,8 +81,12 @@ export function pruneUnreadOverrides(
 
 /** A poll asks for page 1 only and keeps any older pages already loaded. */
 async function pollFirstPage(signal?: AbortSignal): Promise<NotificationFeed> {
+  const fetchedAt = Date.now();
   const first = await fetchNotificationPage(1, signal);
-  const feed = mergeFirstPage(first, queryClient.getQueryData<NotificationFeed>(NOTIFICATIONS_KEY));
+  const feed = {
+    ...mergeFirstPage(first, queryClient.getQueryData<NotificationFeed>(NOTIFICATIONS_KEY)),
+    fetchedAt,
+  };
   const { unread, busy } = useNotificationState.getState();
   if (!busy.length) {
     const pruned = pruneUnreadOverrides(unread, feed);
@@ -105,13 +109,14 @@ export function useNotifications() {
 
 /** The feed as the Inbox shows it: without what you snoozed or just marked Done. */
 export function useInboxItems(): Notification[] | undefined {
-  const { data } = useNotifications();
+  // Not `data`: every poll changes it, even when no thread did.
+  const feed = useNotifications().data?.items;
   const snoozed = useTriageStore((state) => state.snoozed);
   const leaving = useTriageStore((state) => state.leaving);
   const kept = useTriageStore((state) => state.kept);
   return useMemo(
-    () => data && inboxItems(data.items, { snoozed, leaving, kept }),
-    [data, snoozed, leaving, kept],
+    () => feed && inboxItems(feed, { snoozed, leaving, kept }),
+    [feed, snoozed, leaving, kept],
   );
 }
 
@@ -233,7 +238,9 @@ export async function markEverythingRead(repo?: string): Promise<void> {
     item.updated_at <= at &&
     (!repo || item.repository.full_name.toLowerCase() === repo.toLowerCase());
   const feed = queryClient.getQueryData<NotificationFeed>(NOTIFICATIONS_KEY);
-  const covered = new Set(feed?.items.filter(covers).map((item) => item.id));
+  // Threads moved back to the Inbox here aren't in the feed.
+  const kept = Object.values(useTriageStore.getState().kept).map((record) => record.item);
+  const covered = new Set([...(feed?.items ?? []), ...kept].filter(covers).map((item) => item.id));
   queryClient.setQueryData<NotificationFeed>(
     NOTIFICATIONS_KEY,
     (current) =>
@@ -242,6 +249,7 @@ export async function markEverythingRead(repo?: string): Promise<void> {
         items: current.items.map((item) => (covers(item) ? { ...item, unread: false } : item)),
       },
   );
+  useTriageStore.setState((state) => markKeptRead(state, [...covered]));
   useNotificationState.setState((state) => ({
     unread: Object.fromEntries(Object.entries(state.unread).filter(([id]) => !covered.has(id))),
   }));

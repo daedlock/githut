@@ -1,5 +1,5 @@
 import { Check, ListPlus, ListX } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/app/components/ui/button";
 import {
@@ -13,9 +13,11 @@ import {
 import { Input } from "@/app/components/ui/input";
 import { Label } from "@/app/components/ui/label";
 import { Textarea } from "@/app/components/ui/textarea";
+import { usePrReviewComments } from "@/app/features/pulls/hooks";
 import type { ReviewComment } from "@/app/features/pulls/schemas";
 import { useCanMutate } from "@/app/lib/connectivity";
 import { describeError } from "@/app/lib/github/errors";
+import { draftPage } from "@/app/stores/drafts";
 import { useSuggestionBatch, useSuggestionBatchStore } from "./batch";
 import {
   type Suggestion,
@@ -43,13 +45,16 @@ export function SuggestionBlock({
   const { owner, repo, number, pr, open, file } = useReviewPage();
   const batch = useSuggestionBatch(owner, repo, number);
   const toggle = useSuggestionBatchStore((s) => s.toggle);
-  const [committing, setCommitting] = useState(false);
+  // The suggestion as it was when its dialog opened.
+  const [committing, setCommitting] = useState<Suggestion | null>(null);
   const { canMutate, reason: offline } = useCanMutate();
 
   const { anchor } = thread;
   // A range that starts on the old side has no first line in the new file.
   const live = anchor.kind === "line" && anchor.side === "RIGHT" && anchor.startSide !== "LEFT";
   const access = useHeadAccess(owner, repo, number, open && live && !resolved);
+  const current = thread.root.fetched_for === pr.head.sha;
+  const failed = useCurrentComments(open && live && !resolved && !current);
 
   const blocks = parseSuggestions(comment.body);
   const index = Math.max(
@@ -81,7 +86,13 @@ export function SuggestionBlock({
         ? "Only suggestions on the new version of a file can be committed."
         : resolved
           ? null
-          : (offline ?? access.reason);
+          : (offline ??
+            access.reason ??
+            (current
+              ? null
+              : failed
+                ? "Couldn't check these lines against the latest commit. Reload the page to try again."
+                : "Checking these lines against the latest commit."));
 
   return (
     <div className="my-2 overflow-hidden rounded-lg border border-border bg-background not-prose">
@@ -108,8 +119,8 @@ export function SuggestionBlock({
               <Button
                 size="xs"
                 variant="outline"
-                disabled={!canMutate || !access.writable}
-                onClick={() => setCommitting(true)}
+                disabled={!canMutate || !access.writable || !current}
+                onClick={() => setCommitting(suggestion)}
               >
                 <Check data-icon="inline-start" />
                 Commit suggestion
@@ -117,7 +128,7 @@ export function SuggestionBlock({
               <Button
                 size="xs"
                 variant="ghost"
-                disabled={!access.writable && !inBatch}
+                disabled={!(access.writable && current) && !inBatch}
                 onClick={() => toggle(owner, repo, number, suggestion)}
                 aria-pressed={inBatch}
               >
@@ -133,17 +144,32 @@ export function SuggestionBlock({
           {why && <span className="px-1 text-caption text-muted-foreground">{why}</span>}
         </div>
       )}
-      {suggestion && committing && (
+      {committing && (
         <CommitSuggestionsDialog
-          suggestions={[suggestion]}
-          onClose={() => setCommitting(false)}
+          suggestions={[committing]}
+          onClose={() => setCommitting(null)}
           onCommitted={() => {
-            if (inBatch) toggle(owner, repo, number, suggestion);
+            // The batch now: a push while committing clears it, and toggling would add.
+            const now = useSuggestionBatchStore.getState().byPr[draftPage(owner, repo, number)];
+            if (now?.some((s) => s.id === committing.id)) toggle(owner, repo, number, committing);
           }}
         />
       )}
     </div>
   );
+}
+
+/**
+ * While `stale`, the comments' lines belong to an older head than the one we
+ * know, so ask for them again. Returns whether that failed.
+ */
+function useCurrentComments(stale: boolean): boolean {
+  const { owner, repo, number } = useReviewPage();
+  const { isFetching, isError, refetch } = usePrReviewComments(owner, repo, number);
+  useEffect(() => {
+    if (stale && !isFetching && !isError) void refetch({ cancelRefetch: false });
+  }, [stale, isFetching, isError, refetch]);
+  return stale && isError && !isFetching;
 }
 
 function SuggestionLine({ kind, text }: { kind: "add" | "del"; text: string }) {
@@ -159,7 +185,7 @@ function SuggestionLine({ kind, text }: { kind: "add" | "del"; text: string }) {
 
 /** Commit one or several suggestions as one commit, with an editable message. */
 export function CommitSuggestionsDialog({
-  suggestions,
+  suggestions: picked,
   onClose,
   onCommitted,
 }: {
@@ -169,6 +195,8 @@ export function CommitSuggestionsDialog({
 }) {
   const { owner, repo, pr, me } = useReviewPage();
   const id = useId();
+  // Fixed while open: what was read is what gets committed.
+  const [suggestions] = useState(picked);
   const [message, setMessage] = useState(() => suggestionMessage(suggestions, me?.login));
   const commit = useCommitSuggestions(owner, repo, pr);
   const { canMutate, reason } = useCanMutate();

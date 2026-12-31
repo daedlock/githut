@@ -31,7 +31,12 @@ export function EditPage({ owner, repo, path = "", branch: asked, action }: Edit
   const branch = asked ?? data?.default_branch;
   const canPush = !!data?.permissions?.push;
   const counts = useRefCounts(owner, repo);
-  const empty = counts.data?.branches === 0;
+  // A first commit gives the repository a branch while its page is still
+  // finishing up, so a page that began empty stays that way until it is left.
+  const target = `${owner}/${repo}@${branch}`;
+  const [emptyTarget, setEmptyTarget] = useState<string>();
+  if (counts.data?.branches === 0 && emptyTarget !== target) setEmptyTarget(target);
+  const empty = emptyTarget === target;
   const isBranch = useIsBranch(owner, repo, branch);
 
   let body: ReactNode;

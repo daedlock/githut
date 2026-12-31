@@ -67,8 +67,11 @@ import {
   editAssignees,
   editLabels,
   errorText,
+  failedIds,
+  lastOther,
   PartialCreate,
   patchContent,
+  undoOf,
   useArchiveItems,
   useConvertDraft,
   useEditSet,
@@ -326,7 +329,23 @@ export function ProjectPage({
     });
   }, []);
   const fail = useCallback(
-    (e: unknown, what: string) => notify({ tone: "error", message: errorText(e, what) }),
+    (e: unknown, what: string) => {
+      // Part of a batch may have gone through.
+      const undo = undoOf(e);
+      notify({
+        tone: "error",
+        message: errorText(e, what),
+        detail: undo && "The other items were changed.",
+        action: undo && {
+          label: "Undo",
+          needsWrite: true,
+          run: () =>
+            void undo().catch((x) =>
+              notify({ tone: "error", message: errorText(x, "Couldn't undo") }),
+            ),
+        },
+      });
+    },
     [notify],
   );
   /** Runs a write and reports a failure; false lets an editor stay open. */
@@ -438,12 +457,14 @@ export function ProjectPage({
           return n;
         });
         stable.unpin(leaving);
+        const failed = failedIds(e);
+        const again = failed ? targets.filter((t) => failed.includes(t.id)) : targets;
         notify({
           tone: "error",
           message: errorText(e, `Couldn't update ${field.name}`),
           action: {
             label: "Retry",
-            run: () => void applyField(targets, field, value, opts),
+            run: () => void applyField(again, field, value, opts),
             needsWrite: true,
           },
         });
@@ -1081,17 +1102,16 @@ export function ProjectPage({
       remove: (item) => confirmRemove([item]),
       move:
         state && !state.sort
-          ? (item, where) =>
+          ? (item, where) => {
+              const last = lastOther(state.items, item.id);
+              if (where === "bottom" && !last) return;
               void attempt("Couldn't move the item", () =>
-                moveItem(item.id, where === "top" ? null : (state.items.at(-1)?.id ?? null)),
-              )
+                moveItem(item.id, where === "top" ? null : last),
+              );
+            }
           : undefined,
-      addSubIssue: (parent, child) =>
-        attempt("Couldn't add the sub-issue", async () => {
-          const childId =
-            "id" in child
-              ? child.id
-              : await api.createIssue(parent.repository!.nameWithOwner, child.title);
+      addSubIssue: async (parent, child) => {
+        const link = async (childId: string) => {
           await api.addSubIssue(parent.id!, childId);
           patchContent(qc, parent.id!, (c) => ({
             ...c,
@@ -1101,7 +1121,26 @@ export function ProjectPage({
             },
           }));
           await qc.invalidateQueries({ queryKey: projectKeys.detail(parent.id!) });
-        }),
+        };
+        if ("id" in child) return attempt("Couldn't add the sub-issue", () => link(child.id));
+        let created = "";
+        const done = await attempt("Couldn't create the sub-issue", async () => {
+          created = await api.createIssue(parent.repository!.nameWithOwner, child.title);
+        });
+        if (!done) return false;
+        // The issue exists from here on: a retry only links it.
+        const linkCreated = () =>
+          link(created).catch(() =>
+            notify({
+              tone: "error",
+              message: "Created the issue but couldn't add it as a sub-issue",
+              detail: child.title,
+              action: { label: "Retry", needsWrite: true, run: () => void linkCreated() },
+            }),
+          );
+        await linkCreated();
+        return true;
+      },
       removeSubIssue: (parent, child) =>
         attempt("Couldn't remove the sub-issue", async () => {
           await api.removeSubIssue(parent.id!, child.id);
@@ -1195,7 +1234,7 @@ export function ProjectPage({
         .join(" "),
       action: one ? (drafts ? "Delete draft" : "Remove") : `Remove ${targets.length} items`,
       destructive: true,
-      run: () => removeSelected(targets),
+      run: removal(targets),
     });
   }
 
@@ -1273,21 +1312,52 @@ export function ProjectPage({
       show();
     }
   }
-  /** Rejects on failure: the confirmation shows why and can try again. */
-  async function removeSelected(targets: Item[]) {
-    const show = await fadeOut(targets.map((t) => t.id));
-    arm();
-    try {
-      const undo = await removeItems(targets.map((t) => t.id));
-      if (panelItemId && targets.some((t) => t.id === panelItemId)) closePanel();
+  /**
+   * The confirmation's action. Rejects on failure: the dialog shows why, and
+   * trying again sends only the items GitHub still has.
+   */
+  function removal(targets: Item[]) {
+    let left = targets;
+    const undos: NonNullable<Undo>[] = [];
+    const undoAll = async () => {
+      const results: PromiseSettledResult<unknown>[] = [];
+      for (const undo of undos.splice(0)) results.push(...(await Promise.allSettled([undo()])));
+      const failed = results.find((r) => r.status === "rejected");
+      if (failed) throw failed.reason;
+    };
+    const removed = (undo: Undo) => {
+      if (undo) undos.push(undo);
+      if (panelItemId && targets.some((t) => t.id === panelItemId && !left.includes(t)))
+        closePanel();
+      const count = targets.length - left.length;
       notify({
         tone: "success",
-        message: targets.length > 1 ? `Removed ${targets.length} items` : "Removed from project",
-        action: undoAction(undo),
+        message: left.length
+          ? `Removed ${count} of ${targets.length} items`
+          : count > 1
+            ? `Removed ${count} items`
+            : "Removed from project",
+        action: undoAction(undos.length ? undoAll : undefined),
       });
-    } finally {
-      show();
-    }
+    };
+    return async () => {
+      const show = await fadeOut(left.map((t) => t.id));
+      arm();
+      try {
+        const undo = await removeItems(left.map((t) => t.id));
+        left = [];
+        removed(undo);
+      } catch (e) {
+        const failed = failedIds(e);
+        if (failed && failed.length < left.length) {
+          left = left.filter((t) => failed.includes(t.id));
+          removed(undoOf(e));
+        }
+        throw e;
+      } finally {
+        show();
+      }
+    };
   }
 
   /** A roadmap drag writes both ends of the bar as one change. */
@@ -1558,14 +1628,10 @@ export function ProjectPage({
           onGroup={(k) => prefs.set(state.prefKey, "groupBy", k)}
           onSubGroup={(k) => prefs.set(state.prefKey, "subGroupBy", k)}
           onSort={(k) => prefs.set(state.prefKey, "sort", k)}
-          onSum={(id) => prefs.set(state.prefKey, "sumFieldId", id === "none" ? undefined : id)}
+          onSum={(id) => prefs.set(state.prefKey, "sumFieldId", id)}
           onZoom={(z) => prefs.set(state.prefKey, "zoom", z)}
           onDates={(which, id) =>
-            prefs.set(
-              state.prefKey,
-              which === "start" ? "startFieldId" : "targetFieldId",
-              id === "none" ? undefined : id,
-            )
+            prefs.set(state.prefKey, which === "start" ? "startFieldId" : "targetFieldId", id)
           }
           onShowEmpty={(on) => prefs.set(state.prefKey, "showEmpty", on)}
           onToggleField={(f, on) =>

@@ -15,6 +15,7 @@ import type {
   ProjectMeta,
   ProjectOwner,
   ProjectSummary,
+  SelectOption,
   StatusUpdate,
   View,
 } from "./types";
@@ -130,7 +131,7 @@ export async function fetchProjectMeta(kind: OwnerKind, login: string, number: n
     ProjectMeta,
     "fields" | "views" | "latestUpdate" | "linkedRepositories" | "archivedCount"
   > & {
-    fields: { nodes: (Field | null)[] };
+    fields: { nodes: ((Field & { multiSelectOptions?: SelectOption[] }) | null)[] };
     views: { nodes: (RawView | null)[] };
     statusUpdates: { nodes: StatusUpdate[] };
     linkedRepositories: { nodes: ProjectMeta["linkedRepositories"] };
@@ -145,7 +146,11 @@ export async function fetchProjectMeta(kind: OwnerKind, login: string, number: n
   const { fields, views, statusUpdates, linkedRepositories, archivedItems, ...rest } = p;
   return {
     ...rest,
-    fields: fields.nodes.filter((f): f is Field => !!f?.id),
+    fields: fields.nodes.flatMap((f) => {
+      if (!f?.id) return [];
+      const { multiSelectOptions, ...field } = f;
+      return [multiSelectOptions ? { ...field, options: multiSelectOptions } : field];
+    }),
     views: views.nodes.filter((v): v is RawView => !!v).map(normalizeView),
     latestUpdate: statusUpdates.nodes[0] ?? null,
     linkedRepositories: linkedRepositories.nodes,
@@ -167,6 +172,7 @@ interface RawValue {
   number?: number;
   date?: string;
   optionId?: string;
+  options?: ({ id: string } | null)[] | null;
   iterationId?: string;
 }
 
@@ -176,6 +182,8 @@ export function normalizeValues(nodes: (RawValue | null)[]): Record<string, Fiel
     const id = v?.field?.id;
     if (!id) continue;
     if (v.optionId != null) out[id] = { kind: "option", optionId: v.optionId };
+    else if (v.options?.length)
+      out[id] = { kind: "options", optionIds: v.options.flatMap((o) => (o ? [o.id] : [])) };
     else if (v.iterationId != null) out[id] = { kind: "iteration", iterationId: v.iterationId };
     else if (v.date != null) out[id] = { kind: "date", date: v.date };
     else if (v.number != null) out[id] = { kind: "number", number: v.number };
@@ -522,6 +530,8 @@ export function fieldValueInput(field: Field, value: FieldValue) {
       return { date: value.date };
     case "option":
       return { singleSelectOptionId: value.optionId };
+    case "options":
+      return { multiSelectOptionIds: value.optionIds };
     case "iteration":
       return { iterationId: value.iterationId };
   }

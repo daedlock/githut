@@ -13,7 +13,7 @@ import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
 import { useDebouncedValue } from "@/app/hooks/useDebouncedValue";
 import { useListNavigation } from "@/app/hooks/useListNavigation";
 import { useRepo } from "@/app/hooks/useRepo";
-import { type TagOverview, useDeleteRef, useTagPages } from "@/app/hooks/useRepoRefs";
+import { type TagOverview, useDeleteTag, useTagPages } from "@/app/hooks/useRepoRefs";
 import { formatFullDate, formatRelativeTime } from "@/app/lib/time";
 
 export function TagsPage({ owner, repo }: { owner: string; repo: string }) {
@@ -22,7 +22,7 @@ export function TagsPage({ owner, repo }: { owner: string; repo: string }) {
   const { data: repoData } = useRepo(owner, repo);
   const canPush = !!repoData?.permissions?.push && !repoData.archived;
   const [deleting, setDeleting] = useState<TagOverview | null>(null);
-  const remove = useDeleteRef(owner, repo, "tag");
+  const remove = useDeleteTag(owner, repo);
   const all = tags.data?.pages.flatMap((page) => page.tags) ?? [];
   const total = tags.data?.pages[0]?.total;
   useListNavigation(!tags.isPending);

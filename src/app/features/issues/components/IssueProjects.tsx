@@ -5,9 +5,17 @@ import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { NoValue, Property } from "@/app/features/issues/components/PropertyList";
 import { ProjectStatusIcon } from "@/app/features/projects/components/glyphs";
-import { addExisting, graph, ownerKind, setItemField } from "@/app/features/projects/data/api";
-import { STATUS_FIELD } from "@/app/features/projects/data/graphql";
 import {
+  addExisting,
+  fetchItem,
+  graph,
+  ownerKind,
+  setItemField,
+} from "@/app/features/projects/data/api";
+import { STATUS_FIELD } from "@/app/features/projects/data/graphql";
+import { removeWrite } from "@/app/features/projects/data/mutations";
+import {
+  metaQuery,
   ownerProjectsQuery,
   projectKeys,
   repoProjectsQuery,
@@ -112,16 +120,39 @@ export function IssueProjects({
   const memberships = query.data?.memberships ?? [];
   const contentId = query.data?.contentId;
 
+  /** Removing deletes the item's field values, so read them first: Undo writes them back. */
+  const remove = async ({ itemId, project }: Membership) => {
+    const [item, meta] = await Promise.all([
+      fetchItem(itemId),
+      qc.fetchQuery({
+        ...metaQuery(ownerKind(project.owner), project.owner.login, project.number),
+        staleTime: 0,
+      }),
+    ]);
+    const undo = await removeWrite(qc, project.id, [itemId], {
+      items: item ? [item] : [],
+      fields: meta.fields,
+    });
+    toast.success(`Removed from ${project.title}`, {
+      action: undo && {
+        label: "Undo",
+        onClick: () =>
+          void undo()
+            .catch((error) =>
+              toast.error(`Couldn't fully undo the removal from ${project.title}.`, {
+                description: describeError(error),
+              }),
+            )
+            .finally(() => qc.invalidateQueries({ queryKey: key })),
+      },
+    });
+  };
+
   const toggle = useMutation({
     mutationFn: async ({ projectId, added }: { projectId: string; added: boolean }) => {
       if (added) return void (await addExisting(projectId, contentId!));
-      const itemId = memberships.find((m) => m.project.id === projectId)?.itemId;
-      await graph(
-        `mutation($projectId: ID!, $itemId: ID!) {
-          deleteProjectV2Item(input: { projectId: $projectId, itemId: $itemId }) { deletedItemId }
-        }`,
-        { projectId, itemId },
-      );
+      const membership = memberships.find((m) => m.project.id === projectId);
+      if (membership) await remove(membership);
     },
     onSuccess: async (_data, { projectId }) => {
       void qc.invalidateQueries({ queryKey: projectKeys.items(projectId) });

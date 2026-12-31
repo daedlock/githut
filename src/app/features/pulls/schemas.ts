@@ -159,6 +159,8 @@ export const ReviewCommentSchema = z.object({
   in_reply_to_id: z.number().optional(),
   diff_hunk: z.string(),
   subject_type: z.string().nullish(),
+  /** Not from GitHub: the head commit we knew of when asking, which `line` belongs to. */
+  fetched_for: z.string().optional(),
   author_association: z.string().optional(),
   /** Set while the comment is hidden; `reason` is GitHub's classifier. */
   minimized: z.object({ reason: z.string().nullish() }).nullish().catch(null),

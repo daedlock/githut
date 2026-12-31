@@ -11,9 +11,12 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SearchRouteImport } from './routes/search'
+import { Route as PullsRouteImport } from './routes/pulls'
 import { Route as PlaygroundRouteImport } from './routes/playground'
+import { Route as NotificationsRouteImport } from './routes/notifications'
 import { Route as NewRouteImport } from './routes/new'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as IssuesRouteImport } from './routes/issues'
 import { Route as UsernameRouteImport } from './routes/$username'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ProjectsIndexRouteImport } from './routes/projects.index'
@@ -63,9 +66,19 @@ const SearchRoute = SearchRouteImport.update({
   path: '/search',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PullsRoute = PullsRouteImport.update({
+  id: '/pulls',
+  path: '/pulls',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PlaygroundRoute = PlaygroundRouteImport.update({
   id: '/playground',
   path: '/playground',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const NotificationsRoute = NotificationsRouteImport.update({
+  id: '/notifications',
+  path: '/notifications',
   getParentRoute: () => rootRouteImport,
 } as any)
 const NewRoute = NewRouteImport.update({
@@ -76,6 +89,11 @@ const NewRoute = NewRouteImport.update({
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const IssuesRoute = IssuesRouteImport.update({
+  id: '/issues',
+  path: '/issues',
   getParentRoute: () => rootRouteImport,
 } as any)
 const UsernameRoute = UsernameRouteImport.update({
@@ -277,9 +295,12 @@ const OwnerRepoActionsRunsRunIdRoute =
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/$username': typeof UsernameRoute
+  '/issues': typeof IssuesRoute
   '/login': typeof LoginRoute
   '/new': typeof NewRoute
+  '/notifications': typeof NotificationsRoute
   '/playground': typeof PlaygroundRoute
+  '/pulls': typeof PullsRoute
   '/search': typeof SearchRoute
   '/settings': typeof SettingsRoute
   '/$owner/$repo': typeof OwnerRepoRouteWithChildren
@@ -322,9 +343,12 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/$username': typeof UsernameRoute
+  '/issues': typeof IssuesRoute
   '/login': typeof LoginRoute
   '/new': typeof NewRoute
+  '/notifications': typeof NotificationsRoute
   '/playground': typeof PlaygroundRoute
+  '/pulls': typeof PullsRoute
   '/search': typeof SearchRoute
   '/settings': typeof SettingsRoute
   '/projects': typeof ProjectsIndexRoute
@@ -363,9 +387,12 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/$username': typeof UsernameRoute
+  '/issues': typeof IssuesRoute
   '/login': typeof LoginRoute
   '/new': typeof NewRoute
+  '/notifications': typeof NotificationsRoute
   '/playground': typeof PlaygroundRoute
+  '/pulls': typeof PullsRoute
   '/search': typeof SearchRoute
   '/settings': typeof SettingsRoute
   '/$owner/$repo': typeof OwnerRepoRouteWithChildren
@@ -410,9 +437,12 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/$username'
+    | '/issues'
     | '/login'
     | '/new'
+    | '/notifications'
     | '/playground'
+    | '/pulls'
     | '/search'
     | '/settings'
     | '/$owner/$repo'
@@ -455,9 +485,12 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/$username'
+    | '/issues'
     | '/login'
     | '/new'
+    | '/notifications'
     | '/playground'
+    | '/pulls'
     | '/search'
     | '/settings'
     | '/projects'
@@ -495,9 +528,12 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/$username'
+    | '/issues'
     | '/login'
     | '/new'
+    | '/notifications'
     | '/playground'
+    | '/pulls'
     | '/search'
     | '/settings'
     | '/$owner/$repo'
@@ -541,9 +577,12 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   UsernameRoute: typeof UsernameRoute
+  IssuesRoute: typeof IssuesRoute
   LoginRoute: typeof LoginRoute
   NewRoute: typeof NewRoute
+  NotificationsRoute: typeof NotificationsRoute
   PlaygroundRoute: typeof PlaygroundRoute
+  PullsRoute: typeof PullsRoute
   SearchRoute: typeof SearchRoute
   SettingsRoute: typeof SettingsRoute
   OwnerRepoRoute: typeof OwnerRepoRouteWithChildren
@@ -567,11 +606,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SearchRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/pulls': {
+      id: '/pulls'
+      path: '/pulls'
+      fullPath: '/pulls'
+      preLoaderRoute: typeof PullsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/playground': {
       id: '/playground'
       path: '/playground'
       fullPath: '/playground'
       preLoaderRoute: typeof PlaygroundRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/notifications': {
+      id: '/notifications'
+      path: '/notifications'
+      fullPath: '/notifications'
+      preLoaderRoute: typeof NotificationsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/new': {
@@ -586,6 +639,13 @@ declare module '@tanstack/react-router' {
       path: '/login'
       fullPath: '/login'
       preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/issues': {
+      id: '/issues'
+      path: '/issues'
+      fullPath: '/issues'
+      preLoaderRoute: typeof IssuesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/$username': {
@@ -983,9 +1043,12 @@ const OwnerRepoRouteWithChildren = OwnerRepoRoute._addFileChildren(
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   UsernameRoute: UsernameRoute,
+  IssuesRoute: IssuesRoute,
   LoginRoute: LoginRoute,
   NewRoute: NewRoute,
+  NotificationsRoute: NotificationsRoute,
   PlaygroundRoute: PlaygroundRoute,
+  PullsRoute: PullsRoute,
   SearchRoute: SearchRoute,
   SettingsRoute: SettingsRoute,
   OwnerRepoRoute: OwnerRepoRouteWithChildren,

@@ -4,11 +4,13 @@ import { useRef, useState } from "react";
 import { CommitDialog } from "@/app/components/repo/CommitDialog";
 import { pathProblem } from "@/app/components/repo/editorText";
 import { useLeaveGuard } from "@/app/components/repo/useLeaveGuard";
+import { WorkflowNotice } from "@/app/components/repo/WorkflowNotice";
 import { Button } from "@/app/components/ui/button";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/app/components/ui/field";
 import { Input } from "@/app/components/ui/input";
 import { useDebouncedValue } from "@/app/hooks/useDebouncedValue";
 import { useRepoContents } from "@/app/hooks/useRepoContents";
+import { useLockedWorkflow } from "@/app/hooks/useTokenScopes";
 import { cn } from "@/app/lib/cn";
 import { useCanMutate } from "@/app/lib/connectivity";
 import { errorStatus } from "@/app/lib/github/errors";
@@ -58,6 +60,8 @@ export function FileUploader({
       .map((entry) => [entry.path, entry.sha]),
   );
   const pathOf = (name: string) => (directory ? `${directory}/${name}` : name);
+  // The folder alone is enough to say so before anything is chosen.
+  const locked = useLockedWorkflow([pathOf(""), ...files.map((file) => pathOf(file.name))]);
   const total = files.reduce((sum, file) => sum + file.bytes.length, 0);
 
   const guard = useLeaveGuard(files.length > 0, {
@@ -114,6 +118,15 @@ export function FileUploader({
           directory && <FieldDescription>A new folder, made by this commit.</FieldDescription>
         )}
       </Field>
+      {locked && (
+        <WorkflowNotice
+          owner={owner}
+          repo={repo}
+          branch={branch}
+          path={directory}
+          action="upload"
+        />
+      )}
       <button
         type="button"
         onClick={() => input.current?.click()}
@@ -191,7 +204,7 @@ export function FileUploader({
       )}
       <Button
         className="self-start"
-        disabled={files.length === 0 || !!folderProblem || !known || !canMutate}
+        disabled={files.length === 0 || !!folderProblem || !known || !canMutate || !!locked}
         title={reason}
         onClick={() => setCommitting(true)}
       >
@@ -225,7 +238,8 @@ export function FileUploader({
             Check the folder again
           </Button>
         }
-        onCommitted={(result) => {
+        onCommitted={(result, here) => {
+          if (!here) return;
           guard.allow();
           void navigate({
             to: "/$owner/$repo/code",

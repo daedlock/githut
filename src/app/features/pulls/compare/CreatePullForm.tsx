@@ -30,36 +30,16 @@ import { Person, Property } from "@/app/features/pulls/components/PrSidebar";
 import { type CompareHead, formatCompareRange } from "@/app/features/pulls/lib/compareRange";
 import { prefillPr } from "@/app/features/pulls/lib/prPrefill";
 import {
-  type RepoMilestone,
-  type RepoTeam,
-  reviewerAvatarForLogin,
-  useRepoLabels,
-} from "@/app/features/pulls/pickers";
+  type PullFields as Fields,
+  patchDraft,
+  readDraft,
+} from "@/app/features/pulls/lib/pullDraft";
+import { reviewerAvatarForLogin, useRepoLabels } from "@/app/features/pulls/pickers";
 import { useMe } from "@/app/hooks/useMe";
 import { useRepo } from "@/app/hooks/useRepo";
 import { useCanMutate } from "@/app/lib/connectivity";
 import { describeError } from "@/app/lib/github/errors";
-import { draftKey, draftPage, sentDraft, useDraft } from "@/app/stores/drafts";
-
-type Fields = {
-  title: string;
-  body: string;
-  reviewers: string[];
-  teams: RepoTeam[];
-  assignees: string[];
-  labels: string[];
-  milestone: RepoMilestone | null;
-  maintainerCanModify: boolean;
-};
-
-/** Only what was changed is stored, so new commits still update an untouched title. */
-function readDraft(stored: string): Partial<Fields> {
-  try {
-    return stored ? (JSON.parse(stored) as Partial<Fields>) : {};
-  } catch {
-    return {};
-  }
-}
+import { draftKey, draftPage, sentDraft, useDraft, useDraftsStore } from "@/app/stores/drafts";
 
 const toggled = <T,>(list: T[], item: T, on: boolean, same = (a: T) => a === item) =>
   on ? [...list.filter((x) => !same(x)), item] : list.filter((x) => !same(x));
@@ -102,8 +82,9 @@ export function CreatePullForm({
     };
   }, [commits, head.ref, templates]);
   const fields = { ...start, ...readDraft(stored) };
-  const change = (patch: Partial<Fields>) =>
-    setStored(JSON.stringify({ ...readDraft(stored), ...patch }));
+  // Read when called: an Undo can be clicked long after this render.
+  const current = () => useDraftsStore.getState().drafts[key]?.body ?? "";
+  const change = (patch: Partial<Fields>) => setStored(patchDraft(current(), patch));
 
   const [tried, setTried] = useState(false);
   const titleError = tried && !fields.title.trim() ? "Give the pull request a title." : undefined;
@@ -189,10 +170,17 @@ export function CreatePullForm({
                     <DropdownMenuItem
                       key={template.name}
                       onSelect={() => {
-                        const previous = fields.body;
+                        // Undefined if untouched, which Undo makes it again.
+                        const { body } = readDraft(current());
                         change({ body: template.body });
                         toast(`Description replaced with ${template.name}`, {
-                          action: { label: "Undo", onClick: () => change({ body: previous }) },
+                          action: {
+                            label: "Undo",
+                            onClick: () => {
+                              // Nothing left to undo in one that was sent or discarded.
+                              if (current()) change({ body });
+                            },
+                          },
                         });
                       }}
                     >

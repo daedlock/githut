@@ -8,7 +8,12 @@ import {
 import { parseBlame } from "@/app/hooks/useRepoBlame";
 import { dayBoundary } from "@/app/hooks/useRepoCommits";
 import { repoNameProblem } from "@/app/hooks/useRepoFork";
-import { type BranchOverview, refNameProblem, selectBranches } from "@/app/hooks/useRepoRefs";
+import {
+  type BranchOverview,
+  deleteWarning,
+  refNameProblem,
+  selectBranches,
+} from "@/app/hooks/useRepoRefs";
 import {
   base64ToBytes,
   bytesToBase64,
@@ -112,6 +117,7 @@ describe("selectBranches", () => {
     author: { name: login ?? "x", login },
     checks: null,
     pull: null,
+    openPulls: [],
   });
   const branches = [
     branch("main", "2026-05-01T00:00:00Z", "me"),
@@ -131,6 +137,32 @@ describe("selectBranches", () => {
   test("all leads with the default branch", () => {
     expect(pick("all")).toEqual(["main", "new", "mine", "old"]);
     expect(pick("all", "N")).toEqual(["main", "new", "mine"]);
+  });
+});
+
+describe("deleteWarning", () => {
+  const merged = { number: 1, state: "MERGED" } as BranchOverview["pull"];
+  const level = { ahead: 0, behind: 3 };
+  test("nothing to say about a branch with nothing to lose", () => {
+    expect(deleteWarning({ pull: null, openPulls: [] }, level, "main")).toBe("");
+    expect(deleteWarning({ pull: merged, openPulls: [] }, { ahead: 2, behind: 0 }, "main")).toBe(
+      "",
+    );
+  });
+  test("names every open pull request, whatever the newest one is", () => {
+    expect(deleteWarning({ pull: merged, openPulls: [4] }, level, "main")).toContain("#4 is open");
+    const both = deleteWarning(
+      { pull: merged, openPulls: [4, 5] },
+      { ahead: 2, behind: 0 },
+      "main",
+    );
+    expect(both).toContain("#4, #5 are open");
+    expect(both).toContain("2 commits that aren't in main");
+  });
+  test("says so when the comparison isn't known", () => {
+    expect(deleteWarning({ pull: null, openPulls: [] }, undefined, "main")).toContain(
+      "hasn't been compared with main",
+    );
   });
 });
 

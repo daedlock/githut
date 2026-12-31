@@ -105,6 +105,23 @@ export function initialValues(inputs: DispatchInput[]): DispatchValues {
   );
 }
 
+/** What was typed, with the type its input had then. */
+export type DispatchEdits = Record<string, { type: DispatchInputType; value: string | boolean }>;
+
+/** The defaults with the edits that still fit: another ref can define an input differently. */
+export function editedValues(inputs: DispatchInput[], edits: DispatchEdits): DispatchValues {
+  const values = initialValues(inputs);
+  for (const input of inputs) {
+    const edit = edits[input.key];
+    if (edit?.type !== input.type) continue;
+    const offered =
+      input.type !== "choice" ||
+      (edit.value === "" ? !input.required : !!input.options?.includes(String(edit.value)));
+    if (offered) values[input.key] = edit.value;
+  }
+  return values;
+}
+
 /** What is wrong with each input, by key. */
 export function validateInputs(
   inputs: DispatchInput[],

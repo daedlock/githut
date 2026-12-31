@@ -139,7 +139,7 @@ function Review({ owner, repo, pr }: { owner: string; repo: string; pr: PullRequ
   const viewedQuery = useViewedFiles(owner, repo, number);
   const setViewed = useSetFileViewed(owner, repo, number, pr.node_id).mutate;
   const pending = usePendingComments(owner, repo, number);
-  const remap = useRemapPending(owner, repo, number, head);
+  const remap = useRemapPending(owner, repo, number, head, pr.base.sha);
 
   // A push: the diff and the lines threads sit on are those of the old head,
   // and picked suggestions no longer apply to anything known.
@@ -184,6 +184,8 @@ function Review({ owner, repo, pr }: { owner: string; repo: string; pr: PullRequ
 
   const headSha = useRef(head);
   headSha.current = head;
+  const baseSha = useRef(pr.base.sha);
+  baseSha.current = pr.base.sha;
   // One set of hooks per file for as long as the page takes comments or not:
   // the diff mounts them as components, so a new set would drop open editors.
   const getReviewHooks = useMemo(() => {
@@ -197,6 +199,7 @@ function Review({ owner, repo, pr }: { owner: string; repo: string; pr: PullRequ
           number,
           path,
           headSha: () => headSha.current,
+          baseSha: () => baseSha.current,
           commenting,
         });
         made.set(path, hooks);
@@ -359,7 +362,8 @@ function BatchCommit() {
   const { owner, repo, number } = useReviewPage();
   const batch = useSuggestionBatch(owner, repo, number);
   const [open, setOpen] = useState(false);
-  if (batch.length === 0) return null;
+  // The dialog outlives the batch, which a push clears.
+  if (batch.length === 0 && !open) return null;
   return (
     <>
       <Button size="xs" variant="outline" className="shrink-0" onClick={() => setOpen(true)}>

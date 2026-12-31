@@ -1,6 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import { GitBranchPlus, GitCommitHorizontal } from "lucide-react";
-import { type FormEvent, type ReactNode, useId, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/app/components/ui/button";
 import {
@@ -43,20 +43,26 @@ export type CommitDialogProps = {
   empty?: boolean;
   /** The changes, read when the commit is made. */
   changes: () => Pick<CommitInput, "additions" | "deletions" | "expected">;
-  onCommitted: (result: CommitResult) => void;
+  /** `here` is false when the page was left while the commit was being made. */
+  onCommitted: (result: CommitResult, here: boolean) => void;
+  /** Why GitHub would refuse this change, with a way to make it there. */
+  blocked?: ReactNode;
   /** Something to do about a conflict besides trying again. */
   conflictAction?: ReactNode;
 };
 
 /** The last step of every file change: a message, and which branch it goes to. */
 export function CommitDialog(props: CommitDialogProps) {
+  // A commit can't be called back, so its dialog stays until it is known how it went.
+  const [pending, setPending] = useState(false);
   return (
-    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+    <Dialog open={props.open} onOpenChange={(open) => !pending && props.onOpenChange(open)}>
       <DialogContent
+        showCloseButton={!pending}
         className="sm:max-w-[480px]"
         {...(props.description ? {} : { "aria-describedby": undefined })}
       >
-        <CommitForm {...props} />
+        <CommitForm {...props} pending={pending} setPending={setPending} />
       </DialogContent>
     </Dialog>
   );
@@ -76,7 +82,10 @@ function CommitForm({
   changes,
   onCommitted,
   conflictAction,
-}: CommitDialogProps) {
+  blocked,
+  pending,
+  setPending,
+}: CommitDialogProps & { pending: boolean; setPending: (pending: boolean) => void }) {
   const id = useId();
   const me = useMe();
   const navigate = useNavigate();
@@ -96,40 +105,54 @@ function CommitForm({
     : (choice ?? (rules.data?.needsPullRequest ? "branch" : "direct"));
   const nameProblem = target === "branch" ? refNameProblem(name.trim()) : null;
 
-  function submit(event: FormEvent) {
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  async function submit(event: FormEvent) {
     event.preventDefault();
-    if (commit.isPending || nameProblem || !canMutate) return;
+    if (pending || nameProblem || !canMutate || blocked) return;
     const newBranch = target === "branch" ? name.trim() : undefined;
-    commit.mutate(
-      {
+    setPending(true);
+    let result: CommitResult;
+    try {
+      // Awaited, not given callbacks: those are dropped if the page goes away first.
+      result = await commit.mutateAsync({
         ...changes(),
         branch,
         newBranch,
+        empty,
         headline: headline.trim() || defaultHeadline,
         body: body.trim(),
-      },
-      {
-        onSuccess: (result) => {
-          onOpenChange(false);
-          onCommitted(result);
-          const fork = repoData?.parent;
-          const base = fork?.default_branch ?? repoData?.default_branch;
-          const offerPr = (newBranch || fork) && base;
-          toast.success(newBranch ? `Committed to ${newBranch}` : `Committed to ${branch}`, {
-            duration: offerPr ? 12_000 : undefined,
-            action: offerPr
-              ? {
-                  label: "Open a pull request",
-                  onClick: () =>
-                    void navigate({
-                      to: comparePath(owner, repo, result.branch, base, fork?.full_name) as string,
-                    }),
-                }
-              : undefined,
-          });
-        },
-      },
-    );
+      });
+    } catch {
+      // Shown in the dialog.
+      return;
+    } finally {
+      setPending(false);
+    }
+    const here = mounted.current;
+    onOpenChange(false);
+    onCommitted(result, here);
+    const fork = repoData?.parent;
+    const base = fork?.default_branch ?? repoData?.default_branch;
+    const offerPr = (newBranch || fork) && base;
+    toast.success(`Committed to ${result.branch}`, {
+      duration: offerPr ? 12_000 : undefined,
+      action: offerPr
+        ? {
+            label: "Open a pull request",
+            onClick: () =>
+              void navigate({
+                to: comparePath(owner, repo, result.branch, base, fork?.full_name) as string,
+              }),
+          }
+        : undefined,
+    });
   }
 
   return (
@@ -138,6 +161,7 @@ function CommitForm({
         <DialogTitle>{title}</DialogTitle>
         {description && <DialogDescription>{description}</DialogDescription>}
       </DialogHeader>
+      {blocked}
       <FieldGroup className="gap-4">
         <Field>
           <FieldLabel htmlFor={`${id}-headline`}>Commit message</FieldLabel>
@@ -208,16 +232,21 @@ function CommitForm({
         </div>
       )}
       <DialogFooter>
-        <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={pending}
+          onClick={() => onOpenChange(false)}
+        >
           Cancel
         </Button>
         <Button
           type="submit"
           variant={destructive ? "destructive" : "default"}
-          disabled={commit.isPending || !!nameProblem || !canMutate}
+          disabled={pending || !!nameProblem || !canMutate || !!blocked}
           title={reason}
         >
-          {commit.isPending ? "Committing…" : confirmLabel}
+          {pending ? "Committing…" : confirmLabel}
         </Button>
       </DialogFooter>
     </form>

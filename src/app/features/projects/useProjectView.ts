@@ -7,7 +7,7 @@ import { useCallback, useMemo } from "react";
 import { useMe } from "@/app/hooks/useMe";
 import { useProjectViewPrefs, useViewPref, type ViewPref } from "@/app/stores/projectViewPrefs";
 import { useViewMembers } from "./data/queries";
-import type { Item, Layout, ProjectMeta, View } from "./data/types";
+import type { Field, Item, Layout, ProjectMeta, View } from "./data/types";
 import { evaluate, formatFilter, parseFilter, supported } from "./model/filter";
 import {
   type GroupBy,
@@ -68,6 +68,10 @@ export interface ProjectViewState {
   membershipError: unknown;
   retryMembership: () => void;
 }
+
+/** A field picked on this device ("none" turns it off), else the project's default. */
+const chosen = (pref: string | undefined, fallback: Field | null) =>
+  pref === "none" ? null : (pref ?? fallback?.id ?? null);
 
 const sameList = (a: string[], b: string[]) =>
   a.length === b.length && a.every((x, i) => x === b[i]);
@@ -168,10 +172,10 @@ export function useProjectView(
       groupDiffers: !!pref.groupBy && groupByKey(groupBy) !== groupByKey(serverGroup),
       sort,
       sortDiffers: !!pref.sort && JSON.stringify(sort) !== JSON.stringify(serverSort),
-      sumFieldId: pref.sumFieldId ?? schema.sum?.id ?? null,
+      sumFieldId: chosen(pref.sumFieldId, schema.sum),
       zoom: pref.zoom ?? "month",
-      startFieldId: pref.startFieldId ?? schema.start?.id ?? null,
-      targetFieldId: pref.targetFieldId ?? schema.target?.id ?? null,
+      startFieldId: chosen(pref.startFieldId, schema.start),
+      targetFieldId: chosen(pref.targetFieldId, schema.target),
       showEmpty: pref.showEmpty ?? layout === "BOARD_LAYOUT",
       filter,
       filterDirty:

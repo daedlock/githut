@@ -34,7 +34,7 @@ import { type PickerItem, SidebarPicker } from "@/app/features/pulls/components/
 import { cn } from "@/app/lib/cn";
 import * as api from "../data/api";
 import { errorText, explain } from "../data/errors";
-import { patchMeta } from "../data/mutations";
+import { patchMeta, revertMeta } from "../data/mutations";
 import { useViewerRepos, useWorkflows } from "../data/queries";
 import type { ProjectMeta } from "../data/types";
 import type { ProjectSchema } from "../model/schema";
@@ -103,13 +103,14 @@ export function ProjectSettingsDialog({
   const { mark, check } = useSaved();
   const write = useCallback<SettingsWrite>(
     async (key, what, { apply, send }) => {
-      const prev = apply && patchMeta(qc, metaKey, apply);
+      const before = apply && patchMeta(qc, metaKey, apply);
+      const after = qc.getQueryData<ProjectMeta>(metaKey);
       try {
         await send();
         mark(key);
         return true;
       } catch (e) {
-        if (prev) qc.setQueryData(metaKey, prev);
+        if (before && after) revertMeta(qc, metaKey, before, after);
         toast.error(errorText(e, what));
         return false;
       }

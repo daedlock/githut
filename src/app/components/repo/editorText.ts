@@ -4,12 +4,12 @@ export type Eol = "\n" | "\r\n";
 
 /** A textarea only holds "\n", so the file's own line ending is put back when it is saved. */
 export function fromFile(content: string): { text: string; eol: Eol; mixed: boolean } {
-  const crlf = content.match(/\r\n/g)?.length ?? 0;
-  const all = content.match(/\r\n|\r|\n/g)?.length ?? 0;
+  const endings = content.match(/\r\n|\r|\n/g) ?? [];
+  const crlf = endings.filter((ending) => ending === "\r\n").length;
   return {
     text: content.replace(/\r\n?/g, "\n"),
-    eol: crlf * 2 > all ? "\r\n" : "\n",
-    mixed: crlf > 0 && crlf < all,
+    eol: crlf * 2 > endings.length ? "\r\n" : "\n",
+    mixed: new Set(endings).size > 1,
   };
 }
 
@@ -130,5 +130,7 @@ export function editProblem(file: RepoFile): string | null {
     return "This file is over 1 MB, too large to edit here. Change it with git.";
   if (file.encoding && file.encoding !== "utf-8")
     return `This file is saved as ${file.encoding}. Editing it here would change its encoding.`;
+  if (/\r(?!\n)/.test(file.content))
+    return "This file has old Mac line endings (CR), which editing here would change. Change it with git.";
   return null;
 }

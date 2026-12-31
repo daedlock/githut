@@ -33,7 +33,10 @@ export function ForkNotice({ repo, branch }: { repo: Repo; branch: string }) {
   if (!parent || !status.data) return null;
 
   const { ahead, behind } = status.data;
-  const push = repo.permissions?.push && !repo.archived;
+  // GitHub syncs a branch with its own counterpart, and only this one is
+  // compared with the branch it would come from.
+  const canSync =
+    repo.permissions?.push && !repo.archived && behind > 0 && branch === repo.default_branch;
   const count = (n: number) => `${n.toLocaleString()} ${n === 1 ? "commit" : "commits"}`;
   const standing =
     ahead && behind
@@ -57,7 +60,7 @@ export function ForkNotice({ repo, branch }: { repo: Repo; branch: string }) {
         </Link>
         .
       </span>
-      {push && behind > 0 && (
+      {canSync && (
         <Button
           size="xs"
           variant="secondary"

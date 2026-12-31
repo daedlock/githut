@@ -79,6 +79,7 @@ import { DURATION, EASE_CSS } from "@/app/lib/motion";
 import type { Item } from "../data/types";
 import { groupItems, type ItemGroup } from "../model/grouping";
 import { useLaneLimits } from "../model/laneLimits";
+import { hasEditor } from "../model/schema";
 import type { ProjectViewState } from "../useProjectView";
 import { chipContent } from "./fields";
 import { GroupLead } from "./GroupLead";
@@ -334,7 +335,8 @@ export function BoardView(props: BoardViewProps) {
       // The card returns to where it was (§11 server reject).
       settle(false);
     } finally {
-      setDragLanes(null);
+      // A newer drag has lanes of its own.
+      setDragLanes((cur) => (cur === nextLanes ? null : cur));
     }
   };
 
@@ -1221,7 +1223,7 @@ function CardChips({
           key={f.id}
           type="button"
           tabIndex={-1}
-          disabled={!config.canEdit}
+          disabled={!config.canEdit || !hasEditor(f)}
           aria-label={`${f.name}: ${chip!.text}`}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => {

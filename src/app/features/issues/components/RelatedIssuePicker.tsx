@@ -39,8 +39,8 @@ export function RelatedIssuePicker({
   const open = controlledOpen ?? opened;
   const search = useRelatedIssueSearch(owner, repo, text, open);
   const results = useMemo(
-    () => (search.data ?? []).filter((item) => !exclude.includes(item.id)),
-    [search.data, exclude],
+    () => search.results.filter((item) => !exclude.includes(item.id)),
+    [search.results, exclude],
   );
   return (
     <SidebarPicker
@@ -48,7 +48,7 @@ export function RelatedIssuePicker({
       ariaLabel={title}
       placeholder="Search issues or paste a link…"
       emptyText={
-        search.isError ? `Couldn't search. ${describeError(search.error)}` : "No issues match"
+        search.error ? `Couldn't search. ${describeError(search.error)}` : "No issues match"
       }
       items={results.map((item) => ({
         id: item.id,
@@ -58,7 +58,7 @@ export function RelatedIssuePicker({
         icon: <RelatedItemIcon item={item} className="size-3.5" />,
       }))}
       selectedIds={NOTHING}
-      loading={search.isLoading}
+      loading={search.isSearching}
       closeOnSelect
       onQueryChange={setText}
       open={controlledOpen}

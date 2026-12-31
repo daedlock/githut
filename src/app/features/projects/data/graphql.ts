@@ -19,6 +19,7 @@ export const STATUS_UPDATE =
 const FIELD = `
   ... on ProjectV2FieldCommon { id name dataType }
   ... on ProjectV2SingleSelectField { options { id name color description } }
+  ... on ProjectV2MultiSelectField { multiSelectOptions { id name color description } }
   ... on ProjectV2IterationField {
     configuration {
       duration startDay
@@ -80,6 +81,7 @@ export const VALUES = `
   ... on ProjectV2ItemFieldNumberValue { number ${FIELD_REF} }
   ... on ProjectV2ItemFieldDateValue { date ${FIELD_REF} }
   ... on ProjectV2ItemFieldSingleSelectValue { optionId ${FIELD_REF} }
+  ... on ProjectV2ItemFieldMultiSelectValue { options { id } ${FIELD_REF} }
   ... on ProjectV2ItemFieldIterationValue { iterationId ${FIELD_REF} }
 `;
 

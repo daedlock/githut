@@ -12,8 +12,9 @@ import { Field, FieldLabel } from "@/app/components/ui/field";
 import { Input } from "@/app/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/app/components/ui/radio-group";
 import { Textarea } from "@/app/components/ui/textarea";
-import { type MergeText, useMergeDefaults } from "@/app/features/pulls/actions";
+import { useMergeDefaults } from "@/app/features/pulls/actions";
 import type { MergeMethod } from "@/app/features/pulls/hooks";
+import { type MergeText, mergeText } from "@/app/features/pulls/lib/mergeText";
 import type { PullRequest } from "@/app/features/pulls/schemas";
 import { cn } from "@/app/lib/cn";
 import { useCanMutate } from "@/app/lib/connectivity";
@@ -74,9 +75,7 @@ export function PrMergeDialog({
   const [picked, setPicked] = useState<MergeMethod>();
   // Only what was typed. The rest follows GitHub's text, which can change
   // while this is open (a new commit, an edited description).
-  const [edits, setEdits] = useState<
-    Partial<Record<"merge" | "squash", { title?: string; body?: string }>>
-  >({});
+  const [edits, setEdits] = useState<Partial<Record<"merge" | "squash", Partial<MergeText>>>>({});
 
   const methods = METHODS.filter((m) => allowedMethods.includes(m.id));
   const method =
@@ -86,10 +85,7 @@ export function PrMergeDialog({
   if (!method) return null;
 
   const textMethod = method.id === "rebase" ? null : method.id;
-  const text: MergeText | null = textMethod && {
-    title: edits[textMethod]?.title ?? defaults.data?.text[textMethod].title ?? "",
-    body: edits[textMethod]?.body ?? defaults.data?.text[textMethod].body ?? "",
-  };
+  const text = textMethod && mergeText(edits[textMethod], defaults.data?.text[textMethod]);
   const edit = (change: Partial<MergeText>) =>
     textMethod &&
     setEdits((prev) => ({ ...prev, [textMethod]: { ...prev[textMethod], ...change } }));
@@ -155,7 +151,7 @@ export function PrMergeDialog({
               <FieldLabel htmlFor="merge-title">Commit title</FieldLabel>
               <Input
                 id="merge-title"
-                value={text.title}
+                value={text.title ?? ""}
                 placeholder={defaults.isPending ? "Loading" : `${pr.title} (#${pr.number})`}
                 onChange={(e) => edit({ title: e.target.value })}
               />
@@ -164,8 +160,14 @@ export function PrMergeDialog({
               <FieldLabel htmlFor="merge-message">Commit message</FieldLabel>
               <Textarea
                 id="merge-message"
-                value={text.body}
-                placeholder={defaults.isPending ? "Loading" : "Optional"}
+                value={text.body ?? ""}
+                placeholder={
+                  defaults.isPending
+                    ? "Loading"
+                    : text.body === undefined
+                      ? "GitHub writes one if you leave this empty"
+                      : "Optional"
+                }
                 onChange={(e) => edit({ body: e.target.value })}
                 rows={5}
                 className="max-h-60 overflow-y-auto font-mono text-code"
@@ -192,7 +194,8 @@ export function PrMergeDialog({
               onConfirm({
                 method: method.id,
                 // An empty title makes GitHub write its own, as it does on its site.
-                commitTitle: text?.title.trim() || undefined,
+                commitTitle: text?.title?.trim() || undefined,
+                // Undefined does the same here; an empty message would stay empty.
                 commitMessage: text?.body,
               })
             }

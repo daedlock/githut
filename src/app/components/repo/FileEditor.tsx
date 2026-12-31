@@ -7,11 +7,14 @@ import { CodeEditor } from "@/app/components/repo/CodeEditor";
 import { CommitDialog } from "@/app/components/repo/CommitDialog";
 import { fromFile, pathProblem, toBytes } from "@/app/components/repo/editorText";
 import { useLeaveGuard } from "@/app/components/repo/useLeaveGuard";
+import { WorkflowNotice } from "@/app/components/repo/WorkflowNotice";
 import { Button } from "@/app/components/ui/button";
+import { ConfirmDialog } from "@/app/components/ui/confirm-dialog";
 import { Field, FieldError, FieldLabel } from "@/app/components/ui/field";
 import { Input } from "@/app/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/app/components/ui/tabs";
 import type { RepoFile } from "@/app/hooks/useRepoFile";
+import { useLockedWorkflow } from "@/app/hooks/useTokenScopes";
 import { useCanMutate } from "@/app/lib/connectivity";
 import { detectLang } from "@/app/lib/detectLang";
 import { draftKey, useDraftsStore } from "@/app/stores/drafts";
@@ -100,9 +103,11 @@ export function FileEditor({
   const [touched, setTouched] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [reloading, setReloading] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
   const path = current.path.trim();
   const problem = pathProblem(path);
   const renamed = !!file && path !== file.path;
+  const locked = useLockedWorkflow(file ? [file.path, path] : [path]);
   const lang = detectLang(path);
   const previewable = lang === "markdown" || lang === "mdx" || lang === "org";
   const moved = !!draft && changed && current.sha !== initial.sha;
@@ -159,7 +164,7 @@ export function FileEditor({
             Cancel
           </Button>
           <Button
-            disabled={!canMutate || (!!file && !changed)}
+            disabled={!canMutate || !!locked || (!!file && !changed)}
             title={reason ?? (file && !changed ? "Nothing has changed yet" : undefined)}
             onClick={() => {
               setTouched(true);
@@ -176,14 +181,17 @@ export function FileEditor({
           Renames <span className="font-mono text-caption break-all">{file.path}</span>.
         </p>
       )}
+      {locked && (
+        <WorkflowNotice
+          owner={owner}
+          repo={repo}
+          branch={branch}
+          path={file?.path ?? path}
+          action={file ? "edit" : "new"}
+        />
+      )}
       {restored && changed && (
-        <Notice
-          action="Discard them"
-          onAction={() => {
-            setDraft(null);
-            setRestored(false);
-          }}
-        >
+        <Notice action="Discard them" onAction={() => setDiscarding(true)}>
           These are the changes you left here earlier.
         </Notice>
       )}
@@ -278,9 +286,10 @@ export function FileEditor({
             </Button>
           )
         }
-        onCommitted={(result) => {
+        onCommitted={(result, here) => {
           done.current = true;
           useDraftsStore.getState().clearDraft(key);
+          if (!here) return;
           guard.allow();
           void navigate({
             to: "/$owner/$repo/code",
@@ -288,6 +297,18 @@ export function FileEditor({
             search: { branch: result.branch, path, view: "blob" },
             replace: true,
           });
+        }}
+      />
+      <ConfirmDialog
+        open={discarding}
+        onOpenChange={setDiscarding}
+        title="Discard your changes?"
+        description="What you typed here is gone for good. The file on GitHub stays as it is."
+        confirmLabel="Discard"
+        destructive
+        onConfirm={() => {
+          setDraft(null);
+          setRestored(false);
         }}
       />
       {guard.dialog}

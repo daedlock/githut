@@ -115,11 +115,16 @@ export function undoLeave(state: TriageState, ids: string[]): TriageState {
   return { ...state, leaving: without(state.leaving, ids) };
 }
 
-/** Threads whose undo window has passed. Ones that moved on since are let go. */
+/**
+ * Threads whose undo window has passed. Ones that moved on since are let go,
+ * which only a feed fetched after the window can show: until there is one
+ * (after a restart, say) the rest wait.
+ */
 export function dueLeaving(
   state: TriageState,
   feed: Notification[],
   now: number,
+  fetchedAt: number,
 ): { commit: string[]; cancel: string[] } {
   const byId = new Map(feed.map((item) => [item.id, item]));
   const commit: string[] = [];
@@ -127,7 +132,7 @@ export function dueLeaving(
   for (const [id, record] of Object.entries(state.leaving)) {
     const current = byId.get(id);
     if (current && isNewer(current, record)) cancel.push(id);
-    else if (record.at + UNDO_WINDOW_MS <= now) commit.push(id);
+    else if (record.at + UNDO_WINDOW_MS <= Math.min(now, fetchedAt)) commit.push(id);
   }
   return { commit, cancel };
 }
@@ -170,11 +175,18 @@ export function snooze(state: TriageState, items: Notification[], until: number)
   };
 }
 
-export function unsnooze(state: TriageState, ids: string[], now: number): TriageState {
+/** Back where it was. Only a thread the feed lost has to be kept here. */
+export function unsnooze(
+  state: TriageState,
+  ids: string[],
+  feed: Notification[],
+  now: number,
+): TriageState {
   const kept = { ...state.kept };
+  const inFeed = new Set(feed.map((item) => item.id));
   for (const id of ids) {
     const record = state.snoozed[id];
-    if (record) kept[id] = { item: record.item, at: now };
+    if (record && !inFeed.has(id)) kept[id] = { item: record.item, at: kept[id]?.at ?? now };
   }
   return { ...state, kept, snoozed: without(state.snoozed, ids) };
 }

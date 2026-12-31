@@ -26,34 +26,36 @@ import {
 import { issueGraph } from "@/app/features/issues/graph";
 import { useCreateIssue, useRepoIssue } from "@/app/features/issues/hooks";
 import { issueKeys } from "@/app/features/issues/keys";
+import {
+  BLANK,
+  chosenProjects,
+  type Draft,
+  draftSlot,
+  findMilestone,
+  resolveProperties,
+  startingDraft,
+  UnresolvedProperty,
+  unique,
+} from "@/app/features/issues/newIssueDraft";
 import type { NewIssueSearch } from "@/app/features/issues/newIssueSearch";
 import { useAssignableUsers, useIssueTypes, useMilestones } from "@/app/features/issues/repoData";
 import type { RepoIssue } from "@/app/features/issues/schemas";
 import {
-  type FormValues,
   formErrors,
   formToMarkdown,
   type IssueTemplate,
   type IssueTemplates,
-  initialValues,
   useIssueTemplates,
 } from "@/app/features/issues/templates";
 import { addExisting } from "@/app/features/projects/data/api";
+import type { ProjectSummary } from "@/app/features/projects/data/types";
 import { useRepoLabels } from "@/app/features/pulls/pickers";
 import { useMe } from "@/app/hooks/useMe";
 import { useRepo } from "@/app/hooks/useRepo";
 import { useCanMutate } from "@/app/lib/connectivity";
 import { describeError } from "@/app/lib/github/errors";
-import {
-  clearSentDraft,
-  draftKey,
-  draftPage,
-  sentDraft,
-  useDraft,
-  useDraftsStore,
-} from "@/app/stores/drafts";
+import { clearSentDraft, sentDraft, useDraft, useDraftsStore } from "@/app/stores/drafts";
 
-const BLANK = "blank";
 const IS_MAC = /mac/i.test(navigator.platform);
 
 type Where = { owner: string; repo: string };
@@ -111,8 +113,8 @@ export function NewIssuePage({ owner, repo, search }: Where & { search: NewIssue
     return <TemplateChooser owner={owner} repo={repo} search={search} set={set} missing={file} />;
   return (
     <IssueForm
-      // Each template has its own draft.
-      key={`${template?.file ?? BLANK}/${parent ?? ""}`}
+      // Each template and each prefilled link has its own draft.
+      key={draftSlot(owner, repo, template?.file ?? BLANK, search)}
       owner={owner}
       repo={repo}
       search={search}
@@ -259,57 +261,6 @@ const ChoiceText = ({ name, about }: { name: string; about: string }) => (
 
 // ─── Form ────────────────────────────────────────────────────────────────
 
-type Draft = {
-  title: string;
-  body: string;
-  values: FormValues;
-  labels: string[];
-  assignees: string[];
-  /** A number or a title: links may give either. */
-  milestone: string | null;
-  type: string | null;
-  /** Null until changed: then the template's own projects apply. */
-  projects: string[] | null;
-};
-
-const split = (value: string | undefined) =>
-  (value ?? "")
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
-const unique = (items: string[]) => [...new Set(items)];
-
-function startingDraft(
-  search: NewIssueSearch,
-  template: IssueTemplate | undefined,
-  defaultBody: string,
-): Draft {
-  return {
-    title: search.title ?? template?.title ?? "",
-    body: search.body ?? (template?.kind === "markdown" ? template.body : defaultBody),
-    values: template?.kind === "form" ? initialValues(template.fields, search) : {},
-    labels: unique([...(template?.labels ?? []), ...split(search.labels)]),
-    assignees: unique([...(template?.assignees ?? []), ...split(search.assignees)]),
-    milestone: search.milestone ?? null,
-    type: search.type ?? template?.type ?? null,
-    projects: null,
-  };
-}
-
-/**
- * One draft per template, and one per prefilled link: following such a link
- * must neither show nor overwrite an unrelated draft.
- */
-function draftSlot(owner: string, repo: string, file: string, search: NewIssueSearch): string {
-  const { template: _, ...given } = search;
-  const link = Object.entries(given)
-    .filter(([, value]) => value != null)
-    .map(([key, value]) => `${key}=${value}`)
-    .sort()
-    .join("&");
-  return draftKey(draftPage(owner, repo, 0), `new:${file}${link && `?${link}`}`);
-}
-
 function useNewIssueDraft(key: string, start: Draft) {
   const [stored, setStored, discard] = useDraft(key);
   const draft = useMemo((): Draft => {
@@ -354,7 +305,13 @@ function IssueForm({
 
   const [start] = useState(() => startingDraft(search, template, defaultBody));
   const key = draftSlot(owner, repo, template?.file ?? BLANK, search);
-  const { draft, change, stored, setStored, discard } = useNewIssueDraft(key, start);
+  const { draft, change: changeDraft, stored, setStored, discard } = useNewIssueDraft(key, start);
+  /** Why the last attempt to create it stopped before sending anything. */
+  const [problem, setProblem] = useState<UnresolvedProperty | null>(null);
+  const change = (patch: Partial<Draft>) => {
+    if ("milestone" in patch || "projects" in patch) setProblem(null);
+    changeDraft(patch);
+  };
 
   // ── Names to things ──
   const allLabels = useRepoLabels(owner, repo).data;
@@ -374,9 +331,7 @@ function IssueForm({
       (login === me?.login ? me.avatar_url : undefined),
   }));
   const milestones = useMilestones(owner, repo, canSet && !!draft.milestone).data;
-  const milestone = draft.milestone
-    ? milestones?.find((m) => String(m.number) === draft.milestone || m.title === draft.milestone)
-    : null;
+  const milestone = draft.milestone ? findMilestone(milestones, draft.milestone) : null;
   const types = useIssueTypes(owner, repo, canSet).data;
   const type = draft.type ? types?.find((t) => t.name === draft.type) : null;
   const [projectsOpened, setProjectsOpened] = useState(false);
@@ -385,11 +340,7 @@ function IssueForm({
     repo,
     canSet && (projectsOpened || !!template?.projects.length || !!draft.projects?.length),
   );
-  const projects = addable.projects.filter((p) =>
-    draft.projects
-      ? draft.projects.includes(p.id)
-      : template?.projects.includes(`${p.owner.login}/${p.number}`.toLowerCase()),
-  );
+  const projects = chosenProjects(addable.projects, draft.projects, template?.projects);
 
   // ── Validation ──
   const [attempts, setAttempts] = useState(0);
@@ -401,8 +352,7 @@ function IssueForm({
     if (attempts) form.current?.querySelector<HTMLElement>("[aria-invalid=true]")?.focus();
   }, [attempts]);
 
-  const [isFinishing, setFinishing] = useState(false);
-  const busy = create.isPending || isFinishing;
+  const [busy, setBusy] = useState(false);
 
   const submit = async () => {
     if (busy || !canMutate) return;
@@ -411,26 +361,31 @@ function IssueForm({
       return;
     }
     const sent = sentDraft(key, stored);
+    setProblem(null);
+    setBusy(true);
     let created: RepoIssue;
+    let found: Awaited<ReturnType<typeof resolveProperties>>;
     try {
+      found = await resolveProperties(qc, owner, repo, draft, template?.projects);
       created = await create.mutateAsync({
         title: draft.title.trim(),
         body: fields ? formToMarkdown(fields, draft.values) : draft.body.trim(),
-        ...(canSet && {
+        ...(found.canSet && {
           labels: draft.labels,
           assignees: draft.assignees,
-          milestone: milestone?.number,
+          milestone: found.milestone?.number,
           type: draft.type,
         }),
       });
-    } catch {
-      // The hook said why. The draft is untouched.
+    } catch (error) {
+      setBusy(false);
+      // Otherwise the hook said why. The draft is untouched.
+      if (error instanceof UnresolvedProperty) setProblem(error);
       return;
     }
     clearSentDraft(sent);
-    setFinishing(true);
-    await attach(created);
-    setFinishing(false);
+    await attach(created, found.projects);
+    setBusy(false);
     void navigate({
       to: "/$owner/$repo/issues/$number",
       params: { owner, repo, number: created.number },
@@ -439,7 +394,7 @@ function IssueForm({
   };
 
   /** What GitHub only takes once the issue exists. It exists whatever happens here. */
-  const attach = async (created: RepoIssue) => {
+  const attach = async (created: RepoIssue, projects: ProjectSummary[]) => {
     const failures: string[] = [];
     const id = created.node_id;
     if (!id) return;
@@ -546,6 +501,23 @@ function IssueForm({
             </Field>
           )}
 
+          {problem && (
+            <div role="alert" className="flex flex-col items-start gap-2 text-ui text-destructive">
+              {problem.message} The issue wasn't created.
+              {problem.without && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() =>
+                    change(problem.without === "milestone" ? { milestone: null } : { projects: [] })
+                  }
+                >
+                  {problem.without === "milestone" ? "Remove the milestone" : "Remove the projects"}
+                </Button>
+              )}
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <Button type="submit" disabled={busy || !canMutate} title={offline}>
               {busy ? "Creating…" : "Create issue"}
@@ -574,6 +546,7 @@ function IssueForm({
                 onClick={() => {
                   discard();
                   setAttempts(0);
+                  setProblem(null);
                   toast("Draft discarded", {
                     action: { label: "Undo", onClick: () => setStored(stored) },
                   });

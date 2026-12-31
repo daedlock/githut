@@ -11,6 +11,7 @@ import {
   markKeptRead,
   moveToInbox,
   snooze,
+  UNDO_WINDOW_MS,
   undoLeave,
   unsnooze,
   useTriageStore,
@@ -23,7 +24,7 @@ import {
 /** Threads whose Done request is on its way. */
 let sending: ReadonlySet<string> = new Set();
 
-const feedItems = () => queryClient.getQueryData<NotificationFeed>(NOTIFICATIONS_KEY)?.items ?? [];
+const currentFeed = () => queryClient.getQueryData<NotificationFeed>(NOTIFICATIONS_KEY);
 
 /** Takes the threads out of the Inbox now; GitHub hears about it when undo closes. */
 export function markDone(items: Notification[], now = Date.now()) {
@@ -51,7 +52,7 @@ export function snoozeThreads(items: Notification[], until: number) {
 }
 
 export function endSnooze(ids: string[], now = Date.now()) {
-  useTriageStore.setState((state) => unsnooze(state, ids, now));
+  useTriageStore.setState((state) => unsnooze(state, ids, currentFeed()?.items ?? [], now));
 }
 
 /** Threads moved back from Done aren't in GitHub's feed; keep their state here too. */
@@ -61,11 +62,11 @@ export async function setRead(ids: string[]) {
   return result;
 }
 
-/** Runs every second: sends Done for threads past undo, and ends due snoozes. */
+/** Runs every second: sends Done for threads past undo once a newer feed is in, and ends due snoozes. */
 export async function runTriage(now = Date.now()): Promise<void> {
   const { token } = useAuthStore.getState();
   if (!token) return;
-  const feed = feedItems();
+  const { items: feed = [], fetchedAt = 0 } = currentFeed() ?? {};
   const woke = wake(useTriageStore.getState(), feed, now);
   if (woke.state !== useTriageStore.getState()) useTriageStore.setState(woke.state);
   if (woke.woken.length)
@@ -73,7 +74,7 @@ export async function runTriage(now = Date.now()): Promise<void> {
       unread: { ...state.unread, ...Object.fromEntries(woke.woken.map((id) => [id, now])) },
     }));
 
-  const { commit, cancel } = dueLeaving(useTriageStore.getState(), feed, now);
+  const { commit, cancel } = dueLeaving(useTriageStore.getState(), feed, now, fetchedAt);
   if (cancel.length) useTriageStore.setState((state) => undoLeave(state, cancel));
   // Offline or signed out, the threads stay hidden and are sent on reconnect.
   if (sending.size || !commit.length || !onlineManager.isOnline()) return;
@@ -111,7 +112,7 @@ function reportFailure(failed: Array<{ id: string; message: string }>) {
       : `Could not mark ${items.length} notifications done`,
     {
       description: failed[0]?.message,
-      action: { label: "Try again", onClick: () => markDone(items, 0) },
+      action: { label: "Try again", onClick: () => markDone(items, Date.now() - UNDO_WINDOW_MS) },
     },
   );
 }

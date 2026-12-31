@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { z } from "zod";
 import { getGitHubClient } from "@/app/lib/github/client";
 import { fetchAllPages } from "@/app/lib/github/paginate";
@@ -48,11 +48,9 @@ const MilestonesSchema = z.array(
 export type Milestone = z.infer<typeof MilestonesSchema>[number];
 
 /** Every milestone, open ones first. */
-export function useMilestones(owner: string, repo: string, enabled = true) {
-  const token = useAuthStore((s) => s.token);
-  return useQuery({
+export const milestonesQueryOptions = (owner: string, repo: string) =>
+  queryOptions({
     queryKey: issueKeys.milestones(owner, repo),
-    enabled: enabled && !!token && !!owner && !!repo,
     staleTime: 5 * 60_000,
     queryFn: async () => {
       const all = await fetchAllPages(
@@ -68,6 +66,13 @@ export function useMilestones(owner: string, repo: string, enabled = true) {
       );
       return all.sort((a, b) => Number(a.state === "closed") - Number(b.state === "closed"));
     },
+  });
+
+export function useMilestones(owner: string, repo: string, enabled = true) {
+  const token = useAuthStore((s) => s.token);
+  return useQuery({
+    ...milestonesQueryOptions(owner, repo),
+    enabled: enabled && !!token && !!owner && !!repo,
   });
 }
 

@@ -14,7 +14,7 @@ import {
   runsSearchSchema,
   shortRef,
 } from "./runFilters";
-import { isWatched, watchRun } from "./runWatch";
+import { isWatched, runMoved, watchRun } from "./runWatch";
 
 const run = (id: number, conclusion: string, seconds = 60) =>
   ({
@@ -135,4 +135,12 @@ describe("why a workflow didn't start", () => {
   ])("%i %s", (status, message, says) => {
     expect(dispatchError(error(status, message), "gone")).toContain(says);
   });
+});
+
+test("a command has settled once the run's status, conclusion or attempt changes", () => {
+  const sent = { status: "completed", conclusion: "failure", run_attempt: 1 } as const;
+  expect(runMoved(sent, { ...sent })).toBe(false);
+  expect(runMoved(sent, { ...sent, run_attempt: 2 })).toBe(true);
+  expect(runMoved(sent, { ...sent, conclusion: "cancelled" })).toBe(true);
+  expect(runMoved(sent, { ...sent, status: "queued" })).toBe(true);
 });

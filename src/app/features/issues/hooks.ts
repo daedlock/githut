@@ -22,9 +22,16 @@ import { describeError, errorStatus } from "@/app/lib/github/errors";
 import { fetchAllPages } from "@/app/lib/github/paginate";
 import { useAuthStore } from "@/app/stores/auth";
 import { clearSentDraft, type SentDraft } from "@/app/stores/drafts";
-import { issueGraph } from "./graph";
+import { closeAsDuplicate, issueGraph } from "./graph";
 import { issueKeys } from "./keys";
-import { addCreatedIssue, commitIssue, patchIssue, readIssue, refreshListsSoon } from "./writes";
+import {
+  addCreatedIssue,
+  beginWrite,
+  patchIssue,
+  readIssue,
+  refreshListsSoon,
+  takeTurn,
+} from "./writes";
 
 export { issueKeys };
 
@@ -118,7 +125,8 @@ export function useRepoIssueComments(owner: string, repo: string, issueNumber: n
 // Every write is optimistic: the change shows at once wherever the issue is
 // cached (see writes.ts), a failure puts back what it changed and says why, and
 // success takes GitHub's own answer. GET lags a write for a moment, so nothing
-// here refetches an issue right after changing it.
+// here refetches an issue right after changing it. Changes to one issue are sent
+// one after another, whichever hook or bulk action they come from.
 
 const ISSUE = "/repos/{owner}/{repo}/issues/{issue_number}" as const;
 
@@ -131,7 +139,10 @@ type IssuePatch = {
   type?: string | null;
 };
 
-/** One optimistic write to one issue. `apply` is the change, `send` the request. */
+/**
+ * One optimistic write to one issue. `apply` is the change, `send` the request.
+ * `apply` may run again, on a version that has the change or one that doesn't.
+ */
 function useIssueWrite<Vars>(
   owner: string,
   repo: string,
@@ -150,24 +161,24 @@ function useIssueWrite<Vars>(
 ) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: send,
+    mutationFn: (vars: Vars) => takeTurn(owner, repo, numberOf(vars))(() => send(vars)),
     onMutate: (vars) => {
       const number = numberOf(vars);
       // Write before cancelling: awaiting first would delay the change by a tick.
-      const revert = patchIssue(qc, owner, repo, number, (issue) => ({
+      const write = beginWrite(qc, owner, repo, number, (issue) => ({
         ...apply(issue, vars),
         updated_at: new Date().toISOString(),
       }));
       void qc.cancelQueries({ queryKey: issueKeys.detail(owner, repo, number) });
       void qc.cancelQueries({ queryKey: issueKeys.all(owner, repo), exact: true });
-      return { revert };
+      return { write };
     },
     onError: (error, vars, ctx) => {
-      ctx?.revert();
+      ctx?.write.revert();
       toast.error(failure(vars), { description: describeError(error) });
     },
-    onSuccess: (issue, vars) => {
-      if (issue) commitIssue(qc, owner, repo, issue);
+    onSuccess: (issue, vars, ctx) => {
+      ctx.write.commit(issue);
       const number = numberOf(vars);
       void qc.invalidateQueries({ queryKey: issueKeys.timeline(owner, repo, number) });
       void qc.invalidateQueries({ queryKey: issueKeys.meta(owner, repo, number) });
@@ -220,6 +231,18 @@ export function useCreateIssue(owner: string, repo: string) {
         description: describeError(error),
       }),
   });
+}
+
+/** Put GitHub's version of a comment in place of its temporary row. */
+export function placeCreatedComment(
+  list: RepoIssueComment[],
+  tempId: number,
+  created: RepoIssueComment,
+): RepoIssueComment[] {
+  // A poll can replace the list while the request runs, with or without the new comment.
+  if (list.some((c) => c.id === created.id)) return list.filter((c) => c.id !== tempId);
+  if (list.some((c) => c.id === tempId)) return list.map((c) => (c.id === tempId ? created : c));
+  return [...list, created];
 }
 
 export function useCreateIssueComment(
@@ -277,11 +300,12 @@ export function useCreateIssueComment(
     },
     onSuccess: (created, vars, ctx) => {
       clearSentDraft(vars.draft);
-      queryClient.setQueryData<RepoIssueComment[]>(ctx.key, (old) => {
-        // A poll can bring the real comment back before this response lands.
-        const rest = old?.filter((c) => c.id !== created.id);
-        return rest?.map((c) => (c.id === ctx.tempId ? created : c));
-      });
+      // A poll that began before the comment existed would take it away again.
+      void queryClient.cancelQueries({ queryKey: ctx.key });
+      queryClient.setQueryData<RepoIssueComment[]>(
+        ctx.key,
+        (old) => old && placeCreatedComment(old, ctx.tempId, created),
+      );
       patchIssue(queryClient, owner, repo, vars.issueNumber, (issue) => ({
         ...issue,
         comments: issue.comments + 1,
@@ -291,6 +315,11 @@ export function useCreateIssueComment(
       void queryClient.invalidateQueries({
         queryKey: issueKeys.meta(owner, repo, vars.issueNumber),
       });
+    },
+    onSettled: (_data, _error, _vars, ctx) => {
+      // Posting before the first load finished cancelled that load: start it again.
+      if (ctx && queryClient.getQueryData(ctx.key) === undefined)
+        void queryClient.invalidateQueries({ queryKey: ctx.key });
     },
   });
 }
@@ -317,16 +346,7 @@ export function useUpdateIssueState(owner: string, repo: string) {
       if (nextState === "closed" && reason === "duplicate" && duplicateOf) {
         const issue = readIssue(qc, owner, repo, issueNumber);
         if (!issue?.node_id) throw new Error("Reload the issue, then try again.");
-        await issueGraph(
-          owner,
-          repo,
-          `mutation($issueId: ID!, $duplicateIssueId: ID!) {
-            closeIssue(input: { issueId: $issueId, stateReason: DUPLICATE, duplicateIssueId: $duplicateIssueId }) {
-              issue { id }
-            }
-          }`,
-          { issueId: issue.node_id, duplicateIssueId: duplicateOf.id },
-        );
+        await closeAsDuplicate(owner, repo, issue.node_id, duplicateOf.id);
         return undefined;
       }
       return patchRequest(owner, repo, issueNumber, {

@@ -6,8 +6,9 @@ import { Label } from "@/app/components/ui/label";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { Textarea } from "@/app/components/ui/textarea";
 import { ProfileLink } from "@/app/components/user/ProfileLink";
+import { useCanMutate } from "@/app/lib/connectivity";
 import { describeError } from "@/app/lib/github/errors";
-import { useActionsAccess, useApprovals, usePendingDeployments } from "../hooks";
+import { useApprovals, usePendingDeployments } from "../hooks";
 import { formatUntil } from "../lib/format";
 import { useReviewDeployments } from "../mutations";
 import type { PendingDeployment, WorkflowRun } from "../schemas";
@@ -47,7 +48,8 @@ export function PendingDeployments({
   run: WorkflowRun;
 }) {
   const query = usePendingDeployments(owner, repo, run.id, run.status === "waiting");
-  const { canWrite, reason } = useActionsAccess(owner, repo);
+  // Reviewers don't need write access; GitHub says who can approve.
+  const { canMutate, reason } = useCanMutate();
   const review = useReviewDeployments(owner, repo, run.id);
   const [off, setOff] = useState<ReadonlySet<number>>(new Set());
   const [comment, setComment] = useState("");
@@ -139,7 +141,7 @@ export function PendingDeployments({
           <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
-              disabled={!canWrite || !chosen.length || review.isPending}
+              disabled={!canMutate || !chosen.length || review.isPending}
               onClick={() => send("approved")}
             >
               Approve and deploy
@@ -147,13 +149,13 @@ export function PendingDeployments({
             <Button
               size="sm"
               variant="destructive"
-              disabled={!canWrite || !chosen.length || review.isPending}
+              disabled={!canMutate || !chosen.length || review.isPending}
               onClick={() => send("rejected")}
             >
               Reject
             </Button>
             <span className="text-ui text-muted-foreground">
-              {canWrite ? (chosen.length ? "" : "Choose an environment.") : reason}
+              {canMutate ? (chosen.length ? "" : "Choose an environment.") : reason}
             </span>
           </div>
         </>

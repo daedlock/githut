@@ -71,6 +71,8 @@ export function groupByField(schema: ProjectSchema, fieldId: string | undefined)
       return { kind: "repository" };
     case "MILESTONE":
       return { kind: "milestone" };
+    case "MULTI_SELECT":
+      return { kind: "none" };
     default:
       return schema.custom.includes(field!)
         ? { kind: "field", fieldId: field!.id }
@@ -228,7 +230,11 @@ export function groupItems(
       if (!buckets.has(key)) buckets.set(key, { label, items: [] });
       buckets.get(key)!.items.push(i);
     }
-    const order = [...buckets].sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));
+    const order = [...buckets].sort(
+      field.dataType === "NUMBER"
+        ? ([a], [b]) => Number(a) - Number(b)
+        : ([a], [b]) => a.localeCompare(b, undefined, { numeric: true }),
+    );
     return finish([
       {
         key: NONE,
@@ -350,6 +356,8 @@ function sortKey(schema: ProjectSchema, fieldId: string): (i: Item) => string | 
         return v.date;
       case "text":
         return v.text.toLowerCase();
+      case "options":
+        return null;
     }
   };
 }

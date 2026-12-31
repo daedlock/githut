@@ -14,7 +14,7 @@ mock.module("@/app/lib/github/client", () => ({
   }),
 }));
 // A query string gives this file the real module even when another test mocks "./api".
-const { setLabels, updateIssue } = (await import(
+const { fieldValueInput, normalizeValues, setLabels, updateIssue } = (await import(
   // @ts-expect-error query suffix
   "./api?real"
 )) as typeof import("./api");
@@ -54,4 +54,14 @@ test("pull requests never send a close reason", async () => {
     { state: "closed", state_reason: "completed" },
   );
   expect(sent[0]!.params).not.toHaveProperty("state_reason");
+});
+
+test("multi-select values are read and can be written back", () => {
+  const values = normalizeValues([
+    { field: { id: "f" }, options: [{ id: "x" }, null, { id: "y" }] },
+    { field: { id: "empty" }, options: [] },
+  ]);
+  expect(values).toEqual({ f: { kind: "options", optionIds: ["x", "y"] } });
+  const field = { id: "f", name: "Areas", dataType: "MULTI_SELECT" as const };
+  expect(fieldValueInput(field, values.f!)).toEqual({ multiSelectOptionIds: ["x", "y"] });
 });

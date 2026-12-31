@@ -11,8 +11,18 @@ import { useRepo } from "@/app/hooks/useRepo";
 import { useDeleteRelease, useLatestRelease, useRelease } from "@/app/hooks/useRepoReleases";
 import { errorStatus } from "@/app/lib/github/errors";
 
-export function ReleasePage({ owner, repo, tag }: { owner: string; repo: string; tag: string }) {
-  const release = useRelease(owner, repo, tag);
+export function ReleasePage({
+  owner,
+  repo,
+  tag,
+  id,
+}: {
+  owner: string;
+  repo: string;
+  tag: string;
+  id?: number;
+}) {
+  const release = useRelease(owner, repo, tag, id);
   const { data: latest } = useLatestRelease(owner, repo);
   const { data: repoData } = useRepo(owner, repo);
   const canPush = !!repoData?.permissions?.push && !repoData.archived;
@@ -32,7 +42,11 @@ export function ReleasePage({ owner, repo, tag }: { owner: string; repo: string;
         {canPush && release.data && (
           <div className="ml-auto flex items-center gap-2">
             <Button asChild size="sm" variant="secondary">
-              <Link to="/$owner/$repo/releases/edit/$tag" params={{ owner, repo, tag }}>
+              <Link
+                to="/$owner/$repo/releases/edit/$tag"
+                params={{ owner, repo, tag }}
+                search={{ id: release.data.id }}
+              >
                 <Pencil data-icon="inline-start" />
                 Edit
               </Link>

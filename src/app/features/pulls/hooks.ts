@@ -39,7 +39,6 @@ import {
   type TimelineEvent,
   TimelineEventSchema,
 } from "@/app/features/pulls/schemas";
-import { finishReview } from "@/app/features/pulls/stores/review";
 import {
   bumpReaction,
   type ReactionToggleVars,
@@ -52,7 +51,6 @@ import { evictETagsForRepo, getGitHubClient } from "@/app/lib/github/client";
 import { describeError } from "@/app/lib/github/errors";
 import { searchRepoIssues } from "@/app/lib/github/issueSearch";
 import { fetchAllPages } from "@/app/lib/github/paginate";
-import type { StorageOwner } from "@/app/stores/accountStorage";
 import { useAuthStore } from "@/app/stores/auth";
 import { clearSentDraft, type SentDraft } from "@/app/stores/drafts";
 
@@ -1414,19 +1412,24 @@ export function useDeletePrHeadRef(owner: string, repo: string, number: number) 
   });
 }
 
+/** Puts a deleted head branch back at the pull request's last commit. */
+export async function restoreHeadBranch(
+  client: Pick<ReturnType<typeof getGitHubClient>, "request">,
+  { head }: Pick<PullRequest, "head">,
+) {
+  const headRepo = splitFullName(head.repo?.full_name);
+  if (!headRepo) throw new Error("The branch's repository was deleted.");
+  await client.request("POST /repos/{owner}/{repo}/git/refs", {
+    ...headRepo,
+    ref: `refs/heads/${head.ref}`,
+    sha: head.sha,
+  });
+}
+
 export function useRestorePrHeadRef(owner: string, repo: string, number: number) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ pullRequestId }: { pullRequestId: string }) => {
-      return graphqlWrite(
-        `mutation($id: ID!) {
-          restorePullRequestHeadRef(input: { pullRequestId: $id }) {
-            pullRequest { id }
-          }
-        }`,
-        { id: pullRequestId },
-      );
-    },
+    mutationFn: ({ pr }: { pr: PullRequest }) => restoreHeadBranch(getGitHubClient(), pr),
     onError: (error) => toastFailure("Couldn't restore the branch", error),
     onSuccess: async () => {
       evictETagsForRepo(owner, repo);
@@ -1546,9 +1549,12 @@ export const prReviewCommentsQueryOptions = (owner: string, repo: string, number
   queryOptions({
     queryKey: pullsKeys.reviewComments(owner, repo, number),
     staleTime: 15_000,
-    queryFn: async (): Promise<ReviewComment[]> => {
+    queryFn: async ({ client: queryClient }): Promise<ReviewComment[]> => {
       const client = getGitHubClient();
-      return fetchAllPages(
+      // Read before asking, so a push meanwhile never makes these look current.
+      const head = queryClient.getQueryData<PullRequest>(pullsKeys.detail(owner, repo, number))
+        ?.head.sha;
+      const comments = await fetchAllPages(
         (page) =>
           client.request("GET /repos/{owner}/{repo}/pulls/{pull_number}/comments", {
             owner,
@@ -1559,6 +1565,7 @@ export const prReviewCommentsQueryOptions = (owner: string, repo: string, number
           }),
         (data) => ReviewCommentsResponseSchema.parse(data),
       );
+      return comments.map((comment) => ({ ...comment, fetched_for: head }));
     },
   });
 

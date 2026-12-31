@@ -249,7 +249,8 @@ export function knownReviewerItemsForQuery(query: string) {
 // ─── Mutations ─────────────────────────────────────────────────────────────
 //
 // Every sidebar edit shows at once, then reads the pull request back. A failed
-// one goes back to what it was and says why.
+// one goes back to what it was and says why. Edits to one pull request are sent
+// one at a time, in the order they were made.
 
 type Snapshot = { prev: PullRequest | undefined };
 
@@ -269,7 +270,12 @@ function usePrEdit<Vars>(
 ) {
   const queryClient = useQueryClient();
   const key = pullsKeys.detail(owner, repo, number);
+  const mutationKey = ["pulls", "edit", owner, repo, number];
+  // This edit counts too until it has settled.
+  const last = () => queryClient.isMutating({ mutationKey }) <= 1;
   return useMutation<unknown, Error, Vars, Snapshot>({
+    mutationKey,
+    scope: { id: mutationKey.join("/") },
     mutationFn: async (vars) => {
       assertCanMutate();
       return run(vars);
@@ -281,11 +287,14 @@ function usePrEdit<Vars>(
       return { prev };
     },
     onError: (error, _vars, ctx) => {
-      if (ctx?.prev) queryClient.setQueryData(key, ctx.prev);
+      // With others on their way, going back would undo those as well.
+      if (ctx?.prev && last()) queryClient.setQueryData(key, ctx.prev);
       toast.error(failed, { description: describeError(error) });
     },
     onSettled: () => {
       evictETagsForRepo(owner, repo);
+      // An answer from between two edits would show the next one undone.
+      if (!last()) return;
       return Promise.all([
         queryClient.invalidateQueries({ queryKey: key }),
         queryClient.invalidateQueries({ queryKey: pullsKeys.timeline(owner, repo, number) }),
@@ -397,38 +406,70 @@ export function useSetPrReviewers(
   });
 }
 
-export function setLabels(owner: string, repo: string, number: number, names: string[]) {
-  return getGitHubClient().request("PUT /repos/{owner}/{repo}/issues/{issue_number}/labels", {
-    owner,
-    repo,
-    issue_number: number,
-    labels: names,
-  });
+/** By name, never as a whole list: that would drop labels someone else just added. */
+export async function setLabels(
+  owner: string,
+  repo: string,
+  number: number,
+  { add, remove }: ListEdit,
+  client: Pick<ReturnType<typeof getGitHubClient>, "request"> = getGitHubClient(),
+) {
+  const target = { owner, repo, issue_number: number };
+  if (add.length)
+    await client.request("POST /repos/{owner}/{repo}/issues/{issue_number}/labels", {
+      ...target,
+      labels: add,
+    });
+  for (const name of remove) {
+    try {
+      await client.request("DELETE /repos/{owner}/{repo}/issues/{issue_number}/labels/{name}", {
+        ...target,
+        name,
+      });
+    } catch (error) {
+      // Someone else removed it first.
+      const message = (error as { response?: { data?: { message?: string } } }).response?.data
+        ?.message;
+      if (!/label does not exist/i.test(message ?? "")) throw error;
+    }
+  }
+}
+
+/** The labels after an edit, with colors from the repository's own list. */
+export function editLabels(
+  labels: PullRequest["labels"],
+  { add, remove }: ListEdit,
+  known: RepoLabel[] = [],
+): PullRequest["labels"] {
+  return [
+    ...labels.filter((label) => !remove.includes(label.name)),
+    ...add
+      .filter((name) => !labels.some((label) => label.name === name))
+      .map(
+        (name, i) =>
+          known.find((label) => label.name === name) ?? {
+            id: Math.min(0, ...labels.map((label) => label.id)) - 1 - i,
+            name,
+            color: "cccccc",
+            description: null,
+          },
+      ),
+  ];
 }
 
 export function useSetPrLabels(owner: string, repo: string, number: number) {
   const queryClient = useQueryClient();
-  return usePrEdit<{ names: string[] }>(owner, repo, number, {
+  return usePrEdit<ListEdit>(owner, repo, number, {
     failed: "Couldn't change the labels",
-    run: ({ names }) => setLabels(owner, repo, number, names),
-    patch: (pr, { names }) => {
-      const known = [
-        ...pr.labels,
-        ...(queryClient.getQueryData<RepoLabel[]>(repoLabelsKey(owner, repo)) ?? []),
-      ];
-      return {
-        ...pr,
-        labels: names.map(
-          (name, i) =>
-            known.find((label) => label.name === name) ?? {
-              id: -1 - i,
-              name,
-              color: "cccccc",
-              description: null,
-            },
-        ),
-      };
-    },
+    run: (vars) => setLabels(owner, repo, number, vars),
+    patch: (pr, vars) => ({
+      ...pr,
+      labels: editLabels(
+        pr.labels,
+        vars,
+        queryClient.getQueryData<RepoLabel[]>(repoLabelsKey(owner, repo)),
+      ),
+    }),
   });
 }
 

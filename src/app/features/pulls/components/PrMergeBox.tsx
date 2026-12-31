@@ -341,6 +341,8 @@ function OpenBox({ owner, repo, pr, merge }: Props & { merge: MergeState }) {
         isPending={doMerge.isPending || autoMerge.isPending}
         error={doMerge.error ?? autoMerge.error}
         onConfirm={(vars) => {
+          // Still clickable while it animates closed, after the merge went through.
+          if (!dialog) return;
           const done = { onSuccess: () => setDialog(null) };
           if (dialog === "auto-merge")
             autoMerge.mutate(
@@ -607,7 +609,7 @@ function HeadBranchActions({ owner, repo, pr, merge }: Props & { merge: MergeSta
         variant="outline"
         disabled={restore.isPending || !canMutate}
         title={reason}
-        onClick={() => restore.mutate({ pullRequestId: pr.node_id })}
+        onClick={() => restore.mutate({ pr })}
       >
         <RotateCcw data-icon="inline-start" />
         Restore branch

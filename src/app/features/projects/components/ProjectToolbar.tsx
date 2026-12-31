@@ -215,6 +215,7 @@ const SHOWABLE = new Set([
   "NUMBER",
   "DATE",
   "SINGLE_SELECT",
+  "MULTI_SELECT",
   "ITERATION",
 ]);
 
@@ -261,7 +262,7 @@ export function ProjectDisplayMenu({
     (f) =>
       f.dataType === "SINGLE_SELECT" ||
       f.dataType === "ITERATION" ||
-      state.layout === "TABLE_LAYOUT",
+      (state.layout === "TABLE_LAYOUT" && f.dataType !== "MULTI_SELECT"),
   );
   const groupOptions: DisplayOption<string>[] = [
     { value: "none", label: "No grouping" },
@@ -283,6 +284,15 @@ export function ProjectDisplayMenu({
       ]),
   ];
   const sortValue = state.sort ? `${state.sort.fieldId}:${state.sort.direction}` : "manual";
+  // A saved view can sort by things this menu has no entry for.
+  if (state.sort && !sortOptions.some((o) => o.value === sortValue)) {
+    const { fieldId, direction } = state.sort;
+    const name =
+      schema.byId.get(fieldId)?.name ??
+      sortOptions.find((o) => o.value.startsWith(`${fieldId}:`))?.label ??
+      "Another field";
+    sortOptions.push({ value: sortValue, label: `${name} ${direction === "ASC" ? "↑" : "↓"}` });
+  }
   const visible = new Set(state.visibleFieldIds);
   const toggleable = schema.fields.filter((f) => SHOWABLE.has(f.dataType));
   const isBoard = state.layout === "BOARD_LAYOUT";
@@ -299,7 +309,7 @@ export function ProjectDisplayMenu({
       collapsedGroups={collapsed}
       onGroupsCollapsed={onCollapse}
       ordering={{
-        value: sortOptions.some((o) => o.value === sortValue) ? sortValue : "manual",
+        value: sortValue,
         options: sortOptions,
         onChange: onSort,
       }}

@@ -24,7 +24,7 @@ import {
 import { describeError } from "@/app/lib/github/errors";
 import { useActionsAccess } from "../hooks";
 import { downloadRunLogs } from "../lib/download";
-import { isWatched } from "../lib/runWatch";
+import { isWatched, type RunState, runMoved } from "../lib/runWatch";
 import { isFailure, isTerminal, toUiStatus } from "../lib/statusMap";
 import { useRunCommand } from "../mutations";
 import type { WorkflowRun } from "../schemas";
@@ -51,22 +51,31 @@ export function RunActions({
   const { canWrite, reason } = useActionsAccess(owner, repo);
   const command = useRunCommand(owner, repo, run.id);
   const [asking, setAsking] = useState<AskedCommand | null>(null);
+  /** The run as it was when the last command was sent. */
+  const [sent, setSent] = useState<RunState>(run);
   const ui = toUiStatus(run.status, run.conclusion);
   const live = !isTerminal(ui);
   const kind = command.variables?.kind;
   // Accepted, but GitHub still reports the state before it.
   const settling =
-    command.isSuccess && kind !== "delete-logs" && kind !== "delete" && isWatched(run.id);
+    command.isSuccess &&
+    kind !== "delete-logs" &&
+    kind !== "delete" &&
+    !runMoved(sent, run) &&
+    isWatched(run.id);
   const busy = command.isPending || settling;
   const failed = isFailure(ui) || ui.kind === "cancelled";
 
-  const now = (kind: "cancel" | "approve", failure: string) =>
+  const now = (kind: "cancel" | "approve", failure: string) => {
+    setSent(run);
     command.mutate(
       { kind },
       { onError: (error) => toast.error(failure, { description: describeError(error) }) },
     );
+  };
 
   const confirm = async (kind: AskedCommand, debug: boolean) => {
+    setSent(run);
     await command.mutateAsync(
       kind === "rerun" || kind === "rerun-failed"
         ? { kind, debug }
