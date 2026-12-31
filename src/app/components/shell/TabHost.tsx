@@ -46,7 +46,8 @@ import { visibleIslandIds } from "@/app/workspace/view";
 // ─── TabHost ───────────────────────────────────────────────────────────────
 //
 // Sidebar controls sit beside the full-height islands, inside a consistent frame gutter.
-// Each island has a header (tabs, island actions) and a breadcrumb row.
+// Each island has a header (tabs, island actions), a breadcrumb row and,
+// on repo pages, a repository row.
 // The layout itself is drawn by IslandLayout.
 //
 // Recently used tabs stay mounted inside <Activity>: hidden panes keep their

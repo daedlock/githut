@@ -4,14 +4,8 @@ import {
   ChevronDown,
   CircleDot,
   CircleSlash,
-  Code2,
   FolderKanban,
   GitBranch,
-  GitCommitHorizontal,
-  GitPullRequest,
-  type LucideIcon,
-  Play,
-  Tag,
 } from "lucide-react";
 import { type MouseEvent, memo, type ReactNode, useState } from "react";
 
@@ -32,7 +26,6 @@ import {
 } from "@/app/components/shell/TabStrip";
 import { Button } from "@/app/components/ui/button";
 import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/app/components/ui/tooltip";
 import { issueDetailQueryOptions, repoIssuesQueryOptions } from "@/app/features/issues/hooks";
 import { PrStateIcon } from "@/app/features/pulls/components/PrStatePill";
 import { prDetailQueryOptions, pullsQueryOptions } from "@/app/features/pulls/hooks";
@@ -47,13 +40,12 @@ import {
   type CrumbItem,
   type NumberedItem,
   repoSwitchHref,
-  sectionHref,
   siblingItemHref,
   withBranch,
 } from "@/app/lib/breadcrumbs";
 import { cn } from "@/app/lib/cn";
 import { navigateTab, openInNewTab, openToSide } from "@/app/lib/tabActions";
-import { getTabMeta, type RepoSection } from "@/app/lib/tabMeta";
+import { getTabMeta } from "@/app/lib/tabMeta";
 import { useAuthStore } from "@/app/stores/auth";
 import { hrefPathname, type Island, selectedTab, type Tab } from "@/app/workspace/model";
 
@@ -61,23 +53,13 @@ import { hrefPathname, type Island, selectedTab, type Tab } from "@/app/workspac
 //
 // The island's "you are here" line, under its tabs:
 //
-//   [mark] owner / repo ⌄ › [Code] ◦ ◦ ◦ ◦ › #n Title ⌄    ⎇ branch ⌄  ↗
+//   [mark] owner / repo ⌄ › #n Title ⌄    ⎇ branch ⌄  ↗
 //
-// Crumbs are links that navigate the island's selected tab (⇧-click new tab
+// The repo's sections are the row below (RepoNav). Crumbs are links that navigate the island's selected tab (⇧-click new tab
 // and ⌥-click to the side come from TabShortcuts, like any in-app link).
 // Each chevron lists the crumb's siblings (SiblingPicker). The branch chip
 // shows on branch-aware pages only. Unfocused islands dim the row; narrow
 // islands (container ≤480px) drop the owner, the item title and the branch.
-
-const SECTIONS: readonly { id: RepoSection; label: string; icon: LucideIcon }[] = [
-  { id: "code", label: "Code", icon: Code2 },
-  { id: "issues", label: "Issues", icon: CircleDot },
-  { id: "pulls", label: "Pull requests", icon: GitPullRequest },
-  { id: "actions", label: "Actions", icon: Play },
-  { id: "projects", label: "Projects", icon: FolderKanban },
-  { id: "releases", label: "Releases", icon: Tag },
-  { id: "commits", label: "Commits", icon: GitCommitHorizontal },
-];
 
 export const BreadcrumbRow = memo(function BreadcrumbRow({
   island,
@@ -145,8 +127,6 @@ function RepoTrail({ tab, crumbs, open }: { tab: Tab; crumbs: Breadcrumbs; open:
         </Crumb>
         <RepoPicker tab={tab} repo={crumbs.repo} open={open} />
       </CrumbGroup>
-      <Separator />
-      <SectionLinks crumbs={crumbs} open={open} />
       {item && (
         <>
           <Separator />
@@ -159,47 +139,6 @@ function RepoTrail({ tab, crumbs, open }: { tab: Tab; crumbs: Breadcrumbs; open:
         </>
       )}
     </>
-  );
-}
-
-/**
- * The repo's sections, one click apart. The current one is named; the others
- * are icons, and gain their names when the island has the room and no item
- * follows them in the trail.
- */
-function SectionLinks({ crumbs, open }: { crumbs: Breadcrumbs; open: Open }) {
-  const atRoot = !crumbs.item;
-  return (
-    <span className="flex shrink-0 items-center gap-px">
-      {SECTIONS.map(({ id, label, icon: Icon }) => {
-        const current = id === crumbs.section;
-        const named = atRoot && "@min-[920px]:inline";
-        const link = (
-          <Crumb
-            key={id}
-            href={sectionHref(crumbs.repo, id)}
-            current={current && atRoot}
-            label={label}
-            open={open}
-            className={cn(
-              "min-w-6 justify-center px-1.25 hover:bg-accent/60",
-              current && "bg-accent font-medium text-foreground hover:bg-accent",
-            )}
-          >
-            <Icon aria-hidden className="size-3.5 shrink-0" />
-            <span className={cn("hidden", current ? "@min-[560px]:inline" : named)}>{label}</span>
-          </Crumb>
-        );
-        return (
-          <Tooltip key={id}>
-            <TooltipTrigger asChild>
-              <span className="flex">{link}</span>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">{label}</TooltipContent>
-          </Tooltip>
-        );
-      })}
-    </span>
   );
 }
 

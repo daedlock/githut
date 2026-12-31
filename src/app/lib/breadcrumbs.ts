@@ -7,10 +7,10 @@ import { hrefPathname } from "@/app/workspace/model";
 //
 // An island's "you are here" line, derived from its selected tab's href:
 //
-//   [mark] owner / repo  ›  Section  ›  #n Title
+//   [mark] owner / repo  ›  #n Title
 //
 // Every crumb is an href, so it navigates with link semantics. This module
-// is pure URL logic; BreadcrumbRow renders it.
+// is pure URL logic; BreadcrumbRow and RepoNav (the section) render it.
 
 /**
  * The crumb after the section: a PR or issue (with siblings to pick from),

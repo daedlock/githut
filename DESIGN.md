@@ -280,7 +280,8 @@ The workspace is a darker **frame** holding a sidebar and rounded **islands**. E
   the left, then the command-search icon and the sidebar toggle. The collapsed
   rail keeps only the toggle on top and stacks search and account at its foot. There is no global title
   bar or visible command-search field. Cmd/Ctrl+K still opens command search.
-- Repo identity and sections live in each island's breadcrumb row; focused
+- Repo identity lives in each island's breadcrumb row and the repo's sections
+  in the repository row under it; focused
   context is reflected by the focused island and browser URL.
 - Offline, rate-limit and storage-full notices float at the workspace's
   bottom-right while needed, without reserving space (all focusable `Badge`s
@@ -293,7 +294,7 @@ The workspace is a darker **frame** holding a sidebar and rounded **islands**. E
   covers the sheet's top edge. The tab row takes the
   remaining width, then the island menu (`Button ghost icon-sm`,
   `Columns2`: Split right, Split down, Maximize/Restore). The header holds
-  only tabs and island actions; location lives in the breadcrumb row below.
+  only tabs and island actions; location lives in the rows below.
 - **Tabs:** `h-[31px] rounded-t-island pl-2.5 pr-1.5 gap-1.5 text-ui`, 64–220px
   wide, bottom-aligned in the row.
   Order: repo mark (`sm`) → state icon (16px box, `size-3.5`, coloured by
@@ -326,7 +327,7 @@ The workspace is a darker **frame** holding a sidebar and rounded **islands**. E
 island's tabs, for its selected tab:
 
 ```
-[mark] owner / repo ⌄  ›  [Code] ◦ ◦ ◦ ◦  ›  #n Title ⌄      ⎇ branch ⌄  ↗
+[mark] owner / repo ⌄  ›  #n Title ⌄      ⎇ branch ⌄  ↗
 ```
 
 - `mt-1 h-8 flex items-center gap-2 pl-2 pr-1.5 text-ui text-muted-foreground`. The `mt-1` keeps it clear of the tabs above.
@@ -335,9 +336,6 @@ island's tabs, for its selected tab:
   crumb is `font-medium text-foreground` and goes nowhere.
 - Crumbs are links that navigate the island's tab: ⇧-click opens a new tab,
   ⌥-click opens to the side, ⌘/Ctrl-click goes to the browser.
-- The repo's sections sit inline, one click apart. The current one is filled
-  (`bg-accent`) and named; the others are icons with tooltips, and gain their
-  names from 920px when no item follows them.
 - Each chevron opens a `SiblingPicker` (shadcn Popover + Command) listing
   the crumb's siblings: repos grouped by owner (picking one keeps the
   section), or the repo's other PRs/issues with state
@@ -356,6 +354,24 @@ island's tabs, for its selected tab:
 - Unfocused islands dim the row (`opacity-65`). Islands at 480px and
   narrower drop the owner, the item title and the branch name.
 - App-wide pages (Inbox, profiles) show one crumb naming the page.
+
+### Repository row
+`RepoNav` (`components/shell/RepoNav.tsx`), under the breadcrumb row on every
+repo page: lists, items, files and sub pages.
+
+```
+[Code]  Issues  Pull requests  Actions  Projects  Releases  Commits
+```
+
+- `h-9 flex items-center gap-0.5 px-2 text-ui text-muted-foreground`. Links
+  are `h-7 rounded-md px-2 gap-1.5`, icon (`size-3.5`) then label; hover
+  `bg-muted`, current `bg-accent font-medium text-foreground`.
+- It never moves or changes between pages of a repo. On an item or sub page
+  its section stays marked, and clicking it goes back to the list.
+- Up to 700px only the current section is named; the others are icons with
+  tooltips. Labelled links have no tooltip.
+- Same click modifiers as crumbs. Unfocused islands dim it with the
+  breadcrumb. App-wide pages have no row.
 
 ### Sidebar
 
@@ -630,7 +646,7 @@ deviation, filed separately: comment cards (`variant="muted"`) still carry
 - An in-page sidebar on a different surface from the page. (The workspace
   sidebar is chrome and sits on the frame.)
 - Navigation bars inside pages. Repo identity and sections belong to the
-  island header; search and account to the sidebar.
+  island's breadcrumb and repository rows; search and account to the sidebar.
 - `text-xs` / `text-sm`, arbitrary pixel sizes, or z-index values off the scale.
 - Hover reveals that shift layout, or skeletons that don't match the loaded rows.
 - Hand-rolled popovers, menus, checkboxes or tooltips.
