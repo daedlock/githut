@@ -1,34 +1,34 @@
 import { Link } from "@tanstack/react-router";
-import {
-  Check,
-  CircleCheck,
-  CircleX,
-  Loader2,
-  type LucideIcon,
-  MessageSquare,
-  Minus,
-  X,
-} from "lucide-react";
+import { CircleCheck, CircleDashed, CircleX, GitMergeConflict, MessageSquare } from "lucide-react";
+import { useState } from "react";
 import { Avatar } from "@/app/components/ui/avatar";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/app/components/ui/hover-card";
+import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
 import { ProfileLink } from "@/app/components/user/ProfileLink";
 import { LabelPill } from "@/app/features/issues/components/LabelPill";
+import { CheckGlyph } from "@/app/features/pulls/components/CheckGlyph";
 import { PrStateIcon } from "@/app/features/pulls/components/PrStatePill";
-import type { CheckContextStatus, PrCheckRollup, PrListItem } from "@/app/features/pulls/hooks";
+import type { PrListItem } from "@/app/features/pulls/hooks";
 import type { TreePosition } from "@/app/features/pulls/lib/buildPrTree";
+import {
+  type CheckSummary,
+  summaryCounts,
+  summaryState,
+  summaryTitle,
+} from "@/app/features/pulls/lib/checkSummary";
 import { toUiState } from "@/app/features/pulls/lib/prStatus";
 import type { ReviewDecision } from "@/app/features/pulls/lib/reviewDecision";
+import { type PrRowMeta, usePrCheckContexts } from "@/app/features/pulls/listMeta";
 import { BulkRowCheckbox, useBulkRow } from "@/app/features/repo/components/BulkSelection";
 import { cn } from "@/app/lib/cn";
+import { describeError } from "@/app/lib/github/errors";
+import { rewriteGithubUrl } from "@/app/lib/githubUrl";
 import { formatRelativeTime } from "@/app/lib/time";
 
 // ─── PrRow ─────────────────────────────────────────────────────────────────
 //
-// Mirrors `IssueRow` exactly — same padding (`px-4 py-3.5 sm:px-5`), same
-// text tokens (`text-body` title, `text-caption text-(--color-fg-faint)`
-// meta, `·` separators), same assignee-stack on the right. Only swaps are
-// PR-specific: the leading state icon (git-pull-request family) and the
-// meta verb ("opened/merged/closed by").
+// The issue row's two lines, plus what matters for a pull request: checks,
+// the review decision and conflicts.
 //
 // The title link is stretched across the row with a pseudo-element. Keeping
 // the author link as its sibling avoids invalid nested anchors while retaining
@@ -38,8 +38,8 @@ export type PrRowProps = {
   owner: string;
   repo: string;
   pr: PrListItem;
-  reviewDecision?: ReviewDecision;
-  checkRollup?: PrCheckRollup;
+  /** Branches, checks, reviews and conflicts; they load just after the row. */
+  meta?: PrRowMeta;
   depth?: number;
   treePosition?: TreePosition;
   ancestorContinuations?: number[];
@@ -55,8 +55,7 @@ export function PrRow({
   owner,
   repo,
   pr,
-  reviewDecision,
-  checkRollup,
+  meta,
   depth = 0,
   treePosition = "root",
   ancestorContinuations = [],
@@ -96,33 +95,30 @@ export function PrRow({
           <PrStateIcon state={state} size={4} />
         </div>
         <div className={cn("min-w-0 flex-1", isChild && "opacity-70")}>
-          <Link
-            to="/$owner/$repo/pull/$number"
-            params={{ owner, repo, number: pr.number }}
-            aria-label={`Open pull request #${pr.number}: ${pr.title}`}
-            data-keyboard-list-item
-            className={cn(
-              "flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-sm outline-none",
-              "after:absolute after:inset-0 after:z-10 after:rounded-lg after:content-['']",
-              "focus-visible:after:ring-1 focus-visible:after:ring-ring",
-            )}
-          >
-            <span className="text-body font-[475] text-foreground">{pr.title}</span>
-            <ChecksBadge rollup={checkRollup} />
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <Link
+              to="/$owner/$repo/pull/$number"
+              params={{ owner, repo, number: pr.number }}
+              aria-label={`Open pull request #${pr.number}: ${pr.title}`}
+              data-keyboard-list-item
+              className={cn(
+                "min-w-0 text-body font-[475] text-foreground outline-none [overflow-wrap:anywhere]",
+                "after:absolute after:inset-0 after:z-10 after:rounded-lg after:content-['']",
+                "focus-visible:after:ring-1 focus-visible:after:ring-ring",
+              )}
+            >
+              {pr.title}
+            </Link>
+            <ChecksBadge owner={owner} repo={repo} number={pr.number} checks={meta?.checks} />
             {pr.labels.map((l) => (
               <LabelPill
                 key={l.id}
-                label={{
-                  id: l.id,
-                  name: l.name,
-                  color: l.color,
-                  description: l.description ?? null,
-                }}
+                label={{ ...l, description: l.description ?? null }}
                 size="xs"
                 className="relative z-20"
               />
             ))}
-          </Link>
+          </div>
           <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-ui text-muted-foreground">
             <span>
               <span className="font-mono">#{pr.number}</span>
@@ -141,14 +137,21 @@ export function PrRow({
               ) : null}
             </span>
             {pr.comments > 0 && (
-              <span className="inline-flex items-center gap-1">
-                <MessageSquare className="size-3" />
+              <span className="inline-flex items-center gap-1 text-caption tabular-nums">
+                <MessageSquare className="size-3" aria-hidden />
                 {pr.comments}
+                <span className="sr-only">{pr.comments === 1 ? "comment" : "comments"}</span>
               </span>
             )}
-            <ReviewDecisionText decision={reviewDecision} />
+            {pr.state === "open" && <ReviewDecisionText decision={meta?.reviewDecision} />}
+            {meta?.conflicting && (
+              <span className="inline-flex items-center gap-1 text-caption text-(--color-warning)">
+                <GitMergeConflict className="size-3" aria-hidden />
+                Conflicts
+              </span>
+            )}
             {pr.assignees.length > 0 && (
-              <div className="mt-0.5 flex ">
+              <div className="flex gap-1">
                 {pr.assignees.slice(0, 3).map((a) => (
                   <Avatar key={a.login} login={a.login} avatarUrl={a.avatar_url} size="sm" />
                 ))}
@@ -161,109 +164,104 @@ export function PrRow({
   );
 }
 
-// Per-check lifecycle → a bare glyph (no enclosing circle) + tone, matching
-// GitHub: a check for pass, an X for fail, a spinner while running.
-const CHECK_GLYPH: Record<CheckContextStatus, { Icon: LucideIcon; tone: string; spin?: boolean }> =
-  {
-    success: { Icon: Check, tone: "text-(--color-success)" },
-    failure: { Icon: X, tone: "text-(--color-danger)" },
-    pending: { Icon: Loader2, tone: "text-(--color-warning)", spin: true },
-    neutral: { Icon: Minus, tone: "text-(--color-fg-muted)" },
-    skipped: { Icon: Minus, tone: "text-(--color-fg-faint)" },
-    cancelled: { Icon: Minus, tone: "text-(--color-fg-faint)" },
-  };
-
-function CheckGlyph({ status, className }: { status: CheckContextStatus; className?: string }) {
-  const { Icon, tone, spin } = CHECK_GLYPH[status];
-  return (
-    <Icon
-      aria-label={status}
-      className={cn("size-4 shrink-0", tone, spin && "animate-spin", className)}
-      strokeWidth={2.5}
-    />
-  );
-}
-
-// CI rollup next to the title — the same green-check / red-X / amber-spinner
-// GitHub shows, with a hover-card listing every check (step/action) and its
-// result. `undefined` (still loading) and PRs with no checks render nothing,
-// so the title line stays quiet until there's a real signal.
-function ChecksBadge({ rollup }: { rollup: PrCheckRollup | undefined }) {
-  if (!rollup) return null;
+// The check result next to the title. It opens the Checks tab, and its card
+// lists every check. Nothing renders while loading or when nothing ran.
+function ChecksBadge({
+  owner,
+  repo,
+  number,
+  checks,
+}: {
+  owner: string;
+  repo: string;
+  number: number;
+  checks: CheckSummary | undefined;
+}) {
+  const [open, setOpen] = useState(false);
+  const state = checks && summaryState(checks);
+  if (!checks || !state) return null;
 
   return (
-    <HoverCard openDelay={120} closeDelay={80}>
+    <HoverCard openDelay={120} closeDelay={80} open={open} onOpenChange={setOpen}>
       <HoverCardTrigger asChild>
-        {/* self-center realigns the icon within the baseline-aligned title row */}
-        <span className="relative z-20 inline-flex shrink-0 items-center self-center">
-          <CheckGlyph status={rollup.state} />
-        </span>
+        <Link
+          to="/$owner/$repo/pull/$number/checks"
+          params={{ owner, repo, number }}
+          aria-label={summaryTitle(checks)}
+          // self-center realigns the icon within the baseline-aligned title row
+          className="relative z-20 inline-flex shrink-0 items-center self-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <CheckGlyph bucket={state} />
+        </Link>
       </HoverCardTrigger>
-      <HoverCardContent align="start" sideOffset={8} className="w-72 p-0">
-        <ChecksList rollup={rollup} />
+      <HoverCardContent align="start" sideOffset={8} className="w-80 p-0">
+        <ChecksList owner={owner} repo={repo} number={number} checks={checks} open={open} />
       </HoverCardContent>
     </HoverCard>
   );
 }
 
-function ChecksList({ rollup }: { rollup: PrCheckRollup }) {
-  const passed = rollup.contexts.filter((c) => c.status === "success").length;
-  const failed = rollup.contexts.filter((c) => c.status === "failure").length;
-  const pending = rollup.contexts.filter((c) => c.status === "pending").length;
-
-  const summary =
-    failed > 0
-      ? `${failed} failing${passed > 0 ? `, ${passed} successful` : ""}`
-      : pending > 0
-        ? `${pending} pending${passed > 0 ? `, ${passed} successful` : ""}`
-        : `All ${passed || rollup.contexts.length} checks passed`;
-
+function ChecksList({
+  owner,
+  repo,
+  number,
+  checks,
+  open,
+}: {
+  owner: string;
+  repo: string;
+  number: number;
+  checks: CheckSummary;
+  open: boolean;
+}) {
+  const contexts = usePrCheckContexts(owner, repo, number, open);
   return (
     <div>
-      <div className="border-b border-(--color-border) px-3 py-2">
-        <span className="text-caption font-medium text-foreground">{summary}</span>
+      <div className="border-b border-border px-3 py-2">
+        <p className="text-caption font-medium text-foreground">{summaryTitle(checks)}</p>
+        <p className="text-caption text-muted-foreground">{summaryCounts(checks)}</p>
       </div>
-      {rollup.contexts.length === 0 ? (
-        <div className="px-3 py-3 text-center text-caption text-muted-foreground">
-          No checks reported
-        </div>
+      {contexts.isPending ? (
+        <SkeletonGroup label="Loading checks" className="flex flex-col gap-2 p-3">
+          <Skeleton className="h-3.5 w-3/4" />
+          <Skeleton className="h-3.5 w-1/2" />
+        </SkeletonGroup>
+      ) : contexts.isError ? (
+        <p className="p-3 text-caption text-muted-foreground">{describeError(contexts.error)}</p>
       ) : (
-        <div className="max-h-[260px] overflow-y-auto py-1">
-          {rollup.contexts.map((c, i) => {
-            const row = (
+        <ul className="max-h-[260px] overflow-y-auto py-1">
+          {contexts.data.map((check, i) => {
+            const content = (
               <>
-                <CheckGlyph status={c.status} className="size-3.5" />
-                <span className="min-w-0 flex-1 truncate text-ui text-foreground">{c.name}</span>
-                {c.description ? (
-                  <span className="shrink-0 truncate text-caption text-muted-foreground">
-                    {c.description}
+                <CheckGlyph bucket={check.bucket} className="size-3.5" />
+                <span className="min-w-0 flex-1 truncate text-ui text-foreground">
+                  {check.name}
+                </span>
+                {check.description && (
+                  <span className="max-w-32 shrink-0 truncate text-caption text-muted-foreground">
+                    {check.description}
                   </span>
-                ) : null}
+                )}
               </>
             );
             const rowClass = "flex items-center gap-2 px-3 py-1.5";
-            // Content is portaled outside the row Link, but stop propagation
-            // anyway so an external check link never also triggers navigation.
-            return c.url ? (
-              <a
-                // biome-ignore lint/suspicious/noArrayIndexKey: check order is stable within a rollup; name+index disambiguates duplicate contexts.
-                key={`${c.name}-${i}`}
-                href={c.url}
-                target="_blank"
-                rel="noreferrer"
-                onClick={(e) => e.stopPropagation()}
-                className={cn(rowClass, "transition-colors hover:bg-muted")}
-              >
-                {row}
-              </a>
-            ) : (
-              // biome-ignore lint/suspicious/noArrayIndexKey: check order is stable within a rollup; name+index disambiguates duplicate contexts.
-              <div key={`${c.name}-${i}`} className={rowClass}>
-                {row}
-              </div>
+            return (
+              // biome-ignore lint/suspicious/noArrayIndexKey: names repeat across workflows
+              <li key={`${check.name}-${i}`}>
+                {check.url ? (
+                  <a
+                    href={rewriteGithubUrl(check.url)}
+                    className={cn(rowClass, "transition-colors hover:bg-muted")}
+                  >
+                    {content}
+                  </a>
+                ) : (
+                  <div className={rowClass}>{content}</div>
+                )}
+              </li>
             );
           })}
-        </div>
+        </ul>
       )}
     </div>
   );
@@ -331,30 +329,19 @@ function TreeConnector({
   );
 }
 
+const REVIEW_TEXT = {
+  approved: { Icon: CircleCheck, tone: "text-(--color-success)", text: "Approved" },
+  changes_requested: { Icon: CircleX, tone: "text-(--color-danger)", text: "Changes requested" },
+  review_required: { Icon: CircleDashed, tone: "", text: "Review required" },
+};
+
 function ReviewDecisionText({ decision }: { decision: ReviewDecision | undefined }) {
-  if (decision === "approved") {
-    return (
-      <span
-        className="inline-flex items-center gap-1 text-caption text-(--color-success)"
-        title="Approved"
-      >
-        <CircleCheck className="size-3" aria-hidden />
-        Approved
-      </span>
-    );
-  }
-
-  if (decision === "changes_requested") {
-    return (
-      <span
-        className="inline-flex items-center gap-1 text-caption text-(--color-danger)"
-        title="Changes requested"
-      >
-        <CircleX className="size-3" aria-hidden />
-        Changes requested
-      </span>
-    );
-  }
-
-  return null;
+  const review = decision && REVIEW_TEXT[decision as keyof typeof REVIEW_TEXT];
+  if (!review) return null;
+  return (
+    <span className={cn("inline-flex items-center gap-1 text-caption", review.tone)}>
+      <review.Icon className="size-3" aria-hidden />
+      {review.text}
+    </span>
+  );
 }

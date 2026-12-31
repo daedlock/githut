@@ -1,31 +1,59 @@
-import { Columns2, PanelLeftClose, PanelLeftOpen, Rows2 } from "lucide-react";
+import {
+  Columns2,
+  FileDiff as FileDiffIcon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Rows2,
+  SlidersHorizontal,
+} from "lucide-react";
 import {
   type CSSProperties,
-  Fragment,
   memo,
   type ReactNode,
+  type Ref,
   useCallback,
+  useDeferredValue,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { type ChangedFile, ChangedFileTree } from "@/app/components/repo/ChangedFileTree";
+import { EmptyState } from "@/app/components/PageState";
+import type { ChangedFile } from "@/app/components/repo/fileTree";
 import { Button } from "@/app/components/ui/button";
 import { Container } from "@/app/components/ui/Container";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/app/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/app/components/ui/popover";
+import { ToggleGroup, ToggleGroupItem } from "@/app/components/ui/toggle-group";
+import { useKeybindings } from "@/app/hooks/useKeybindings";
 import { cn } from "@/app/lib/cn";
-import { tabScrollContainer, useTabScope } from "@/app/lib/tabScope";
+import { tabScrollContainer } from "@/app/lib/tabScope";
 import { useSettingsStore } from "@/app/stores/settings";
 import { ChangeStatsBadge } from "./ChangeStatsBadge";
+import { DiffFileTree, type DiffFileTreeProps } from "./DiffFileTree";
 import { type DiffMode, DiffModeContext, type DiffReviewHooks } from "./DiffView";
-import { FileDiff } from "./FileDiff";
+import { useDiffPrefs } from "./diffPrefs";
+import { estimateDiffHeight, type FileCommand, FileDiff, type FileViewedState } from "./FileDiff";
+import { holdInView } from "./holdInView";
 
 export type DiffLayoutFile = ChangedFile & {
   patch: string | null | undefined;
   lang?: string;
   previousFilename?: string;
+};
+
+export type DiffLayoutHandle = {
+  /** Open a file and bring it to the top. */
+  reveal: (filename: string) => void;
 };
 
 export type DiffLayoutProps = {
@@ -42,19 +70,27 @@ export type DiffLayoutProps = {
   headSha?: string;
   baseSha?: string;
   getReviewHooks?: (filename: string) => DiffReviewHooks | undefined;
-  /** Left portion of review context (back + title). Replaces sidebar toggle + file stats. */
-  reviewBar?: ReactNode;
-  /** Extra toolbar content placed immediately before the unified/split toggle. */
-  beforeModeSlot?: ReactNode;
-  /** Right portion — review actions (submit, cancel). Placed after the mode toggle. */
+  /** Viewed state by filename. Missing: no checkboxes. */
+  viewed?: ReadonlyMap<string, FileViewedState>;
+  onViewedChange?: (filename: string, viewed: boolean) => void;
+  commentCounts?: ReadonlyMap<string, number>;
+  /** What the diff covers (the commit range picker), beside the file count. */
+  scope?: ReactNode;
+  /** Right end of the toolbar: comment navigation, submit, discard. */
   reviewActions?: ReactNode;
+  /** Above the first file: what this diff leaves out, and threads without a file. */
+  notice?: ReactNode;
+  /** Shown instead of the default when there are no files. */
+  empty?: ReactNode;
+  ref?: Ref<DiffLayoutHandle>;
 };
 
 // ─── DiffLayout ────────────────────────────────────────────────────────────
 //
 // Uses CSS `content-visibility: auto` instead of JS virtualization. Every
 // file card is in the DOM but the browser skips layout + paint for
-// off-screen ones. This gives:
+// off-screen ones, and FileDiff holds back its contents until it nears the
+// screen. This gives:
 //   • Zero empty space on fast scroll (no mount/unmount cycle)
 //   • Instant scroll-to-file (element already exists in DOM)
 //   • Native scrollbar accuracy (real heights, not estimates)
@@ -64,13 +100,17 @@ export type DiffLayoutProps = {
 // off-screen files so the scrollbar is roughly correct before paint.
 // Once painted, the browser remembers the actual size.
 
-const TOPBAR_H = 44;
+/** The toolbar's height; every sticky offset below follows it. */
+const TOOLBAR_H = 40;
 const TREE_W = 320;
 /** Layout width below which the file tree moves into a popover. */
 const TREE_INLINE_MIN = 848;
 /** Diff column width below which split falls back to unified. */
 const SPLIT_MIN = 640;
-const STICKY_TOP = "var(--diff-toolbar-height, 44px)";
+const STICKY_TOP = "var(--diff-toolbar-height)";
+const LAYOUT_VARS = { "--diff-toolbar-height": `${TOOLBAR_H}px` } as CSSProperties;
+
+const FILE_HEADER_H = 40;
 
 export function DiffLayout({
   files,
@@ -83,21 +123,27 @@ export function DiffLayout({
   headSha,
   baseSha,
   getReviewHooks,
-  reviewBar,
-  beforeModeSlot,
+  viewed,
+  onViewedChange,
+  commentCounts,
+  scope,
   reviewActions,
+  notice,
+  empty,
+  ref,
 }: DiffLayoutProps) {
   const [sidebarOpen, setSidebarOpen] = useState(initialSidebarOpen);
   const mode = useSettingsStore((s) => s.diffMode);
   const setMode = useSettingsStore((s) => s.setDiffMode);
   const [activeFile, setActiveFile] = useState<string | undefined>(files[0]?.filename);
-  const activeFileIndex = files.findIndex((file) => file.filename === activeFile);
-  const activeFileNumber = activeFileIndex >= 0 ? activeFileIndex + 1 : files.length > 0 ? 1 : 0;
+  // One command for every file, and later ones for single files.
+  const [commands, setCommands] = useState<{
+    all?: FileCommand;
+    byFile: ReadonlyMap<string, FileCommand>;
+  }>({ byFile: new Map() });
 
   const fileRefs = useRef<Map<string, HTMLElement>>(new Map());
   const layoutRef = useRef<HTMLDivElement>(null);
-  const toolbarRef = useRef<HTMLDivElement>(null);
-  const [toolbarHeight, setToolbarHeight] = useState(TOPBAR_H);
   const [layoutWidth, setLayoutWidth] = useState<number | null>(null);
   const [treePopoverOpen, setTreePopoverOpen] = useState(false);
 
@@ -121,27 +167,19 @@ export function DiffLayout({
 
   // Narrow islands keep the file tree behind the toolbar toggle.
   const treeInline = layoutWidth === null || layoutWidth >= TREE_INLINE_MIN;
-  const showTree = treeInline && sidebarOpen;
+  const hasFiles = files.length > 0;
+  const showTree = treeInline && sidebarOpen && hasFiles;
   // Split needs room for two code columns; fall back to unified without
   // touching the saved preference.
   const diffWidth = (layoutWidth ?? Number.POSITIVE_INFINITY) - (showTree ? TREE_W : 0);
   const splitFits = diffWidth >= SPLIT_MIN;
   const effectiveMode: DiffMode = splitFits ? mode : "unified";
+  // The toggle answers at once; a page of open diffs redraws behind it.
+  const drawnMode = useDeferredValue(effectiveMode);
   const toggleTree = useCallback(() => {
     if (treeInline) setSidebarOpen((v) => !v);
     else setTreePopoverOpen((v) => !v);
   }, [treeInline]);
-
-  // The toolbar wraps at narrow container widths; all sticky offsets follow it.
-  useEffect(() => {
-    const toolbar = toolbarRef.current;
-    if (!toolbar) return;
-    const observer = new ResizeObserver(() => {
-      setToolbarHeight(toolbar.getBoundingClientRect().height);
-    });
-    observer.observe(toolbar);
-    return () => observer.disconnect();
-  }, []);
 
   const totals = useMemo(() => {
     let add = 0;
@@ -157,214 +195,207 @@ export function DiffLayout({
   useEffect(() => {
     const layout = layoutRef.current;
     if (!layout) return;
-    let observer: IntersectionObserver | undefined;
-    const observeFiles = () => {
-      observer?.disconnect();
-      observer = new IntersectionObserver(
-        (entries) => {
-          const visible = entries
-            .filter((e) => e.isIntersecting)
-            .map((e) => ({
-              name: (e.target as HTMLElement).dataset.filename ?? "",
-              top: e.boundingClientRect.top,
-            }))
-            .sort((a, b) => a.top - b.top);
-          if (visible[0]) setActiveFile(visible[0].name);
-        },
-        {
-          root: tabScrollContainer(layout),
-          rootMargin: `-${toolbarHeight}px 0px -55% 0px`,
-          threshold: [0, 0.25],
-        },
-      );
-      for (const file of files) {
-        const el = fileRefs.current.get(file.filename);
-        if (el) observer.observe(el);
-      }
-    };
-    observeFiles();
-    return () => observer?.disconnect();
-  }, [files, toolbarHeight]);
+    // Only changes are reported, so what stays on screen is remembered.
+    const visible = new Set<string>();
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          const name = (e.target as HTMLElement).dataset.filename ?? "";
+          if (e.isIntersecting) visible.add(name);
+          else visible.delete(name);
+        }
+        const top = files.find((f) => visible.has(f.filename));
+        if (top) setActiveFile(top.filename);
+      },
+      {
+        root: tabScrollContainer(layout),
+        // Half a header down: the last sliver of a file isn't the one being read.
+        rootMargin: `-${TOOLBAR_H + FILE_HEADER_H / 2}px 0px -55% 0px`,
+      },
+    );
+    for (const file of files) {
+      const el = fileRefs.current.get(file.filename);
+      if (el) observer.observe(el);
+    }
+    return () => observer.disconnect();
+  }, [files]);
 
-  const { isFocused } = useTabScope();
+  const register = useCallback((filename: string, el: HTMLElement | null) => {
+    if (el) fileRefs.current.set(filename, el);
+    else fileRefs.current.delete(filename);
+  }, []);
+
   const scrollToFile = useCallback((filename: string) => {
     const el = fileRefs.current.get(filename);
     if (!el) return;
-    el.scrollIntoView({ behavior: "instant" as ScrollBehavior, block: "start" });
+    holdInView(el, "start");
     setActiveFile(filename);
   }, []);
 
-  useEffect(() => {
-    function isEditable(el: EventTarget | null): boolean {
-      if (!(el instanceof HTMLElement)) return false;
-      if (el.isContentEditable) return true;
-      const tag = el.tagName;
-      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
-    }
-    function onKey(e: KeyboardEvent) {
-      if (e.metaKey || e.ctrlKey || e.altKey || !isFocused()) return;
-      if (isEditable(e.target)) return;
-      if (e.key === "j" || e.key === "k") {
-        e.preventDefault();
-        const idx = files.findIndex((f) => f.filename === activeFile);
-        const nextIdx = e.key === "j" ? Math.min(files.length - 1, idx + 1) : Math.max(0, idx - 1);
-        const next = files[nextIdx];
-        if (next) scrollToFile(next.filename);
-      } else if (e.key === "[") {
-        e.preventDefault();
-        toggleTree();
-      }
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [files, activeFile, scrollToFile, isFocused, toggleTree]);
+  useImperativeHandle(
+    ref,
+    () => ({
+      reveal: (filename) => {
+        setCommands((prev) => ({
+          ...prev,
+          byFile: new Map(prev.byFile).set(filename, { open: true, render: true }),
+        }));
+        scrollToFile(filename);
+      },
+    }),
+    [scrollToFile],
+  );
+
+  const step = (by: 1 | -1) => {
+    const index = files.findIndex((f) => f.filename === activeFile);
+    const next = files[Math.min(files.length - 1, Math.max(0, index + by))];
+    if (next) scrollToFile(next.filename);
+  };
+  useKeybindings({ j: () => step(1), k: () => step(-1), "[": toggleTree });
+
+  const treeProps = { files, activeFile, viewed, commentCounts };
+  // Scrolling changes the active file; that must not walk thousands of cards.
+  const cards = useMemo(
+    () =>
+      files.map((file) => (
+        <FileSlot
+          key={file.filename}
+          register={register}
+          file={file}
+          review={getReviewHooks?.(file.filename)}
+          owner={owner}
+          repo={repo}
+          headRef={headRef}
+          baseRef={baseRef}
+          headSha={headSha}
+          baseSha={baseSha}
+          viewed={viewed ? (viewed.get(file.filename) ?? "UNVIEWED") : undefined}
+          onViewedChange={onViewedChange}
+          commentCount={commentCounts?.get(file.filename)}
+          command={commands.byFile.get(file.filename) ?? commands.all}
+        />
+      )),
+    [
+      files,
+      register,
+      getReviewHooks,
+      owner,
+      repo,
+      headRef,
+      baseRef,
+      headSha,
+      baseSha,
+      viewed,
+      onViewedChange,
+      commentCounts,
+      commands,
+    ],
+  );
 
   return (
     <Container className={cn("bg-background", className)}>
-      <div
-        ref={layoutRef}
-        style={{ "--diff-toolbar-height": `${toolbarHeight}px` } as CSSProperties}
-      >
-        <div
-          ref={toolbarRef}
-          className="sticky top-0 z-30 flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-background py-2"
-        >
-          {/* Left: review bar or sidebar toggle + file stats */}
-          {reviewBar ? (
-            <>
-              {!treeInline && (
-                <FileTreePopover
-                  open={treePopoverOpen}
-                  onOpenChange={setTreePopoverOpen}
-                  files={files}
-                  activeFile={activeFile}
-                  onFileClick={scrollToFile}
-                />
-              )}
-              <div className="min-w-0 basis-56 flex-1">{reviewBar}</div>
-            </>
-          ) : (
-            <>
-              {treeInline ? (
-                <button
-                  type="button"
-                  onClick={toggleTree}
-                  className="inline-flex size-7 flex-shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-                  title={sidebarOpen ? "Hide file tree" : "Show file tree"}
-                  aria-label={sidebarOpen ? "Hide file tree" : "Show file tree"}
+      <div ref={layoutRef} style={LAYOUT_VARS}>
+        <div className="sticky top-0 z-30 flex h-10 items-center gap-2 border-b border-border bg-background">
+          {hasFiles &&
+            (treeInline ? (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={toggleTree}
+                className="text-muted-foreground"
+                title={sidebarOpen ? "Hide file tree ([)" : "Show file tree ([)"}
+                aria-label={sidebarOpen ? "Hide file tree" : "Show file tree"}
+                aria-expanded={sidebarOpen}
+                aria-keyshortcuts="["
+              >
+                {sidebarOpen ? <PanelLeftClose /> : <PanelLeftOpen />}
+              </Button>
+            ) : (
+              <FileTreePopover
+                open={treePopoverOpen}
+                onOpenChange={setTreePopoverOpen}
+                {...treeProps}
+                onFileClick={scrollToFile}
+              />
+            ))}
+          <span
+            className={cn(
+              "shrink-0 items-center gap-2 text-caption text-muted-foreground",
+              // The scope and review controls need the room more.
+              scope || reviewActions ? "hidden @md/pane:flex" : "flex",
+            )}
+          >
+            <span className="tabular-nums">
+              {files.length.toLocaleString("en-US")} {files.length === 1 ? "file" : "files"}
+            </span>
+            <ChangeStatsBadge additions={totals.add} deletions={totals.del} />
+          </span>
+          {scope}
+
+          <div className="ml-auto flex min-w-0 items-center gap-1.5">
+            <ViewOptions
+              onAll={(open) => setCommands({ all: { open }, byFile: new Map() })}
+              disabled={!hasFiles}
+            />
+            {splitFits && (
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                spacing={0}
+                value={effectiveMode}
+                onValueChange={(next) => next && setMode(next as DiffMode)}
+                aria-label="Diff view"
+              >
+                {/* The shared group rounds its ends by an attribute Radix doesn't set. */}
+                <ToggleGroupItem
+                  value="unified"
+                  aria-label="Unified view"
+                  title="Unified view"
+                  className="rounded-l-lg!"
                 >
-                  {sidebarOpen ? (
-                    <PanelLeftClose className="size-3.5" />
-                  ) : (
-                    <PanelLeftOpen className="size-3.5" />
-                  )}
-                </button>
-              ) : (
-                <FileTreePopover
-                  open={treePopoverOpen}
-                  onOpenChange={setTreePopoverOpen}
-                  files={files}
-                  activeFile={activeFile}
-                  onFileClick={scrollToFile}
-                />
-              )}
-              <div className="flex shrink-0 items-center gap-2 text-caption">
-                <span className="flex items-baseline gap-1.5">
-                  <span className="tabular-nums font-medium text-foreground">{files.length}</span>
-                  <span className="text-muted-foreground">files</span>
-                </span>
-                <ChangeStatsBadge additions={totals.add} deletions={totals.del} />
-              </div>
-            </>
-          )}
-
-          {!reviewBar && <div className="flex-1" />}
-
-          {reviewBar && (
-            <div className="flex shrink-0 items-baseline gap-1 text-caption text-muted-foreground">
-              <span>File</span>
-              <span className="tabular-nums font-medium text-foreground">{activeFileNumber}</span>
-              <span>of</span>
-              <span className="tabular-nums font-medium text-foreground">{files.length}</span>
-            </div>
-          )}
-
-          {beforeModeSlot}
-
-          <div className="flex shrink-0 items-center rounded-lg bg-muted p-0.5">
-            <ModeBtn
-              active={effectiveMode === "unified"}
-              onClick={() => setMode("unified")}
-              title="Unified view"
-            >
-              <Rows2 className="size-3" />
-              <span>Unified</span>
-            </ModeBtn>
-            <ModeBtn
-              active={effectiveMode === "split"}
-              disabled={!splitFits}
-              onClick={() => setMode("split")}
-              title={splitFits ? "Split view" : "Split view needs a wider island"}
-            >
-              <Columns2 className="size-3" />
-              <span>Split</span>
-            </ModeBtn>
+                  <Rows2 />
+                </ToggleGroupItem>
+                <ToggleGroupItem
+                  value="split"
+                  aria-label="Split view"
+                  title="Split view"
+                  className="rounded-r-lg! border-l-0"
+                >
+                  <Columns2 />
+                </ToggleGroupItem>
+              </ToggleGroup>
+            )}
+            {reviewActions}
           </div>
-
-          {reviewActions}
         </div>
 
-        <div
-          className="pointer-events-none sticky z-[4] -mb-5 h-5 bg-background"
-          style={{ top: STICKY_TOP }}
-          aria-hidden
-        />
-
-        <div className="flex min-h-[calc(var(--pane-height,100dvh)-44px)] w-full">
+        <div className="flex min-h-[calc(var(--pane-height,100dvh)-40px)] w-full">
           {showTree && (
             <aside
-              className="sticky z-10 w-[320px] flex-shrink-0 self-stretch overflow-y-auto"
+              aria-label="Changed files"
+              className="sticky z-10 -ml-2 w-[320px] flex-shrink-0 self-start overflow-y-auto"
               style={{
                 top: STICKY_TOP,
                 maxHeight: `calc(var(--pane-height, 100dvh) - ${STICKY_TOP})`,
               }}
             >
-              <ChangedFileTree files={files} activeFile={activeFile} onFileClick={scrollToFile} />
+              <DiffFileTree {...treeProps} onFileClick={scrollToFile} />
             </aside>
           )}
 
-          <DiffModeContext value={effectiveMode}>
-            <div className="min-w-0 flex-1 p-4">
-              <div className="flex flex-col">
-                {files.map((file, index) => (
-                  <Fragment key={file.filename}>
-                    {index > 0 && <div className="h-5 shrink-0 bg-background" aria-hidden />}
-                    <div
-                      ref={(el) => {
-                        if (el) fileRefs.current.set(file.filename, el);
-                        else fileRefs.current.delete(file.filename);
-                      }}
-                      data-filename={file.filename}
-                      style={{
-                        contentVisibility: "auto",
-                        containIntrinsicBlockSize: "auto 40px",
-                        scrollMarginTop: STICKY_TOP,
-                      }}
-                    >
-                      <FileItem
-                        file={file}
-                        review={getReviewHooks?.(file.filename)}
-                        owner={owner}
-                        repo={repo}
-                        headRef={headRef}
-                        baseRef={baseRef}
-                        headSha={headSha}
-                        baseSha={baseSha}
-                      />
-                    </div>
-                  </Fragment>
-                ))}
-              </div>
+          <DiffModeContext value={drawnMode}>
+            <div className={cn("flex min-w-0 flex-1 flex-col gap-3 py-3", showTree && "pl-2")}>
+              {notice}
+              {hasFiles
+                ? cards
+                : (empty ?? (
+                    <EmptyState
+                      icon={FileDiffIcon}
+                      title="No changes"
+                      description="There are no file changes to show."
+                    />
+                  ))}
             </div>
           </DiffModeContext>
         </div>
@@ -373,16 +404,8 @@ export function DiffLayout({
   );
 }
 
-const FileItem = memo(function FileItem({
-  file,
-  review,
-  owner,
-  repo,
-  headRef,
-  baseRef,
-  headSha,
-  baseSha,
-}: {
+type FileSlotProps = {
+  register: (filename: string, el: HTMLElement | null) => void;
   file: DiffLayoutFile;
   review: DiffReviewHooks | undefined;
   owner: string | undefined;
@@ -391,40 +414,84 @@ const FileItem = memo(function FileItem({
   baseRef: string | undefined;
   headSha: string | undefined;
   baseSha: string | undefined;
-}) {
+  viewed: FileViewedState | undefined;
+  onViewedChange: ((filename: string, viewed: boolean) => void) | undefined;
+  commentCount: number | undefined;
+  command: FileCommand | undefined;
+};
+
+const FileSlot = memo(function FileSlot({ register, file, ...rest }: FileSlotProps) {
+  const { filename } = file;
+  const setRef = useCallback(
+    (el: HTMLDivElement | null) => register(filename, el),
+    [register, filename],
+  );
+  const folded = rest.viewed === "VIEWED" || rest.command?.open === false;
+  const height = FILE_HEADER_H + (folded ? 0 : estimateDiffHeight(file));
   return (
-    <FileDiff
-      filename={file.filename}
-      previousFilename={file.previousFilename}
-      status={file.status}
-      additions={file.additions}
-      deletions={file.deletions}
-      patch={file.patch}
-      lang={file.lang}
-      review={review}
-      owner={owner}
-      repo={repo}
-      headRef={headRef}
-      baseRef={baseRef}
-      headSha={headSha}
-      baseSha={baseSha}
-    />
+    <div
+      ref={setRef}
+      data-filename={filename}
+      style={{
+        contentVisibility: "auto",
+        containIntrinsicBlockSize: `auto ${height}px`,
+        scrollMarginTop: STICKY_TOP,
+      }}
+    >
+      <FileDiff
+        filename={filename}
+        previousFilename={file.previousFilename}
+        status={file.status}
+        additions={file.additions}
+        deletions={file.deletions}
+        patch={file.patch}
+        lang={file.lang}
+        {...rest}
+      />
+    </div>
   );
 });
+
+/** How diffs are drawn, everywhere, plus folding every file at once. */
+function ViewOptions({ onAll, disabled }: { onAll: (open: boolean) => void; disabled: boolean }) {
+  const { wrap, hideWhitespace, setWrap, setHideWhitespace } = useDiffPrefs();
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant={hideWhitespace ? "secondary" : "ghost"}
+          size="icon-sm"
+          disabled={disabled}
+          aria-label="Diff options"
+          title="Diff options"
+        >
+          <SlidersHorizontal />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-60">
+        <DropdownMenuCheckboxItem checked={hideWhitespace} onCheckedChange={setHideWhitespace}>
+          Hide whitespace changes
+        </DropdownMenuCheckboxItem>
+        <DropdownMenuCheckboxItem checked={wrap} onCheckedChange={setWrap}>
+          Wrap long lines
+        </DropdownMenuCheckboxItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => onAll(false)}>Collapse all files</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onAll(true)}>Expand all files</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
 
 /** File tree for narrow islands: a toolbar toggle that opens the tree in a popover. */
 function FileTreePopover({
   open,
   onOpenChange,
-  files,
-  activeFile,
   onFileClick,
-}: {
+  ...tree
+}: DiffFileTreeProps & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  files: ChangedFile[];
-  activeFile: string | undefined;
-  onFileClick: (filename: string) => void;
 }) {
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
@@ -443,9 +510,8 @@ function FileTreePopover({
         align="start"
         className="max-h-[min(32rem,calc(var(--radix-popover-content-available-height)-8px))] w-[min(320px,calc(100vw-16px))] overflow-y-auto p-0"
       >
-        <ChangedFileTree
-          files={files}
-          activeFile={activeFile}
+        <DiffFileTree
+          {...tree}
           onFileClick={(filename) => {
             onFileClick(filename);
             onOpenChange(false);
@@ -453,39 +519,5 @@ function FileTreePopover({
         />
       </PopoverContent>
     </Popover>
-  );
-}
-
-function ModeBtn({
-  active,
-  disabled,
-  onClick,
-  title,
-  children,
-}: {
-  active: boolean;
-  disabled?: boolean;
-  onClick: () => void;
-  title: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      title={title}
-      aria-label={title}
-      className={cn(
-        "inline-flex h-6 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium",
-        "outline-none transition-colors disabled:pointer-events-none disabled:opacity-50",
-        "focus-visible:ring-1 focus-visible:ring-ring",
-        active
-          ? "bg-background text-foreground shadow-xs"
-          : "text-muted-foreground hover:text-foreground",
-      )}
-    >
-      {children}
-    </button>
   );
 }

@@ -6,7 +6,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { ComponentPropsWithoutRef } from "react";
-import { stateLabel, type PrUiState } from "@/app/features/pulls/lib/prStatus";
+import { type PrUiState, stateLabel } from "@/app/features/pulls/lib/prStatus";
 import { cn } from "@/app/lib/cn";
 
 // ─── PrStatePill ───────────────────────────────────────────────────────────
@@ -23,10 +23,7 @@ import { cn } from "@/app/lib/cn";
 //   Merged  → purple (--color-pr-merged)
 //   Closed  → red    (--color-danger)
 
-const STYLES: Record<
-  PrUiState,
-  { icon: LucideIcon; tone: string; bg: string }
-> = {
+const STYLES: Record<PrUiState, { icon: LucideIcon; tone: string; bg: string }> = {
   open: {
     icon: GitPullRequest,
     tone: "text-(--color-success)",
@@ -81,7 +78,6 @@ export function PrStatePill({
   return (
     <span
       {...rest}
-      aria-label={iconOnly ? label : undefined}
       className={cn(
         "inline-flex items-center rounded-full font-medium leading-none select-none",
         sz.wrapper,
@@ -91,7 +87,7 @@ export function PrStatePill({
       )}
     >
       <Icon className={cn(sz.icon, "shrink-0")} aria-hidden />
-      {!iconOnly && <span className={cn(sz.text, "whitespace-nowrap")}>{label}</span>}
+      <span className={iconOnly ? "sr-only" : cn(sz.text, "whitespace-nowrap")}>{label}</span>
     </span>
   );
 }

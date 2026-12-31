@@ -1,3 +1,4 @@
+import type { ReviewThread } from "@/app/features/pulls/review/threads";
 import type { IssueCommentOnPr, Review, TimelineEvent } from "@/app/features/pulls/schemas";
 
 // ─── Merged-timeline feed ──────────────────────────────────────────────────
@@ -15,19 +16,32 @@ import type { IssueCommentOnPr, Review, TimelineEvent } from "@/app/features/pul
 // duplicates of /comments and /reviews respectively) and inject the
 // authoritative records from those endpoints instead.
 
+// GitHub hides these from the conversation too.
+const NOISE = new Set(["commented", "reviewed", "mentioned", "subscribed", "unsubscribed"]);
+
 type TimelineCommit = {
   sha: string;
-  commit: { author: { date: string }; message: string };
+  commit: {
+    author: { name?: string; date: string };
+    committer?: { date: string };
+    message: string;
+  };
   author: { login: string; avatar_url: string; html_url?: string } | null;
 };
 
-export type TimelineEventFeedItem = { kind: "event"; at: string } & TimelineEvent;
+export type TimelineEventFeedItem = {
+  kind: "event";
+  at: string;
+  /** Who wrote a commit whose email belongs to no GitHub account. */
+  authorName?: string;
+} & TimelineEvent;
 export type CommitGroupItem = { kind: "commitGroup"; at: string; commits: TimelineEventFeedItem[] };
 
 export type FeedItem =
   | TimelineEventFeedItem
   | ({ kind: "comment"; at: string } & IssueCommentOnPr)
   | { kind: "review"; at: string; review: Review }
+  | { kind: "thread"; at: string; thread: ReviewThread }
   | CommitGroupItem;
 
 function eventKey(event: TimelineEvent): string | null {
@@ -37,16 +51,17 @@ function eventKey(event: TimelineEvent): string | null {
   }
   if (event.event === "referenced" || event.event === "cross-referenced") {
     const issue = event.source?.issue;
-    const ref = issue?.html_url ?? issue?.number;
+    const ref = issue?.html_url ?? issue?.number ?? event.commit_id;
     return ref ? `reference:${ref}` : null;
   }
   return event.id != null ? `${event.event}:${event.id}` : null;
 }
 
-function commitToEvent(commit: TimelineCommit): TimelineEvent {
+function commitToEvent(commit: TimelineCommit): TimelineEvent & { created_at: string } {
   return {
     event: "committed",
-    created_at: commit.commit.author.date,
+    // A rebase keeps the author date, which can be older than the pull request.
+    created_at: commit.commit.committer?.date ?? commit.commit.author.date,
     sha: commit.sha,
     commit_id: commit.sha,
     message: commit.commit.message,
@@ -65,15 +80,19 @@ export function mergeTimeline(
   comments: IssueCommentOnPr[],
   reviews: Review[] = [],
   commits: TimelineCommit[] = [],
+  threads: ReviewThread[] = [],
 ): FeedItem[] {
   const out: FeedItem[] = [];
   const seenEvents = new Set<string>();
 
+  // Merging also closes; one row says both.
+  const mergedAt = events.find((e) => e.event === "merged")?.created_at;
+
   for (const e of events) {
-    // "commented" → handled via /comments. "reviewed" → handled via /reviews.
-    if (e.event === "commented") continue;
-    if (e.event === "reviewed") continue;
+    // The commits endpoint has the author; the timeline's own entry has only a name.
+    if (NOISE.has(e.event) || e.event === "committed") continue;
     const at = e.created_at ?? e.submitted_at ?? "";
+    if (e.event === "closed" && mergedAt && isWithin(at, mergedAt, 5_000)) continue;
     if (!at) continue;
     const key = eventKey(e);
     if (key && seenEvents.has(key)) continue;
@@ -86,7 +105,12 @@ export function mergeTimeline(
     const key = eventKey(event);
     if (key && seenEvents.has(key)) continue;
     if (key) seenEvents.add(key);
-    out.push({ kind: "event", at: event.created_at ?? commit.commit.author.date, ...event });
+    out.push({
+      kind: "event",
+      at: event.created_at,
+      authorName: commit.commit.author.name,
+      ...event,
+    });
   }
 
   for (const c of comments) {
@@ -101,8 +125,14 @@ export function mergeTimeline(
     out.push({ kind: "review", at, review: r });
   }
 
+  for (const thread of threads) out.push({ kind: "thread", at: thread.root.created_at, thread });
+
   out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
   return groupConsecutiveCommits(out);
+}
+
+function isWithin(a: string, b: string, ms: number): boolean {
+  return Math.abs(Date.parse(a) - Date.parse(b)) <= ms;
 }
 
 function isCommitEvent(item: FeedItem): item is TimelineEventFeedItem {
@@ -135,4 +165,22 @@ function groupConsecutiveCommits(items: FeedItem[]): FeedItem[] {
   }
 
   return grouped;
+}
+
+/** Each review's threads, by review id. `loose` belong to a review GitHub no longer lists. */
+export function threadsByReview(threads: ReviewThread[], reviews: Review[]) {
+  const known = new Set(reviews.map((review) => review.id));
+  const byReview = new Map<number, ReviewThread[]>();
+  const loose: ReviewThread[] = [];
+  for (const thread of threads) {
+    const id = thread.root.pull_request_review_id;
+    if (id == null || !known.has(id)) loose.push(thread);
+    else byReview.set(id, [...(byReview.get(id) ?? []), thread]);
+  }
+  return { byReview, loose };
+}
+
+/** A comment-only review whose replies already show under their own threads. */
+export function isReplyOnlyReview(review: Review, threads: number): boolean {
+  return review.state === "COMMENTED" && !review.body?.trim() && threads === 0;
 }

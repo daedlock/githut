@@ -1,68 +1,51 @@
-import { useNavigate } from "@tanstack/react-router";
-import {
-  AlertCircle,
-  CircleDashed,
-  GitPullRequest,
-  GitPullRequestClosed,
-  Search,
-} from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { GitPullRequest, GitPullRequestCreate, Search, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LiveUpdates } from "@/app/components/LiveUpdates";
+import { EmptyState, ErrorState } from "@/app/components/PageState";
+import { Button } from "@/app/components/ui/button";
 import { Container } from "@/app/components/ui/Container";
-import { Command, CommandGroup, CommandItem, CommandList } from "@/app/components/ui/command";
-import {
-  type ActiveFilter,
-  FilterBar,
-  type FilterFieldDef,
-  FilterTrigger,
-} from "@/app/components/ui/filter-bar";
+import { type ActiveFilter, FilterBar, FilterTrigger } from "@/app/components/ui/filter-bar";
 import { Input } from "@/app/components/ui/input";
 import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
 import { usePullActivityFilter } from "@/app/features/activity/pages";
 import { PrRow } from "@/app/features/pulls/components/PrRow";
 import { PrStateTab } from "@/app/features/pulls/components/PrStateTab";
+import { RecentPushBanner } from "@/app/features/pulls/components/RecentPushBanner";
+import { buildPrFilterFields } from "@/app/features/pulls/filterFields";
 import {
-  type PullsFilters,
-  type PullsSort,
-  type PullsState,
-  usePrBranchRefs,
-  usePrCheckRollups,
-  usePrReviewDecisions,
+  type PrListItem,
+  PULLS_SEARCH_LIMIT,
+  type PullsCounts,
   usePulls,
   usePullsCounts,
 } from "@/app/features/pulls/hooks";
 import { buildPrTree } from "@/app/features/pulls/lib/buildPrTree";
+import { usePrRowMeta } from "@/app/features/pulls/listMeta";
 import { useRepoCollaborators, useRepoLabels } from "@/app/features/pulls/pickers";
+import {
+  activeToFilters,
+  filtersToActive,
+  isQuickView,
+  type PullsFilters,
+  type PullsSort,
+  type PullsState,
+  type QuickView,
+  quickViewFilters,
+  searchToFilters,
+} from "@/app/features/pulls/search";
 import { toBulkItem } from "@/app/features/repo/bulkSelection";
 import { BulkSelectionProvider } from "@/app/features/repo/components/BulkSelection";
 import { GroupedList } from "@/app/features/repo/components/GroupedList";
 import { ListDisplayMenu } from "@/app/features/repo/components/ListDisplayMenu";
-import { buildRepoFilterFields } from "@/app/features/repo/filterFields";
 import { groupListItems } from "@/app/features/repo/listGrouping";
+import { useDebouncedValue } from "@/app/hooks/useDebouncedValue";
 import { useListNavigation } from "@/app/hooks/useListNavigation";
+import { useMe } from "@/app/hooks/useMe";
 import { useRepo } from "@/app/hooks/useRepo";
 import { groupedHold, useStableList } from "@/app/hooks/useStableList";
 import { cn } from "@/app/lib/cn";
 import { useListGrouping } from "@/app/stores/listGrouping";
-import { matchesPullText } from "./search";
-
-export type PrListPageProps = {
-  owner: string;
-  repo: string;
-  search: {
-    state?: PullsState;
-    draft?: "true" | "false";
-    author?: string[];
-    label?: string[];
-    reviewer?: string[];
-    assignee?: string[];
-    excludeAuthor?: string[];
-    excludeLabel?: string[];
-    excludeReviewer?: string[];
-    excludeAssignee?: string[];
-    sort?: PullsSort;
-  };
-};
 
 const SORT_OPTIONS: { value: PullsSort; label: string }[] = [
   { value: "newest", label: "Newest" },
@@ -71,119 +54,100 @@ const SORT_OPTIONS: { value: PullsSort; label: string }[] = [
   { value: "comments", label: "Most commented" },
 ];
 
-// ─── URL ↔ ActiveFilter mapping ────────────────────────────────────────────
+const STATES: PullsState[] = ["open", "merged", "closed", "all"];
 
-type PrFieldId = "label" | "author" | "assignee" | "reviewer";
+const QUICK_VIEWS: { view: QuickView; label: string }[] = [
+  { view: "requested", label: "Needs my review" },
+  { view: "mine", label: "Mine" },
+  { view: "draft", label: "Drafts" },
+];
 
-const FIELD_KEYS: Record<PrFieldId, { is: keyof PullsFilters; isNot: keyof PullsFilters }> = {
-  label: { is: "label", isNot: "excludeLabel" },
-  author: { is: "author", isNot: "excludeAuthor" },
-  assignee: { is: "assignee", isNot: "excludeAssignee" },
-  reviewer: { is: "reviewer", isNot: "excludeReviewer" },
+/** A search that names its own state decides which rows belong here. */
+const STATE_QUALIFIER = /(^|\s)-?(is|state):/i;
+/** The search API allows 30 requests a minute, so wait for a pause in typing. */
+const SEARCH_DELAY = 350;
+
+const matchesState = (pr: PrListItem, state: PullsState) => {
+  if (state === "all") return true;
+  if (state === "open") return pr.state === "open";
+  const merged = !!pr.pull_request?.merged_at;
+  return pr.state === "closed" && (state === "merged" ? merged : !merged);
 };
 
-function filtersToActive(f: PullsFilters): ActiveFilter[] {
-  const out: ActiveFilter[] = [];
-  if (f.draft) out.push({ fieldId: "draft", op: "is", value: f.draft });
-  for (const id of Object.keys(FIELD_KEYS) as PrFieldId[]) {
-    const inc = f[FIELD_KEYS[id].is];
-    if (Array.isArray(inc)) {
-      for (const v of inc) out.push({ fieldId: id, op: "is", value: v });
-    }
-    const exc = f[FIELD_KEYS[id].isNot];
-    if (Array.isArray(exc)) {
-      for (const v of exc) out.push({ fieldId: id, op: "is_not", value: v });
-    }
-  }
-  return out;
-}
+const countFor = (counts: PullsCounts | undefined, state: PullsState) => {
+  if (!counts) return undefined;
+  if (state !== "all") return counts[state];
+  return counts.merged === undefined ? undefined : counts.open + counts.closed + counts.merged;
+};
 
-function activeToPatch(active: ActiveFilter[]) {
-  const arrays: Record<string, string[] | undefined> = {
-    label: undefined,
-    excludeLabel: undefined,
-    author: undefined,
-    excludeAuthor: undefined,
-    assignee: undefined,
-    excludeAssignee: undefined,
-    reviewer: undefined,
-    excludeReviewer: undefined,
-  };
-  let draft: "true" | "false" | undefined;
-  for (const a of active) {
-    if (a.fieldId === "draft") {
-      draft = a.value as "true" | "false";
-      continue;
-    }
-    const keys = FIELD_KEYS[a.fieldId as PrFieldId];
-    if (!keys) continue;
-    const slot = a.op === "is" ? keys.is : keys.isNot;
-    arrays[slot] ??= [];
-    arrays[slot].push(a.value);
-  }
-  return { ...arrays, draft };
-}
-
-// ─── Page ──────────────────────────────────────────────────────────────────
+export type PrListPageProps = {
+  owner: string;
+  repo: string;
+  /** The URL's search params: every filter lives there. */
+  search: PullsFilters;
+};
 
 export function PrListPage({ owner, repo, search }: PrListPageProps) {
   const navigate = useNavigate();
-  const [searchText, setSearchText] = useState("");
-  usePullActivityFilter(searchText);
+  const { data: me } = useMe();
+  // Typed text is a server search now, so it can't also filter activity rows.
+  usePullActivityFilter("");
   const grouping = useListGrouping(owner, repo, "pulls");
 
-  const filters: PullsFilters = {
-    state: search.state ?? "open",
-    draft: search.draft,
-    author: search.author,
-    label: search.label,
-    reviewer: search.reviewer,
-    assignee: search.assignee,
-    excludeAuthor: search.excludeAuthor,
-    excludeLabel: search.excludeLabel,
-    excludeReviewer: search.excludeReviewer,
-    excludeAssignee: search.excludeAssignee,
-    sort: search.sort ?? "newest",
-  };
+  const filters = useMemo(() => searchToFilters(search), [search]);
+  const state = filters.state ?? "open";
+  const sort = filters.sort ?? "newest";
+
+  const setFilters = useCallback(
+    (patch: Partial<PullsFilters>, replace = false) =>
+      navigate({
+        from: "/$owner/$repo/pulls/",
+        to: "/$owner/$repo/pulls",
+        params: { owner, repo },
+        search: (prev) => ({ ...prev, ...patch }),
+        replace,
+      }),
+    [navigate, owner, repo],
+  );
+
+  const [searchText, setSearchText] = useSearchText(filters.q ?? "", setFilters);
 
   const pulls = usePulls(owner, repo, filters);
-  const counts = usePullsCounts(owner, repo);
-  const labelsQuery = useRepoLabels(owner, repo);
-  const collaboratorsQuery = useRepoCollaborators(owner, repo);
+  const counts = usePullsCounts(owner, repo, filters);
+  const total = countFor(counts.data, state);
+  const defaultBranch = useRepo(owner, repo).data?.default_branch;
 
-  const items = useMemo(() => pulls.data?.pages.flat() ?? [], [pulls.data]);
+  const pages = pulls.data?.pages;
+  const items = useMemo(() => {
+    const loaded = pages?.flat() ?? [];
+    // Rows closed or reopened from this page leave it before search catches up.
+    // While the next filter loads, the rows on screen still belong to the last.
+    return pulls.isPlaceholderData || STATE_QUALIFIER.test(filters.q ?? "")
+      ? loaded
+      : loaded.filter((pr) => matchesState(pr, state));
+  }, [pages, pulls.isPlaceholderData, filters.q, state]);
 
-  const currentState = (filters.state ?? "open") as PullsState;
-  const filtered = useMemo(() => {
-    return items.filter(
-      (pr) =>
-        // Rows closed or reopened from this page leave it before search catches up.
-        (currentState === "all" || pr.state === currentState) && matchesPullText(pr, searchText),
-    );
-  }, [items, searchText, currentState]);
-
-  const prNumbers = useMemo(() => filtered.map((pr) => pr.number), [filtered]);
-  const reviewDecisions = usePrReviewDecisions(owner, repo, prNumbers);
-  const checkRollups = usePrCheckRollups(owner, repo, prNumbers);
-  const branchRefs = usePrBranchRefs(owner, repo, prNumbers);
-  const repoData = useRepo(owner, repo);
-  const defaultBranch = repoData.data?.default_branch;
+  const numbersByPage = useMemo(
+    () => pages?.map((page) => page.map((pr) => pr.number)) ?? [],
+    [pages],
+  );
+  const rowMeta = usePrRowMeta(owner, repo, numbersByPage);
 
   const incomingGroups = useMemo(
-    () => groupListItems(filtered, grouping.groupBy),
-    [filtered, grouping.groupBy],
+    () => groupListItems(items, grouping.groupBy),
+    [items, grouping.groupBy],
   );
   // Grouped hold: a row moved between groups while pointing never renders twice.
   const holdStrategy = useMemo(
-    () => groupedHold<(typeof filtered)[number], (typeof incomingGroups)[number]>((pr) => pr.id),
+    () => groupedHold<PrListItem, (typeof incomingGroups)[number]>((pr) => pr.id),
     [],
   );
   const { items: groups, listProps } = useStableList(incomingGroups, {
     key: (group) => group.key,
-    resetKey: JSON.stringify([owner, repo, searchText, search, grouping.groupBy]),
+    resetKey: JSON.stringify([owner, repo, search, grouping.groupBy, pulls.isPlaceholderData]),
     strategy: holdStrategy,
   });
-  const bulkItems = useMemo(() => filtered.map(toBulkItem), [filtered]);
+  const bulkItems = useMemo(() => items.map(toBulkItem), [items]);
   const visibleNumbers = useMemo(
     () =>
       groups
@@ -192,88 +156,83 @@ export function PrListPage({ owner, repo, search }: PrListPageProps) {
     [groups, grouping.groupBy, grouping.collapsedGroups],
   );
 
-  const labels = labelsQuery.data ?? [];
-  const collaborators = collaboratorsQuery.data ?? [];
-
-  const draftField = useMemo<FilterFieldDef>(
-    () => ({
-      id: "draft",
-      label: "Draft",
-      icon: CircleDashed,
-      negatable: false,
-      ValuePicker: DraftPicker,
-      renderValue: (v) => <span className="font-sans">{v === "true" ? "Draft" : "Ready"}</span>,
-    }),
-    [],
-  );
-
-  const fields = useMemo<FilterFieldDef[]>(
-    () => [draftField, ...buildRepoFilterFields({ labels, collaborators })],
-    [draftField, labels, collaborators],
+  const labels = useRepoLabels(owner, repo).data;
+  const collaborators = useRepoCollaborators(owner, repo).data;
+  const fields = useMemo(
+    () =>
+      buildPrFilterFields({
+        owner,
+        repo,
+        labels: labels ?? [],
+        collaborators: collaborators ?? [],
+      }),
+    [owner, repo, labels, collaborators],
   );
   const active = filtersToActive(filters);
-  useListNavigation(!pulls.isPending && !pulls.isError);
-
   const onActiveChange = useCallback(
-    (next: ActiveFilter[]) => {
-      const patch = activeToPatch(next);
-      navigate({
-        to: "/$owner/$repo/pulls",
-        params: { owner, repo },
-        search: (prev) => ({ ...prev, ...patch }),
-      });
-    },
-    [navigate, owner, repo],
+    (next: ActiveFilter[]) => setFilters(activeToFilters(next)),
+    [setFilters],
   );
+  const isFiltered = active.length > 0 || !!filters.q;
+  const clearFilters = () => {
+    setSearchText("");
+    setFilters({ ...activeToFilters([]), q: undefined });
+  };
+
+  useListNavigation(!pulls.isPending && !pulls.isError);
 
   return (
     <Container className="py-6">
       <h1 className="sr-only">Pull requests</h1>
+      <RecentPushBanner owner={owner} repo={repo} defaultBranch={defaultBranch} />
       <div className="mb-2 flex flex-col gap-2">
-        {/* Toolbar — raised surface */}
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-muted p-2">
-          <div className="flex items-center">
-            <PrStateTab
-              state="open"
-              count={counts.data?.open}
-              isActive={currentState === "open"}
-              onClick={() =>
-                navigate({
-                  to: "/$owner/$repo/pulls",
-                  params: { owner, repo },
-                  search: (prev) => ({ ...prev, state: undefined }),
-                })
-              }
-            />
-            <PrStateTab
-              state="closed"
-              count={counts.data?.closed}
-              isActive={currentState === "closed"}
-              onClick={() =>
-                navigate({
-                  to: "/$owner/$repo/pulls",
-                  params: { owner, repo },
-                  search: (prev) => ({ ...prev, state: "closed" }),
-                })
-              }
-            />
+        {/* Toolbar: raised surface */}
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-lg bg-muted p-2">
+          <div className="-mx-1 flex max-w-full items-center overflow-x-auto px-1">
+            {STATES.map((option) => (
+              <PrStateTab
+                key={option}
+                state={option}
+                count={countFor(counts.data, option)}
+                isActive={state === option}
+                onClick={() => setFilters({ state: option === "open" ? undefined : option })}
+              />
+            ))}
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <div className="flex min-w-0 flex-wrap items-center gap-2 @max-sm/pane:w-full">
+            <div className="relative min-w-0 @max-sm/pane:flex-1">
+              <Search
+                aria-hidden
+                className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+              />
               <Input
                 aria-label="Search pull requests"
                 name="pull-request-search"
                 autoComplete="off"
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
-                placeholder="Search…"
-                className="h-7 w-44 pl-8 text-ui"
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && searchText) {
+                    e.stopPropagation();
+                    setSearchText("");
+                  }
+                }}
+                placeholder="Title, number or is:draft"
+                className="h-7 w-56 pr-7 pl-8 text-ui @max-sm/pane:w-full"
               />
+              {searchText && (
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="Clear search"
+                  className="absolute top-0.5 right-0.5"
+                  onClick={() => setSearchText("")}
+                >
+                  <X />
+                </Button>
+              )}
             </div>
-
             <FilterTrigger fields={fields} active={active} onChange={onActiveChange} />
-
             <ListDisplayMenu
               groupBy={grouping.groupBy}
               onGroupByChange={grouping.setGroupBy}
@@ -281,23 +240,45 @@ export function PrListPage({ owner, repo, search }: PrListPageProps) {
               collapsedGroups={grouping.collapsedGroups}
               onGroupsCollapsed={grouping.setGroupsCollapsed}
               ordering={{
-                value: filters.sort ?? "newest",
+                value: sort,
                 options: SORT_OPTIONS,
-                onChange: (next) =>
-                  navigate({
-                    to: "/$owner/$repo/pulls",
-                    params: { owner, repo },
-                    search: (prev) => ({
-                      ...prev,
-                      sort: next === "newest" ? undefined : next,
-                    }),
-                  }),
+                onChange: (next) => setFilters({ sort: next === "newest" ? undefined : next }),
               }}
             />
+            <Button asChild size="sm">
+              <Link to="/$owner/$repo/compare/$" params={{ owner, repo, _splat: "" }}>
+                <GitPullRequestCreate data-icon="inline-start" />
+                New<span className="@max-sm/pane:sr-only"> pull request</span>
+              </Link>
+            </Button>
           </div>
         </div>
 
-        {/* Filter pills — only when active */}
+        {me && (
+          <div className="flex flex-wrap items-center gap-1 px-2">
+            {QUICK_VIEWS.map(({ view, label }) => {
+              const on = isQuickView(filters, view, me.login);
+              return (
+                <Button
+                  key={view}
+                  size="xs"
+                  variant="ghost"
+                  aria-pressed={on}
+                  className={cn(on ? "bg-accent text-foreground" : "text-muted-foreground")}
+                  onClick={() =>
+                    setFilters({
+                      ...activeToFilters([]),
+                      ...(on ? {} : quickViewFilters(view, me.login)),
+                    })
+                  }
+                >
+                  {label}
+                </Button>
+              );
+            })}
+          </div>
+        )}
+
         <FilterBar fields={fields} active={active} onChange={onActiveChange} className="px-2" />
       </div>
 
@@ -308,18 +289,49 @@ export function PrListPage({ owner, repo, search }: PrListPageProps) {
         items={bulkItems}
         visible={visibleNumbers}
       >
-        {/* List */}
         <LiveUpdates ready={!pulls.isPending} announce={false}>
-          <div {...listProps} className="mt-4 flex flex-col gap-1">
+          <div
+            {...listProps}
+            aria-busy={pulls.isPlaceholderData}
+            className={cn(
+              "mt-4 flex flex-col gap-1 transition-opacity",
+              pulls.isPlaceholderData && "opacity-60",
+            )}
+          >
             {pulls.isPending ? (
               <PrListSkeleton />
-            ) : pulls.isError ? (
-              <div className="px-5 py-10 text-center">
-                <AlertCircle className="mx-auto mb-2 size-5 text-destructive" />
-                <p className="text-body text-muted-foreground">Could not load pull requests.</p>
-              </div>
+            ) : pulls.isError && !pages ? (
+              <ErrorState
+                title="Couldn't load pull requests"
+                error={pulls.error}
+                onRetry={() => pulls.refetch()}
+                action={
+                  isFiltered && (
+                    <Button size="sm" variant="ghost" onClick={clearFilters}>
+                      Clear filters
+                    </Button>
+                  )
+                }
+              />
             ) : groups.length === 0 ? (
-              <EmptyState hasSearch={!!searchText} state={currentState} />
+              isFiltered ? (
+                <EmptyState
+                  icon={Search}
+                  title="No matching pull requests"
+                  description="Nothing here matches this search and these filters."
+                  action={
+                    <Button size="sm" variant="secondary" onClick={clearFilters}>
+                      Clear filters
+                    </Button>
+                  }
+                />
+              ) : (
+                <EmptyState
+                  icon={GitPullRequest}
+                  title={state === "all" ? "No pull requests yet" : `No ${state} pull requests`}
+                  description="Pull requests propose changes from one branch to another."
+                />
+              )
             ) : (
               <>
                 <GroupedList
@@ -328,15 +340,21 @@ export function PrListPage({ owner, repo, search }: PrListPageProps) {
                   kind="pulls"
                   collapsedGroups={grouping.collapsedGroups}
                   onGroupsCollapsed={grouping.setGroupsCollapsed}
-                  renderItems={(items) =>
-                    buildPrTree(items, branchRefs, defaultBranch).map((node) => (
+                  renderHeaderMeta={() =>
+                    pulls.hasNextPage && (
+                      <span className="text-caption font-normal text-muted-foreground tabular-nums">
+                        {groups.length === 1 && total ? `of ${total.toLocaleString()}` : "loaded"}
+                      </span>
+                    )
+                  }
+                  renderItems={(groupItems) =>
+                    buildPrTree(groupItems, rowMeta, defaultBranch).map((node) => (
                       <PrRow
                         key={node.pr.id}
                         owner={owner}
                         repo={repo}
                         pr={node.pr}
-                        reviewDecision={reviewDecisions.get(node.pr.number) ?? null}
-                        checkRollup={checkRollups.get(node.pr.number)}
+                        meta={rowMeta.get(node.pr.number)}
                         depth={node.depth}
                         treePosition={node.treePosition}
                         ancestorContinuations={node.ancestorContinuations}
@@ -344,12 +362,14 @@ export function PrListPage({ owner, repo, search }: PrListPageProps) {
                     ))
                   }
                 />
-                {pulls.hasNextPage && !searchText ? (
-                  <LoadMoreButton
-                    isFetching={pulls.isFetchingNextPage}
-                    onClick={() => pulls.fetchNextPage()}
-                  />
-                ) : null}
+                <ListFooter
+                  shown={items.length}
+                  total={total}
+                  hasMore={pulls.hasNextPage}
+                  isFetching={pulls.isFetchingNextPage}
+                  failed={pulls.isFetchNextPageError}
+                  onMore={() => pulls.fetchNextPage()}
+                />
               </>
             )}
           </div>
@@ -359,34 +379,64 @@ export function PrListPage({ owner, repo, search }: PrListPageProps) {
   );
 }
 
-// ─── Draft picker ──────────────────────────────────────────────────────────
+/** The search box: typing reaches the URL after a pause, and the URL can change it back. */
+function useSearchText(
+  urlText: string,
+  setFilters: (patch: Partial<PullsFilters>, replace?: boolean) => void,
+) {
+  const [text, setText] = useState(urlText);
+  const debounced = useDebouncedValue(text, SEARCH_DELAY);
+  const sent = useRef(urlText);
 
-const DRAFT_OPTIONS = [
-  { value: "true", label: "Draft" },
-  { value: "false", label: "Ready for review" },
-] as const;
+  // Back, forward or a link changed the search.
+  useEffect(() => {
+    if (urlText === sent.current) return;
+    sent.current = urlText;
+    setText(urlText);
+  }, [urlText]);
 
-function DraftPicker({ value, onSelect }: { value?: string; onSelect: (v: string) => void }) {
+  useEffect(() => {
+    // `text` is newer than `debounced` until typing stops.
+    if (debounced !== text || debounced.trim() === sent.current) return;
+    sent.current = debounced.trim();
+    setFilters({ q: sent.current || undefined }, true);
+  }, [debounced, text, setFilters]);
+
+  return [text, setText] as const;
+}
+
+function ListFooter({
+  shown,
+  total,
+  hasMore,
+  isFetching,
+  failed,
+  onMore,
+}: {
+  shown: number;
+  total: number | undefined;
+  hasMore: boolean;
+  isFetching: boolean;
+  failed: boolean;
+  onMore: () => void;
+}) {
+  const capped = !hasMore && total !== undefined && total > PULLS_SEARCH_LIMIT;
+  if (!hasMore && !capped) return null;
   return (
-    <Command>
-      <CommandList>
-        <CommandGroup>
-          {DRAFT_OPTIONS.map((o) => (
-            <CommandItem key={o.value} value={o.value} onSelect={() => onSelect(o.value)}>
-              <span
-                className={cn(
-                  "inline-block w-3",
-                  value === o.value ? "text-foreground" : "opacity-0",
-                )}
-              >
-                ✓
-              </span>
-              <span className="font-sans">{o.label}</span>
-            </CommandItem>
-          ))}
-        </CommandGroup>
-      </CommandList>
-    </Command>
+    <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 py-3 text-caption text-muted-foreground">
+      <span className="tabular-nums">
+        {total === undefined
+          ? `Showing ${shown.toLocaleString()}`
+          : `Showing ${shown.toLocaleString()} of ${total.toLocaleString()}`}
+      </span>
+      {hasMore ? (
+        <Button size="sm" variant="secondary" disabled={isFetching} onClick={onMore}>
+          {isFetching ? "Loading…" : failed ? "Couldn't load more. Try again" : "Load more"}
+        </Button>
+      ) : (
+        <span>GitHub search stops at 1,000 results. Add a filter to see the rest.</span>
+      )}
+    </div>
   );
 }
 
@@ -404,38 +454,5 @@ function PrListSkeleton() {
         </div>
       ))}
     </SkeletonGroup>
-  );
-}
-
-function EmptyState({ hasSearch, state }: { hasSearch: boolean; state: PullsState }) {
-  const Icon = state === "open" ? GitPullRequest : GitPullRequestClosed;
-  return (
-    <div className="px-5 py-16 text-center">
-      <Icon className="mx-auto mb-3 size-5 text-[var(--color-fg-faint)]" />
-      <p className="text-body text-muted-foreground">
-        {hasSearch
-          ? "No pull requests match your search."
-          : state === "open"
-            ? "No open pull requests."
-            : "No closed pull requests."}
-      </p>
-    </div>
-  );
-}
-
-function LoadMoreButton({ isFetching, onClick }: { isFetching: boolean; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={isFetching}
-      className={cn(
-        "flex w-full items-center justify-center px-4 py-3 text-caption text-muted-foreground",
-        "outline-none hover:bg-muted focus-visible:bg-muted",
-        "disabled:cursor-wait",
-      )}
-    >
-      {isFetching ? "Loading…" : "Load more"}
-    </button>
   );
 }

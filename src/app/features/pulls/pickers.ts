@@ -1,14 +1,18 @@
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { z } from "zod";
-import { pullsKeys } from "@/app/features/pulls/hooks";
-import { type PullRequest, PullRequestSchema } from "@/app/features/pulls/schemas";
+import { invalidatePrLists, pullsKeys } from "@/app/features/pulls/hooks";
+import type { PullRequest } from "@/app/features/pulls/schemas";
+import { assertCanMutate } from "@/app/lib/connectivity";
 import {
   githubAvatarUrl,
   isLikelyGitHubLogin,
   knownGitHubAppActorForInput,
   knownGitHubAppActorsForQuery,
 } from "@/app/lib/github/appActors";
-import { getGitHubClient } from "@/app/lib/github/client";
+import { evictETagsForRepo, getGitHubClient } from "@/app/lib/github/client";
+import { describeError, errorStatus } from "@/app/lib/github/errors";
+import { fetchAllPages } from "@/app/lib/github/paginate";
 import { useAuthStore } from "@/app/stores/auth";
 
 const RepoLabelSchema = z.object({
@@ -30,6 +34,18 @@ const CollaboratorSchema = z.object({
 export type Collaborator = z.infer<typeof CollaboratorSchema>;
 
 const CollaboratorsResponseSchema = z.array(CollaboratorSchema);
+
+const TeamSchema = z.object({ slug: z.string(), name: z.string() });
+export type RepoTeam = z.infer<typeof TeamSchema>;
+
+const MilestoneSchema = z.object({
+  id: z.number(),
+  number: z.number(),
+  title: z.string(),
+  state: z.string(),
+  due_on: z.string().nullish(),
+});
+export type RepoMilestone = z.infer<typeof MilestoneSchema>;
 
 const GitHubUserSearchResultSchema = z.object({
   login: z.string(),
@@ -75,12 +91,11 @@ export const repoLabelsQueryOptions = (owner: string, repo: string) =>
     staleTime: 5 * 60_000,
     queryFn: async (): Promise<RepoLabel[]> => {
       const client = getGitHubClient();
-      const res = await client.request("GET /repos/{owner}/{repo}/labels", {
-        owner,
-        repo,
-        per_page: 100,
-      });
-      return RepoLabelsResponseSchema.parse(res.data);
+      return fetchAllPages(
+        (page) =>
+          client.request("GET /repos/{owner}/{repo}/labels", { owner, repo, per_page: 100, page }),
+        RepoLabelsResponseSchema.parse,
+      );
     },
   });
 
@@ -92,19 +107,23 @@ export function useRepoLabels(owner: string, repo: string) {
   });
 }
 
+/** Everyone who can be assigned. Unlike the collaborator list, anyone who can read the repo may ask. */
 export const repoCollaboratorsQueryOptions = (owner: string, repo: string) =>
   queryOptions({
     queryKey: repoCollaboratorsKey(owner, repo),
     staleTime: 5 * 60_000,
     queryFn: async (): Promise<Collaborator[]> => {
       const client = getGitHubClient();
-      const res = await client.request("GET /repos/{owner}/{repo}/collaborators", {
-        owner,
-        repo,
-        per_page: 100,
-        affiliation: "all",
-      });
-      return CollaboratorsResponseSchema.parse(res.data);
+      return fetchAllPages(
+        (page) =>
+          client.request("GET /repos/{owner}/{repo}/assignees", {
+            owner,
+            repo,
+            per_page: 100,
+            page,
+          }),
+        CollaboratorsResponseSchema.parse,
+      );
     },
   });
 
@@ -113,6 +132,54 @@ export function useRepoCollaborators(owner: string, repo: string) {
   return useQuery({
     ...repoCollaboratorsQueryOptions(owner, repo),
     enabled: !!token && !!owner && !!repo,
+  });
+}
+
+/** Teams that can review; none for a personal repository or without access to the org's teams. */
+export function useRepoTeams(owner: string, repo: string) {
+  const token = useAuthStore((s) => s.token);
+  return useQuery({
+    queryKey: ["repo-teams", owner, repo] as const,
+    enabled: !!token && !!owner && !!repo,
+    staleTime: 5 * 60_000,
+    queryFn: async (): Promise<RepoTeam[]> => {
+      const client = getGitHubClient();
+      try {
+        return await fetchAllPages(
+          (page) =>
+            client.request("GET /repos/{owner}/{repo}/teams", { owner, repo, per_page: 100, page }),
+          z.array(TeamSchema).parse,
+        );
+      } catch (error) {
+        const status = errorStatus(error);
+        if (status === 403 || status === 404) return [];
+        throw error;
+      }
+    },
+  });
+}
+
+export function useRepoMilestones(owner: string, repo: string, enabled = true) {
+  const token = useAuthStore((s) => s.token);
+  return useQuery({
+    queryKey: ["repo-open-milestones", owner, repo] as const,
+    enabled: !!token && !!owner && !!repo && enabled,
+    staleTime: 5 * 60_000,
+    queryFn: async (): Promise<RepoMilestone[]> => {
+      const client = getGitHubClient();
+      return fetchAllPages(
+        (page) =>
+          client.request("GET /repos/{owner}/{repo}/milestones", {
+            owner,
+            repo,
+            state: "open",
+            sort: "due_on",
+            per_page: 100,
+            page,
+          }),
+        z.array(MilestoneSchema).parse,
+      );
+    },
   });
 }
 
@@ -180,88 +247,122 @@ export function knownReviewerItemsForQuery(query: string) {
 }
 
 // ─── Mutations ─────────────────────────────────────────────────────────────
+//
+// Every sidebar edit shows at once, then reads the pull request back. A failed
+// one goes back to what it was and says why.
 
-function patchPrDetail(
-  queryClient: ReturnType<typeof useQueryClient>,
+type Snapshot = { prev: PullRequest | undefined };
+
+function usePrEdit<Vars>(
   owner: string,
   repo: string,
   number: number,
-  mutator: (pr: PullRequest) => PullRequest,
+  {
+    run,
+    patch,
+    failed,
+  }: {
+    run: (vars: Vars) => Promise<unknown>;
+    patch: (pr: PullRequest, vars: Vars) => PullRequest;
+    failed: string;
+  },
 ) {
-  const key = pullsKeys.detail(owner, repo, number);
-  const prev = queryClient.getQueryData<PullRequest>(key);
-  if (prev) queryClient.setQueryData<PullRequest>(key, mutator(prev));
-  return { key, prev };
-}
-
-// ─── Assignees ─────────────────────────────────────────────────────────────
-// POST returns updated issue/PR
-// DELETE returns 200 with NO body (just removes)
-
-export function useSetPrAssignees(owner: string, repo: string, number: number) {
   const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async ({ add, remove }: { add: string[]; remove: string[] }) => {
-      const client = getGitHubClient();
-      let result: PullRequest | null = null;
-
-      if (add.length > 0) {
-        // POST returns the updated issue/PR
-        const res = await client.request(
-          "POST /repos/{owner}/{repo}/issues/{issue_number}/assignees",
-          { owner, repo, issue_number: number, assignees: add },
-        );
-        result = PullRequestSchema.parse(res.data);
-      }
-
-      if (remove.length > 0) {
-        // DELETE returns 200 but NO body - must refetch
-        await client.request("DELETE /repos/{owner}/{repo}/issues/{issue_number}/assignees", {
-          owner,
-          repo,
-          issue_number: number,
-          assignees: remove,
-        });
-        // If we also added, the result is stale now, need to refetch
-        result = null;
-      }
-
-      return result;
+  const key = pullsKeys.detail(owner, repo, number);
+  return useMutation<unknown, Error, Vars, Snapshot>({
+    mutationFn: async (vars) => {
+      assertCanMutate();
+      return run(vars);
     },
-    onMutate: async ({ add, remove }) => {
-      await queryClient.cancelQueries({
-        queryKey: pullsKeys.detail(owner, repo, number),
-      });
-      return patchPrDetail(queryClient, owner, repo, number, (pr) => ({
-        ...pr,
-        assignees: [
-          ...pr.assignees.filter((a) => !remove.includes(a.login)),
-          ...add
-            .filter((login) => !pr.assignees.some((a) => a.login === login))
-            .map((login) => ({ login, avatar_url: `https://github.com/${login}.png` })),
-        ],
-      }));
+    onMutate: async (vars) => {
+      await queryClient.cancelQueries({ queryKey: key });
+      const prev = queryClient.getQueryData<PullRequest>(key);
+      if (prev) queryClient.setQueryData<PullRequest>(key, patch(prev, vars));
+      return { prev };
     },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.prev) queryClient.setQueryData(ctx.key, ctx.prev);
+    onError: (error, _vars, ctx) => {
+      if (ctx?.prev) queryClient.setQueryData(key, ctx.prev);
+      toast.error(failed, { description: describeError(error) });
     },
-    onSuccess: async (updated) => {
-      if (updated) {
-        queryClient.setQueryData(pullsKeys.detail(owner, repo, number), updated);
-        await queryClient.invalidateQueries({ queryKey: pullsKeys.lists(owner, repo) });
-      } else {
-        await Promise.all([
-          queryClient.invalidateQueries({ queryKey: pullsKeys.detail(owner, repo, number) }),
-          queryClient.invalidateQueries({ queryKey: pullsKeys.lists(owner, repo) }),
-        ]);
-      }
+    onSettled: () => {
+      evictETagsForRepo(owner, repo);
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: key }),
+        queryClient.invalidateQueries({ queryKey: pullsKeys.timeline(owner, repo, number) }),
+        queryClient.invalidateQueries({ queryKey: pullsKeys.mergeStatus(owner, repo, number) }),
+        invalidatePrLists(queryClient, owner, repo),
+      ]);
     },
   });
 }
 
-// ─── Requested reviewers ───────────────────────────────────────────────────
-// POST returns updated PR
-// DELETE returns 200 with NO body
+export type ListEdit = { add: string[]; remove: string[] };
+
+export async function setAssignees(
+  owner: string,
+  repo: string,
+  number: number,
+  { add, remove }: ListEdit,
+) {
+  const client = getGitHubClient();
+  const target = { owner, repo, issue_number: number };
+  if (add.length)
+    await client.request("POST /repos/{owner}/{repo}/issues/{issue_number}/assignees", {
+      ...target,
+      assignees: add,
+    });
+  if (remove.length)
+    await client.request("DELETE /repos/{owner}/{repo}/issues/{issue_number}/assignees", {
+      ...target,
+      assignees: remove,
+    });
+}
+
+export function useSetPrAssignees(owner: string, repo: string, number: number) {
+  return usePrEdit<ListEdit>(owner, repo, number, {
+    failed: "Couldn't change the assignees",
+    run: (vars) => setAssignees(owner, repo, number, vars),
+    patch: (pr, { add, remove }) => ({
+      ...pr,
+      assignees: [
+        ...pr.assignees.filter((a) => !remove.includes(a.login)),
+        ...add
+          .filter((login) => !pr.assignees.some((a) => a.login === login))
+          .map((login) => ({ login, avatar_url: githubAvatarUrl(login) })),
+      ],
+    }),
+  });
+}
+
+export type ReviewerEdit = ListEdit & { addTeams?: RepoTeam[]; removeTeams?: string[] };
+
+/** Asking someone who already reviewed asks them again. */
+export async function setReviewers(
+  owner: string,
+  repo: string,
+  pr: { number: number; nodeId: string },
+  { add, remove, addTeams = [], removeTeams = [] }: ReviewerEdit,
+) {
+  const client = getGitHubClient();
+  const target = { owner, repo, pull_number: pr.number };
+  // By login over GraphQL: REST can't request a review from an app.
+  if (add.length)
+    await client.graphql(REQUEST_REVIEWS_BY_LOGIN_MUTATION, {
+      pullRequestId: pr.nodeId,
+      ...splitReviewRequestLogins(add),
+    });
+  if (addTeams.length)
+    await client.request("POST /repos/{owner}/{repo}/pulls/{pull_number}/requested_reviewers", {
+      ...target,
+      team_reviewers: addTeams.map((team) => team.slug),
+    });
+  if (remove.length || removeTeams.length)
+    await client.request("DELETE /repos/{owner}/{repo}/pulls/{pull_number}/requested_reviewers", {
+      ...target,
+      reviewers: remove,
+      team_reviewers: removeTeams,
+    });
+}
 
 export function useSetPrReviewers(
   owner: string,
@@ -269,128 +370,86 @@ export function useSetPrReviewers(
   number: number,
   pullRequestId: string,
 ) {
+  return usePrEdit<ReviewerEdit>(owner, repo, number, {
+    failed: "Couldn't change the reviewers",
+    run: (vars) => setReviewers(owner, repo, { number, nodeId: pullRequestId }, vars),
+    patch: (pr, { add, remove, addTeams = [], removeTeams = [] }) => ({
+      ...pr,
+      requested_reviewers: [
+        ...pr.requested_reviewers.filter(
+          (r) => !reviewerAliases(r.login).some((alias) => remove.includes(alias)),
+        ),
+        ...add
+          .filter(
+            (login) =>
+              !pr.requested_reviewers.some((r) => reviewerAliases(r.login).includes(login)),
+          )
+          .map((login) => ({
+            login: reviewerDisplayLogin(login),
+            avatar_url: reviewerAvatarForLogin(login),
+          })),
+      ],
+      requested_teams: [
+        ...(pr.requested_teams ?? []).filter((team) => !removeTeams.includes(team.slug)),
+        ...addTeams.filter((team) => !pr.requested_teams?.some((t) => t.slug === team.slug)),
+      ],
+    }),
+  });
+}
+
+export function setLabels(owner: string, repo: string, number: number, names: string[]) {
+  return getGitHubClient().request("PUT /repos/{owner}/{repo}/issues/{issue_number}/labels", {
+    owner,
+    repo,
+    issue_number: number,
+    labels: names,
+  });
+}
+
+export function useSetPrLabels(owner: string, repo: string, number: number) {
   const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async ({ add, remove }: { add: string[]; remove: string[] }) => {
-      const client = getGitHubClient();
-      let result: PullRequest | null = null;
-
-      if (add.length > 0) {
-        const { userLogins, botLogins } = splitReviewRequestLogins(add);
-        await client.graphql(REQUEST_REVIEWS_BY_LOGIN_MUTATION, {
-          pullRequestId,
-          userLogins,
-          botLogins,
-        });
-      }
-
-      if (remove.length > 0) {
-        await client.request(
-          "DELETE /repos/{owner}/{repo}/pulls/{pull_number}/requested_reviewers",
-          { owner, repo, pull_number: number, reviewers: remove },
-        );
-        result = null; // Must refetch
-      }
-
-      return result;
-    },
-    onMutate: async ({ add, remove }) => {
-      await queryClient.cancelQueries({
-        queryKey: pullsKeys.detail(owner, repo, number),
-      });
-      return patchPrDetail(queryClient, owner, repo, number, (pr) => ({
+  return usePrEdit<{ names: string[] }>(owner, repo, number, {
+    failed: "Couldn't change the labels",
+    run: ({ names }) => setLabels(owner, repo, number, names),
+    patch: (pr, { names }) => {
+      const known = [
+        ...pr.labels,
+        ...(queryClient.getQueryData<RepoLabel[]>(repoLabelsKey(owner, repo)) ?? []),
+      ];
+      return {
         ...pr,
-        requested_reviewers: [
-          ...pr.requested_reviewers.filter(
-            (r) => !reviewerAliases(r.login).some((alias) => remove.includes(alias)),
-          ),
-          ...add
-            .filter(
-              (login) =>
-                !pr.requested_reviewers.some((r) => reviewerAliases(r.login).includes(login)),
-            )
-            .map((login) => ({
-              login: reviewerDisplayLogin(login),
-              avatar_url: reviewerAvatarForLogin(login),
-            })),
-        ],
-      }));
-    },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.prev) queryClient.setQueryData(ctx.key, ctx.prev);
-    },
-    onSuccess: async (updated) => {
-      if (updated) {
-        queryClient.setQueryData(pullsKeys.detail(owner, repo, number), updated);
-        await queryClient.invalidateQueries({ queryKey: pullsKeys.lists(owner, repo) });
-      } else {
-        await Promise.all([
-          queryClient.invalidateQueries({ queryKey: pullsKeys.detail(owner, repo, number) }),
-          queryClient.invalidateQueries({ queryKey: pullsKeys.lists(owner, repo) }),
-        ]);
-      }
+        labels: names.map(
+          (name, i) =>
+            known.find((label) => label.name === name) ?? {
+              id: -1 - i,
+              name,
+              color: "cccccc",
+              description: null,
+            },
+        ),
+      };
     },
   });
 }
 
-// ─── Labels ────────────────────────────────────────────────────────────────
-// PUT returns array of labels (not full PR)
+export function setMilestone(
+  owner: string,
+  repo: string,
+  number: number,
+  milestone: number | null,
+) {
+  return getGitHubClient().request("PATCH /repos/{owner}/{repo}/issues/{issue_number}", {
+    owner,
+    repo,
+    issue_number: number,
+    milestone,
+  });
+}
 
-export function useSetPrLabels(owner: string, repo: string, number: number) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async ({ names }: { names: string[] }) => {
-      const client = getGitHubClient();
-      const res = await client.request("PUT /repos/{owner}/{repo}/issues/{issue_number}/labels", {
-        owner,
-        repo,
-        issue_number: number,
-        labels: names,
-      });
-      // Returns array of label objects
-      return res.data as Array<{
-        id: number;
-        name: string;
-        color: string;
-        description: string | null;
-      }>;
-    },
-    onMutate: async ({ names }) => {
-      await queryClient.cancelQueries({
-        queryKey: pullsKeys.detail(owner, repo, number),
-      });
-      const repoLabels = queryClient.getQueryData<RepoLabel[]>(repoLabelsKey(owner, repo)) ?? [];
-      const byName = new Map(repoLabels.map((l) => [l.name, l]));
-      return patchPrDetail(queryClient, owner, repo, number, (pr) => ({
-        ...pr,
-        labels: names.map((name) => {
-          const found = byName.get(name);
-          return found
-            ? {
-                id: found.id,
-                name: found.name,
-                color: found.color,
-                description: found.description ?? null,
-              }
-            : (pr.labels.find((l) => l.name === name) ?? {
-                id: -Date.now(),
-                name,
-                color: "cccccc",
-                description: null,
-              });
-        }),
-      }));
-    },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.prev) queryClient.setQueryData(ctx.key, ctx.prev);
-    },
-    onSuccess: async (labels, _vars, ctx) => {
-      if (ctx?.key) {
-        queryClient.setQueryData<PullRequest>(ctx.key, (pr) =>
-          pr ? { ...pr, labels } : undefined,
-        );
-      }
-      await queryClient.invalidateQueries({ queryKey: pullsKeys.lists(owner, repo) });
-    },
+export function useSetPrMilestone(owner: string, repo: string, number: number) {
+  return usePrEdit<{ milestone: RepoMilestone | null }>(owner, repo, number, {
+    failed: "Couldn't change the milestone",
+    run: ({ milestone }) => setMilestone(owner, repo, number, milestone?.number ?? null),
+    patch: (pr, { milestone }) => ({ ...pr, milestone }),
   });
 }

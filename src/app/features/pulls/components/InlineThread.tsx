@@ -1,6 +1,9 @@
 import { Check, ChevronRight, Reply, RotateCcw } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { toast } from "sonner";
+import { parseUnifiedDiff } from "@/app/components/code/parseDiff";
 import { GithubMarkdown } from "@/app/components/GithubMarkdown";
+import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { CommentCardDisplay } from "@/app/components/ui/CommentCard";
 import { CommentComposeCard } from "@/app/components/ui/CommentComposeCard";
@@ -14,21 +17,27 @@ import {
   useToggleReviewCommentReaction,
   useUpdateReviewComment,
 } from "@/app/features/pulls/hooks";
+import { SuggestionBlock } from "@/app/features/pulls/review/SuggestionBlock";
+import { describeLines, type ReviewThread } from "@/app/features/pulls/review/threads";
 import type { ReviewComment } from "@/app/features/pulls/schemas";
 import { useMe } from "@/app/hooks/useMe";
 import type { MentionUser } from "@/app/hooks/useMentionSearch";
+import { cn } from "@/app/lib/cn";
 import { useCanMutate } from "@/app/lib/connectivity";
-import { draftKey, draftPage, hasDraft, sentDraft } from "@/app/stores/drafts";
+import { describeError } from "@/app/lib/github/errors";
+import { draftKey, draftPage, hasDraft, sentDraft, useDraftsStore } from "@/app/stores/drafts";
 
 export type InlineThreadProps = {
   owner: string;
   repo: string;
   number: number;
-  root: ReviewComment;
-  replies: ReviewComment[];
+  thread: ReviewThread;
+  /** Shown at the top of the file, so say which lines it is about. */
+  detached?: boolean;
 };
 
-export function InlineThread({ owner, repo, number, root, replies }: InlineThreadProps) {
+export function InlineThread({ owner, repo, number, thread, detached = false }: InlineThreadProps) {
+  const { root, replies, meta } = thread;
   const replyDraftKey = draftKey(draftPage(owner, repo, number), `reply:${root.id}`);
   const [replyOpen, setReplyOpen] = useState(() => hasDraft(replyDraftKey));
   const [expanded, setExpanded] = useState(false);
@@ -42,10 +51,10 @@ export function InlineThread({ owner, repo, number, root, replies }: InlineThrea
   const resolveMutation = useResolveThread(owner, repo, number);
   const { canMutate, reason } = useCanMutate();
 
-  const resolutionLoading = resolutionQuery.isLoading;
   const threadInfo = resolutionQuery.data?.get(root.id);
   const isResolved = threadInfo?.isResolved ?? false;
   const threadNodeId = threadInfo?.threadNodeId;
+  const canReply = meta?.canReply ?? true;
 
   const allComments = useMemo(() => [root, ...replies], [root, replies]);
 
@@ -77,7 +86,10 @@ export function InlineThread({ owner, repo, number, root, replies }: InlineThrea
       draft: sentDraft(replyDraftKey, body),
     });
     setReplyOpen(false);
-    sending.catch(() => setReplyOpen(true));
+    sending.catch((error) => {
+      setReplyOpen(true);
+      toast.error("Couldn't post the reply", { description: describeError(error) });
+    });
     return sending;
   }
 
@@ -86,50 +98,85 @@ export function InlineThread({ owner, repo, number, root, replies }: InlineThrea
     resolveMutation.mutate({ threadNodeId, resolve: !isResolved });
   }
 
-  const lastComment = allComments[allComments.length - 1]!;
-
-  if (resolutionLoading) {
-    return (
-      <div className="diff-line-comment diff-thread py-3 pl-4 pr-4">
-        <div className="max-w-2xl">
-          <div className="h-5 w-48 animate-pulse rounded bg-muted" />
-        </div>
-      </div>
-    );
+  const setDraft = useDraftsStore((s) => s.setDraft);
+  function handleQuote(comment: ReviewComment) {
+    const quoted = comment.body
+      .split("\n")
+      .map((line) => `> ${line}`)
+      .join("\n");
+    const before = useDraftsStore.getState().drafts[replyDraftKey]?.body.trimEnd();
+    setDraft(replyDraftKey, `${before ? `${before}\n\n` : ""}${quoted}\n\n`);
+    setReplyOpen(true);
   }
+
+  const resolver = isResolved ? meta?.resolvedBy : null;
+  const { anchor } = thread;
+  const place = !detached
+    ? anchor.kind === "line" && anchor.startLine != null
+      ? `On ${describeLines(anchor)}`
+      : null
+    : anchor.kind === "file"
+      ? "On the whole file"
+      : anchor.kind === "outdated"
+        ? `Was on ${describeLines(anchor)}`
+        : `On ${describeLines(anchor)}`;
 
   // ── Resolved (collapsed) summary ────────────────────────────────────────
   if (isResolved && !expanded) {
     return (
-      <div className="diff-line-comment diff-thread py-2 pl-4 pr-4 opacity-60 transition-opacity hover:opacity-100">
-        <div className="max-w-2xl">
-          <button
-            type="button"
-            onClick={() => setExpanded(true)}
-            className="flex items-center gap-1.5 text-caption text-muted-foreground transition-colors hover:text-foreground"
-          >
-            <ChevronRight className="size-3.5" />
-            <Check className="size-3 text-[var(--color-success)]" />
-            <span>
-              Resolved by <span className="font-medium">{lastComment.user?.login ?? "ghost"}</span>
-            </span>
-            <span className="text-muted-foreground/50">
-              — {root.body.length > 60 ? root.body.slice(0, 60) + "…" : root.body}
-            </span>
-          </button>
-        </div>
+      <div
+        data-review-thread={root.id}
+        tabIndex={-1}
+        className="diff-line-comment diff-thread py-2 pr-4 pl-4 outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
+      >
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          aria-expanded={false}
+          className="flex w-full min-w-0 items-center gap-1.5 text-left text-caption text-muted-foreground transition-colors hover:text-foreground"
+        >
+          <ChevronRight className="size-3.5 shrink-0" />
+          <Check className="size-3 shrink-0 text-[var(--color-success)]" />
+          <span className="shrink-0">
+            {resolver ? (
+              <>
+                Resolved by <span className="font-medium">{resolver}</span>
+              </>
+            ) : (
+              "Resolved"
+            )}
+          </span>
+          {anchor.kind === "outdated" && <span className="shrink-0">· Outdated</span>}
+          <span className="min-w-0 truncate opacity-70">{root.body.split("\n", 1)[0]}</span>
+        </button>
       </div>
     );
   }
 
   return (
-    <div className="diff-line-comment diff-thread py-3 pl-4 pr-4">
+    <div
+      data-review-thread={root.id}
+      tabIndex={-1}
+      className="diff-line-comment diff-thread py-3 pr-4 pl-4 outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
+    >
       <div className="max-w-2xl">
-        {isResolved && (
-          <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-[color-mix(in_oklab,var(--color-success)_14%,transparent)] px-2 py-0.5 text-caption text-[var(--color-success)]">
-            <Check className="size-3" />
-            <span className="font-medium">Resolved</span>
+        {(isResolved || anchor.kind === "outdated" || place) && (
+          <div className="mb-2 flex flex-wrap items-center gap-1.5 text-caption text-muted-foreground">
+            {isResolved && (
+              <Badge variant="secondary">
+                <Check data-icon="inline-start" className="text-[var(--color-success)]" />
+                Resolved
+              </Badge>
+            )}
+            {anchor.kind === "outdated" && <Badge variant="outline">Outdated</Badge>}
+            {place && <span>{place}</span>}
           </div>
+        )}
+        {detached && anchor.kind !== "file" && root.diff_hunk && (
+          <HunkExcerpt
+            hunk={root.diff_hunk}
+            count={anchor.startLine == null ? 4 : anchor.line - anchor.startLine + 1}
+          />
         )}
 
         <div className="flex flex-col gap-3">
@@ -142,12 +189,19 @@ export function InlineThread({ owner, repo, number, root, replies }: InlineThrea
               comment={c}
               meLogin={meLogin}
               participants={participants}
+              thread={thread}
+              resolved={isResolved}
+              onQuote={canReply ? handleQuote : undefined}
               onToggleReaction={(content, existingId) =>
-                toggleReaction.mutate({
-                  commentId: c.id,
-                  content,
-                  existingReactionId: existingId,
-                })
+                toggleReaction.mutate(
+                  { commentId: c.id, content, existingReactionId: existingId },
+                  {
+                    onError: (error) =>
+                      toast.error("Couldn't update the reaction", {
+                        description: describeError(error),
+                      }),
+                  },
+                )
               }
             />
           ))}
@@ -174,11 +228,13 @@ export function InlineThread({ owner, repo, number, root, replies }: InlineThrea
           </div>
         ) : (
           <div className="mt-2 flex items-center gap-1">
-            <Button variant="ghost" size="xs" onClick={() => setReplyOpen(true)}>
-              <Reply data-icon="inline-start" />
-              Reply
-            </Button>
-            {threadNodeId && (
+            {canReply && (
+              <Button variant="ghost" size="xs" onClick={() => setReplyOpen(true)}>
+                <Reply data-icon="inline-start" />
+                Reply
+              </Button>
+            )}
+            {threadNodeId && (meta?.canResolve ?? true) && (
               <Button
                 variant="ghost"
                 size="xs"
@@ -211,6 +267,38 @@ export function InlineThread({ owner, repo, number, root, replies }: InlineThrea
   );
 }
 
+/** The end of the hunk a comment was written on, where its lines are. */
+function HunkExcerpt({ hunk, count }: { hunk: string; count: number }) {
+  const lines = useMemo(
+    () =>
+      parseUnifiedDiff(hunk)
+        .flatMap((h) => h.lines)
+        .slice(-Math.min(Math.max(count, 4), 12)),
+    [hunk, count],
+  );
+  if (lines.length === 0) return null;
+  return (
+    <div className="mb-3 overflow-x-auto rounded-lg border border-border bg-[var(--color-code-bg)] py-1 font-mono text-code">
+      {lines.map((l, i) => (
+        <div
+          // biome-ignore lint/suspicious/noArrayIndexKey: lines of fixed text
+          key={i}
+          className={cn(
+            "flex w-max min-w-full",
+            l.kind === "add" && "diff-line-add",
+            l.kind === "del" && "diff-line-del",
+          )}
+        >
+          <span className="w-12 shrink-0 pr-2 text-right text-muted-foreground tabular-nums select-none">
+            {l.newNum ?? l.oldNum}
+          </span>
+          <span className="pr-3 whitespace-pre">{l.content || " "}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 // ─── Single comment in a thread ──────────────────────────────────────────
 
 function ThreadComment({
@@ -220,6 +308,9 @@ function ThreadComment({
   comment,
   meLogin,
   participants,
+  thread,
+  resolved,
+  onQuote,
   onToggleReaction,
 }: {
   owner: string;
@@ -228,12 +319,23 @@ function ThreadComment({
   comment: ReviewComment;
   meLogin: string | undefined;
   participants: MentionUser[];
+  thread: ReviewThread;
+  resolved: boolean;
+  onQuote?: (comment: ReviewComment) => void;
   onToggleReaction: (content: ReactionContent, existingId?: number) => void;
 }) {
   const myReactionsQuery = useMyReviewCommentReactions(owner, repo, number, comment.id);
   const myReactions = myReactionsQuery.data ?? EMPTY_MY_REACTIONS;
   const updateMutation = useUpdateReviewComment(owner, repo, number);
   const deleteMutation = useDeleteReviewComment(owner, repo, number);
+
+  const repoContext = useMemo(() => ({ owner, repo }), [owner, repo]);
+  const renderSuggestion = useCallback(
+    (code: string) => (
+      <SuggestionBlock comment={comment} thread={thread} resolved={resolved} code={code} />
+    ),
+    [comment, thread, resolved],
+  );
 
   const isMine = !!meLogin && !!comment.user && meLogin === comment.user.login;
 
@@ -257,10 +359,14 @@ function ThreadComment({
       participants={participants}
       repoOwner={owner}
       repoName={repo}
+      url={comment.html_url}
+      onQuote={onQuote && (() => onQuote(comment))}
       isSaving={updateMutation.isPending || deleteMutation.isPending}
     >
       <div className="readme-prose max-w-none [overflow-wrap:anywhere]">
-        <GithubMarkdown repoContext={{ owner, repo }}>{comment.body}</GithubMarkdown>
+        <GithubMarkdown repoContext={repoContext} renderSuggestion={renderSuggestion}>
+          {comment.body}
+        </GithubMarkdown>
       </div>
     </CommentCardDisplay>
   );

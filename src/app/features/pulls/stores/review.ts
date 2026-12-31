@@ -34,9 +34,23 @@ export type PendingComment = {
   id: number;
   path: string;
   side: PendingSide;
+  /** The last line commented on; 0 for a comment on the whole file. */
   line: number;
   body: string;
+  /** First line, when the comment covers several. */
+  startLine?: number;
+  startSide?: PendingSide;
+  /** "file" comments on the file as a whole. Missing means "line". */
+  subjectType?: "line" | "file";
+  /** The head commit the line number belongs to. */
+  commitId?: string;
+  /** The commented lines as written, to show if they later change. */
+  excerpt?: string;
+  /** The branch moved on and these lines are gone. */
+  stale?: boolean;
 };
+
+export type PendingPatch = Partial<Omit<PendingComment, "id">>;
 
 type PrKey = string; // `${owner}/${repo}/${number}`
 
@@ -48,7 +62,27 @@ export type ActiveComposer = {
   path: string;
   side: PendingSide;
   line: number;
+  startLine?: number;
+  startSide?: PendingSide;
+  subjectType?: "line" | "file";
+  /** The head commit the line number belongs to. */
+  commitId?: string;
 } | null;
+
+/**
+ * The draft slot of the composer on a line, or on the whole file. A range is
+ * anchored by its last line, as on GitHub.
+ */
+export function composerSlot(c: {
+  path: string;
+  side: PendingSide;
+  line: number;
+  subjectType?: "line" | "file";
+}): string {
+  return c.subjectType === "file"
+    ? `inline:${c.path}:FILE:0`
+    : `inline:${c.path}:${c.side}:${c.line}`;
+}
 
 type ReviewState = {
   modeByPr: Record<PrKey, boolean>;
@@ -59,6 +93,8 @@ type ReviewState = {
   cancelReview(o: string, r: string, n: number): void;
   addPending(o: string, r: string, n: number, c: Omit<PendingComment, "id">): number;
   updatePending(o: string, r: string, n: number, id: number, body: string): void;
+  /** Move or change several pending comments in one write. */
+  patchPending(o: string, r: string, n: number, patches: Map<number, PendingPatch>): void;
   removePending(o: string, r: string, n: number, id: number): void;
   clearPending(o: string, r: string, n: number): void;
   openComposer(o: string, r: string, n: number, c: ActiveComposer): void;
@@ -95,8 +131,9 @@ export const useReviewStore = create<ReviewState>()(
 
         addPending: (o, r, n, c) => {
           const k = prKey(o, r, n);
-          const id = -Date.now();
           const list = get().pendingByPr[k] ?? [];
+          // Two comments in the same millisecond still need their own ids.
+          const id = Math.min(-Date.now(), ...list.map((p) => p.id - 1));
           set({
             pendingByPr: { ...get().pendingByPr, [k]: [...list, { ...c, id }] },
           });
@@ -110,6 +147,18 @@ export const useReviewStore = create<ReviewState>()(
             pendingByPr: {
               ...get().pendingByPr,
               [k]: list.map((c) => (c.id === id ? { ...c, body } : c)),
+            },
+          });
+        },
+
+        patchPending: (o, r, n, patches) => {
+          const k = prKey(o, r, n);
+          const list = get().pendingByPr[k];
+          if (!list) return;
+          set({
+            pendingByPr: {
+              ...get().pendingByPr,
+              [k]: list.map((c) => (patches.has(c.id) ? { ...c, ...patches.get(c.id) } : c)),
             },
           });
         },
@@ -163,8 +212,7 @@ export const useReviewStore = create<ReviewState>()(
         const drafts = useDraftsStore.getState().drafts;
         const composerByPr: Record<PrKey, ActiveComposer> = {};
         for (const [k, c] of Object.entries(saved?.composerByPr ?? {})) {
-          if (c && draftKey(k, `inline:${c.path}:${c.side}:${c.line}`) in drafts)
-            composerByPr[k] = c;
+          if (c && draftKey(k, composerSlot(c)) in drafts) composerByPr[k] = c;
         }
         const draftPages = new Set(
           Object.keys(drafts)

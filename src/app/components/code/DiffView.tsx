@@ -1,18 +1,53 @@
-import { UnfoldVertical } from "lucide-react";
-import { createContext, Fragment, memo, type ReactNode, useContext, useMemo, useState } from "react";
+import { ArrowDownToLine, ArrowUpToLine, Loader2, Plus, UnfoldVertical } from "lucide-react";
+import {
+  type ComponentType,
+  createContext,
+  Fragment,
+  memo,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "@/app/components/ui/button";
-import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/app/components/ui/tooltip";
 import { useRepoFile } from "@/app/hooks/useRepoFile";
 import { cn } from "@/app/lib/cn";
+import { tabScrollContainer } from "@/app/lib/tabScope";
+import { commentableLines, type DiffSide, type LineAnchor, lineKey } from "./diffLines";
+import { useDiffPrefs } from "./diffPrefs";
+import {
+  buildDiffRows,
+  type DiffRowModel,
+  type Expansion,
+  gapsOf,
+  type HunkGap,
+  type LineCell,
+  revealGap,
+} from "./diffRows";
+import { hideWhitespaceChanges } from "./lineDiff";
 import { countChanges, type DiffHunk, type DiffLine, parseUnifiedDiff } from "./parseDiff";
 import type { CodeLine, CodeLineWithHtml, CodeToken } from "./types";
 import { FS_BOLD, FS_ITALIC, FS_STRIKETHROUGH, FS_UNDERLINE } from "./types";
 import { useCodeTokens } from "./useCodeTokens";
 import { computeLinePairs, type WordSegment, wordDiff } from "./wordDiff";
 
-// Per click: pull this many more context lines above the hunk and the same
-// many below. Total 2 × EXPAND_STEP added per click.
-const EXPAND_STEP = 10;
+/** Context lines one press of an expand button adds. */
+const EXPAND_STEP = 20;
+/** A gap this small opens whole. Larger ones open from either end. */
+const EXPAND_ALL_MAX = 500;
+/** Rows drawn before "Show more": past this, mounting them blocks the page. */
+const MAX_ROWS = 2000;
+/** Rows drawn together as they near the screen. */
+const BLOCK_ROWS = 80;
+const ROW_HEIGHT = 20;
+/** Highlighting is synchronous, so very long diffs and minified lines stay plain. */
+const MAX_HIGHLIGHT_LINES = 6000;
+const MAX_LINE_LENGTH = 2000;
+/** Word diffs grow with the square of the line. */
+const MAX_WORD_DIFF_LENGTH = 1000;
 
 // ── Component ────────────────────────────────────────────────────────────────
 
@@ -23,11 +58,27 @@ export function useDiffMode() {
   return useContext(DiffModeContext);
 }
 
+/** What a file's review comments mean for its lines. */
+export type FileReview = {
+  /** Lines with something under them, by `lineKey`. */
+  lines: ReadonlySet<string>;
+  /** The lines the open composer is about. */
+  highlight?: LineAnchor | null;
+  /** Lines that take a new comment. Missing: no line does. */
+  canComment?: (side: DiffSide, line: number) => boolean;
+};
+
 export type DiffReviewHooks = {
-  onAddComment?: (args: { side: "LEFT" | "RIGHT"; line: number }) => void;
-  renderLineTrailer?: (args: { side: "LEFT" | "RIGHT"; line: number }) => ReactNode;
-  hasComment?: (args: { side: "LEFT" | "RIGHT"; line: number }) => boolean;
-  useComposerLine?: () => { side: "LEFT" | "RIGHT"; line: number } | null;
+  /** Subscribe to the file's comments, given the lines on screen. Called as a hook. */
+  useFile: (shown: ReadonlyMap<string, number>) => FileReview;
+  /** Threads, pending comments and composer under one line. */
+  LineSection: ComponentType<{ side: DiffSide; line: number }>;
+  /** Everything about the file that no visible line can hold. */
+  FileSection: ComponentType<{ shown: ReadonlyMap<string, number> }>;
+  /** Missing: no comments here, whatever `canComment` says. */
+  onAddComment?: (anchor: LineAnchor, options?: { extend?: boolean }) => void;
+  /** Open a composer for the file as a whole. Missing: not offered. */
+  onCommentFile?: () => void;
 };
 
 export type DiffViewProps = {
@@ -40,15 +91,21 @@ export type DiffViewProps = {
   className?: string;
   /** Opt-in review mode hooks. */
   review?: DiffReviewHooks;
-  /** Expansion context — when all four are present, hunk headers expose
-   *  ↑/↓ buttons that load extra context lines from the file at `headRef`.
-   *  The fetched content is the *new* version, since context lines are
-   *  identical in both old and new for a given line range. */
+  /** Expansion context — when all four are present, the gaps between hunks
+   *  offer more lines, read from the file at `headRef`: context is the same
+   *  in both versions. */
   owner?: string;
   repo?: string;
   path?: string;
   headRef?: string;
 };
+
+const NO_REVIEW: FileReview = { lines: new Set() };
+const useNoReview: DiffReviewHooks["useFile"] = () => NO_REVIEW;
+
+type Column = "old" | "new";
+/** Rows being picked for a comment. In split view one column, in unified both. */
+type Drag = { from: number; to: number; column: Column };
 
 export const DiffView = memo(function DiffView({
   patch,
@@ -61,842 +118,839 @@ export const DiffView = memo(function DiffView({
   path,
   headRef,
 }: DiffViewProps) {
-  const hunks = useMemo(() => parseUnifiedDiff(patch), [patch]);
+  const wrap = useDiffPrefs((s) => s.wrap) || mode === "split";
+  const hideWhitespace = useDiffPrefs((s) => s.hideWhitespace);
+  const [showWhitespace, setShowWhitespace] = useState(false);
+  const allHunks = useMemo(() => parseUnifiedDiff(patch), [patch]);
+  const hunks = useMemo(
+    () => (hideWhitespace && !showWhitespace ? hideWhitespaceChanges(allHunks) : allHunks),
+    [allHunks, hideWhitespace, showWhitespace],
+  );
+  const shown = useMemo(() => commentableLines(hunks), [hunks]);
+  // Fixed for the life of a file: `review` is one object per file.
+  const useFile = review?.useFile ?? useNoReview;
+  const { lines: commented, highlight, canComment } = useFile(shown);
 
-  // Build virtual old/new sources, retaining multiline lexer state inside a
-  // hunk while resetting it anywhere the actual file context was omitted.
-  const { oldSource, newSource, oldLineMap, newLineMap, oldChunkStarts, newChunkStarts } = useMemo(
-    () => buildSources(hunks),
+  // Virtual old/new sources: a hunk's lexer state carries across its lines and
+  // resets where the file between hunks was left out.
+  const sources = useMemo(() => buildSources(hunks), [hunks]);
+  const plain = useMemo(
+    () =>
+      hunks.reduce((n, h) => n + h.lines.length, 0) > MAX_HIGHLIGHT_LINES ||
+      hunks.some((h) => h.lines.some((l) => l.content.length > MAX_LINE_LENGTH)),
     [hunks],
   );
+  const shownLang = plain ? "text" : lang;
+  const { data: oldTokens } = useCodeTokens(sources.oldSource, shownLang, sources.oldChunkStarts);
+  const { data: newTokens } = useCodeTokens(sources.newSource, shownLang, sources.newChunkStarts);
 
-  const { data: oldTokens, isPending: oldPending } = useCodeTokens(oldSource, lang, oldChunkStarts);
-  const { data: newTokens, isPending: newPending } = useCodeTokens(newSource, lang, newChunkStarts);
-
-  // Per-hunk expansion state: how many extra context lines to show above /
-  // below each hunk. Keyed by hunk index. Loaded from the *new* file via
-  // useRepoFile when any expansion is non-zero.
-  const [expansion, setExpansion] = useState<Record<number, { above: number; below: number }>>({});
-  const expansionEnabled = !!owner && !!repo && !!path && !!headRef;
-  const hasExpansion = useMemo(
-    () => Object.values(expansion).some((e) => e.above > 0 || e.below > 0),
-    [expansion],
-  );
-
+  // Lines revealed in each gap: before the first hunk, between hunks, and after
+  // the last one.
+  const [expansion, setExpansion] = useState<Expansion>({});
+  const canExpand = !!owner && !!repo && !!path && !!headRef;
+  const wantsFile = Object.keys(expansion).length > 0;
   const fileQuery = useRepoFile(owner ?? "", repo ?? "", path ?? "", headRef, {
-    enabled: expansionEnabled && hasExpansion,
+    enabled: canExpand && wantsFile,
   });
+  const fileText = fileQuery.data?.kind === "text" ? fileQuery.data.content : undefined;
   const fileLines = useMemo(
-    () => (fileQuery.data ? fileQuery.data.content.split("\n") : null),
-    [fileQuery.data],
+    () => (fileText === undefined ? null : fileText.replace(/\n$/, "").split("\n")),
+    [fileText],
   );
-  const { data: fileTokens } = useCodeTokens(fileQuery.data?.content ?? "", lang);
+  const { data: fileTokens } = useCodeTokens(
+    fileText ?? "",
+    (fileLines?.length ?? 0) > MAX_HIGHLIGHT_LINES ? "text" : lang,
+  );
+
+  const gaps = useMemo(
+    () => gapsOf(hunks, canExpand, fileLines?.length),
+    [hunks, canExpand, fileLines],
+  );
+  const rows = useMemo(
+    () => buildDiffRows({ hunks, gaps, expansion, fileLines, split: mode === "split" }),
+    [hunks, gaps, expansion, fileLines, mode],
+  );
+  const words = useMemo(() => wordDiffs(hunks), [hunks]);
+
+  // A comment past the limit raises it, so navigation always has a target.
+  const [limit, setLimit] = useState(MAX_ROWS);
+  const lastCommented = useMemo(() => {
+    if (rows.length <= limit || commented.size === 0) return 0;
+    return rows.findLastIndex((r) => rowKeys(r).some((k) => commented.has(k))) + 1;
+  }, [rows, limit, commented]);
+  const visible = Math.max(limit, lastCommented);
+
+  const digits = useMemo(() => {
+    const last = hunks[hunks.length - 1];
+    if (!last) return 1;
+    const max = Math.max(
+      last.oldStart + last.oldLines,
+      last.newStart + last.newLines,
+      wantsFile ? (fileLines?.length ?? 0) : 0,
+    );
+    return String(max).length;
+  }, [hunks, fileLines, wantsFile]);
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  const { drag, handlers } = useLinePicker({
+    rows,
+    split: mode === "split",
+    canComment,
+    onPick: review?.onAddComment,
+    rootRef,
+  });
+  const picked = useMemo(
+    () => (drag ? null : highlight ? rowsInAnchor(rows, highlight) : null),
+    [drag, highlight, rows],
+  );
+  const selection = drag
+    ? { from: Math.min(drag.from, drag.to), to: Math.max(drag.from, drag.to), column: drag.column }
+    : picked;
+  const isSelected = (index: number, column: Column) =>
+    !!selection &&
+    index >= selection.from &&
+    index <= selection.to &&
+    (mode === "unified" || column === selection.column);
+
+  // One tab stop for the whole file; arrow keys move between lines.
+  const firstStop = useMemo(
+    () =>
+      canComment
+        ? rows.findIndex((r) => r.type === "line" && cellAnchor(r, "new", mode === "split") != null)
+        : -1,
+    [rows, canComment, mode],
+  );
 
   if (!patch) return null;
-  if (hunks.length === 0) {
-    return (
-      <div className="px-4 py-6 text-center font-mono text-ui uppercase tracking-widest text-[var(--color-fg-faint)]">
-        No changes to display
-      </div>
-    );
+
+  const tokensFor = (cell: LineCell, side: Column): CodeLineWithHtml => {
+    if (cell.expanded) return fileTokens?.[cell.num! - 1] ?? plainTokens(cell.line.content);
+    return side === "old"
+      ? tokensForOld(cell.line, oldTokens ?? [], sources.oldLineMap)
+      : tokensForNew(cell.line, newTokens ?? [], sources.newLineMap);
+  };
+  const LineSection = review?.LineSection;
+  const sectionFor = (side: DiffSide, num: number | undefined): ReactNode =>
+    LineSection && num != null && commented.has(lineKey(side, num)) ? (
+      <LineSection side={side} line={num} />
+    ) : null;
+  const FileSection = review?.FileSection;
+
+  function expand(gap: HunkGap, from: "above" | "below" | "all") {
+    setExpansion((prev) => ({
+      ...prev,
+      [gap.index]: revealGap(gap, prev[gap.index], from, EXPAND_STEP),
+    }));
   }
 
-  if (oldPending || newPending || !oldTokens || !newTokens) {
-    return <DiffSkeleton />;
-  }
-
-  // One-click expand: pulls EXPAND_STEP more lines above AND below this
-  // hunk in a single action. Boundaries are clamped at render time when
-  // we slice from the file lines, so requesting past the start or end
-  // is harmless — the slice just returns fewer rows.
-  function onExpand(hIdx: number) {
-    setExpansion((prev) => {
-      const cur = prev[hIdx] ?? { above: 0, below: 0 };
-      return {
-        ...prev,
-        [hIdx]: {
-          above: cur.above + EXPAND_STEP,
-          below: cur.below + EXPAND_STEP,
-        },
-      };
-    });
-  }
-
-  // Compute per-hunk expansion ranges + capability flag.
-  // Expansion is clamped to the *hidden* zone — it never overlaps with the
-  // adjacent hunks' content or extends past the file boundaries. Old-line
-  // numbers derive from the hunk's actual old/new offset (not from the
-  // expansion count), so context-row gutters stay correct.
-  function getExpansionState(hIdx: number) {
-    const hunk = hunks[hIdx]!;
-    const prevHunk = hIdx > 0 ? hunks[hIdx - 1] : undefined;
-    const nextHunk = hIdx < hunks.length - 1 ? hunks[hIdx + 1] : undefined;
-    const cur = expansion[hIdx] ?? { above: 0, below: 0 };
-    const fileLineCount = fileLines?.length ?? Number.POSITIVE_INFINITY;
-
-    // The hidden zone above this hunk runs from `minNewLine` (right after the
-    // previous hunk, or line 1) up to `hunk.newStart - 1`. Below runs from
-    // hunk's last line + 1 up to `maxNewLine` (right before the next hunk
-    // begins, or end of file).
-    const minNewLine = prevHunk ? prevHunk.newStart + prevHunk.newLines : 1;
-    const maxNewLine = nextHunk ? nextHunk.newStart - 1 : fileLineCount;
-
-    const newEnd = hunk.newStart + hunk.newLines - 1;
-    const prevBelow = hIdx > 0 ? (expansion[hIdx - 1]?.below ?? 0) : 0;
-    const nextAbove = hIdx < hunks.length - 1 ? (expansion[hIdx + 1]?.above ?? 0) : 0;
-    const aboveMinNewLine = Math.min(hunk.newStart, minNewLine + prevBelow);
-    const belowMaxNewLine = nextHunk
-      ? Math.max(newEnd, Math.min(maxNewLine, nextHunk.newStart - nextAbove - 1))
-      : maxNewLine;
-    const aboveStart = Math.max(aboveMinNewLine, hunk.newStart - cur.above);
-    const aboveEnd = hunk.newStart - 1;
-    const belowStart = newEnd + 1;
-    const belowEnd = Math.min(belowMaxNewLine, newEnd + cur.below);
-
-    // Old/new line offsets (constant within the contiguous context regions
-    // either side of the hunk).
-    const aboveOffset = hunk.newStart - hunk.oldStart;
-    const belowOffset =
-      hunk.newStart + hunk.newLines - (hunk.oldStart + hunk.oldLines);
-
-    const canExpandAbove =
-      expansionEnabled && aboveEnd >= aboveMinNewLine && hunk.newStart - cur.above > aboveMinNewLine;
-    const canExpandBelow =
-      expansionEnabled && belowStart <= belowMaxNewLine && newEnd + cur.below < belowMaxNewLine;
-
-    return {
-      above: cur.above,
-      below: cur.below,
-      aboveLines:
-        cur.above > 0 && fileLines && aboveStart <= aboveEnd
-          ? fileLines.slice(aboveStart - 1, aboveEnd)
-          : [],
-      belowLines:
-        cur.below > 0 && fileLines && belowStart <= belowEnd
-          ? fileLines.slice(belowStart - 1, belowEnd)
-          : [],
-      aboveStartNum: aboveStart,
-      belowStartNum: belowStart,
-      aboveStartOldNum: aboveStart - aboveOffset,
-      belowStartOldNum: belowStart - belowOffset,
-      canExpand: canExpandAbove || canExpandBelow,
-      isLoading: hasExpansion && fileQuery.isPending,
-    };
-  }
-
-  function isJoinedWithPrevious(hIdx: number, states: ExpansionState[]) {
-    if (hIdx === 0) return false;
-    const prevHunk = hunks[hIdx - 1]!;
-    const hunk = hunks[hIdx]!;
-    const oldGap = hunk.oldStart - (prevHunk.oldStart + prevHunk.oldLines);
-    const newGap = hunk.newStart - (prevHunk.newStart + prevHunk.newLines);
-    const gap = Math.max(oldGap, newGap);
-    if (gap <= 0) return true;
-    return (states[hIdx - 1]?.belowLines.length ?? 0) + (states[hIdx]?.aboveLines.length ?? 0) >= gap;
-  }
-
-  const expansionStates = hunks.map((_, hIdx) => getExpansionState(hIdx));
-  const joinedWithPreviousByHunk = hunks.map((_, hIdx) =>
-    isJoinedWithPrevious(hIdx, expansionStates),
-  );
-  const visibleHunkGroupCount = joinedWithPreviousByHunk.reduce(
-    (count, joined) => count + (joined ? 0 : 1),
-    0,
-  );
-
-  return (
-    <div className={cn("overflow-hidden", className)}>
-      <div
-        className={cn(
-          "overflow-x-auto bg-[var(--color-code-bg)] text-code font-feature-settings-code @container/diff",
-        )}
-        style={{ fontFamily: "var(--font-code)" }}
-      >
-        {mode === "split" ? (
-          <div className="w-full">
-            {hunks.map((hunk, hIdx) => {
-              const exp = expansionStates[hIdx]!;
-              const showHunkHeader = visibleHunkGroupCount > 1 && !joinedWithPreviousByHunk[hIdx];
-              return (
-                <Fragment key={hIdx}>
-                  {showHunkHeader && (
-                    <HunkHeader
-                      hunk={hunk}
-                      canExpand={exp.canExpand}
-                      isLoadingExpansion={exp.isLoading}
-                      onExpand={
-                        expansionEnabled ? () => onExpand(hIdx) : undefined
-                      }
-                    />
-                  )}
-                  <SplitHunk
-                    hunk={hunk}
-                    oldTokens={oldTokens}
-                    newTokens={newTokens}
-                    oldLineMap={oldLineMap}
-                    newLineMap={newLineMap}
-                    review={review}
-                    expansion={exp}
-                    fileTokens={fileTokens ?? undefined}
-                  />
-                </Fragment>
+  const renderRow = (row: DiffRowModel, index: number) => {
+    if (row.type === "gap") {
+      return (
+        <GapBar
+          key={row.key}
+          gap={row.gap}
+          hidden={row.hidden}
+          header={row.hunk}
+          showNumbers={hunks.length > 1}
+          loading={wantsFile && fileQuery.isLoading}
+          failed={wantsFile && (fileQuery.isError || (!!fileQuery.data && fileText === undefined))}
+          onRetry={() => void fileQuery.refetch()}
+          onExpand={expand}
+        />
+      );
+    }
+    const { left, right } = row;
+    if (mode === "split") {
+      const leftSection = sectionFor("LEFT", left?.expanded ? undefined : left?.num);
+      const rightSection = sectionFor("RIGHT", right?.expanded ? undefined : right?.num);
+      return (
+        <Fragment key={row.key}>
+          <div className="grid grid-cols-2" data-diff-row={index}>
+            {(["old", "new"] as const).map((column) => {
+              const cell = column === "old" ? left : right;
+              return cell ? (
+                <SplitCell
+                  key={column}
+                  column={column}
+                  kind={cell.line.kind}
+                  num={cell.num}
+                  tokens={tokensFor(cell, column)}
+                  rawText={cell.line.content}
+                  emphasis={words.get(cell.line)}
+                  commentable={isCommentable(row, column, true, canComment)}
+                  tabStop={index === firstStop && column === "new"}
+                  selected={isSelected(index, column)}
+                />
+              ) : (
+                <EmptyCell key={column} column={column} />
               );
             })}
           </div>
-        ) : (
-          hunks.map((hunk, hIdx) => {
-            const exp = expansionStates[hIdx]!;
-            const showHunkHeader = visibleHunkGroupCount > 1 && !joinedWithPreviousByHunk[hIdx];
-            return (
-              <Fragment key={hIdx}>
-                {showHunkHeader && (
-                  <div className="w-max min-w-full">
-                    <HunkHeader
-                      hunk={hunk}
-                      canExpand={exp.canExpand}
-                      isLoadingExpansion={exp.isLoading}
-                      onExpand={
-                        expansionEnabled ? () => onExpand(hIdx) : undefined
-                      }
-                    />
-                  </div>
-                )}
-                <UnifiedHunk
-                  hunk={hunk}
-                  oldTokens={oldTokens}
-                  newTokens={newTokens}
-                  oldLineMap={oldLineMap}
-                  newLineMap={newLineMap}
-                  review={review}
-                  expansion={exp}
-                  fileTokens={fileTokens ?? undefined}
-                />
-              </Fragment>
-            );
-          })
+          {(leftSection || rightSection) && (
+            <div className="grid grid-cols-2">
+              <div className="min-w-0">{leftSection}</div>
+              <div className="min-w-0 border-l border-border">{rightSection}</div>
+            </div>
+          )}
+        </Fragment>
+      );
+    }
+    const cell = (right ?? left)!;
+    const column = right ? "new" : "old";
+    const leftSection = sectionFor("LEFT", left?.expanded ? undefined : left?.num);
+    const rightSection = sectionFor("RIGHT", right?.expanded ? undefined : right?.num);
+    return (
+      <Fragment key={row.key}>
+        <UnifiedRow
+          index={index}
+          kind={cell.line.kind}
+          oldNum={left?.num}
+          newNum={right?.num}
+          tokens={tokensFor(cell, column)}
+          rawText={cell.line.content}
+          emphasis={words.get(cell.line)}
+          commentable={isCommentable(row, column, false, canComment)}
+          tabStop={index === firstStop}
+          selected={isSelected(index, column)}
+          wrap={wrap}
+        />
+        {(leftSection || rightSection) && (
+          // Threads keep to the visible width while the code scrolls.
+          <div className={cn(!wrap && "sticky left-0 w-[100cqi]")}>
+            {leftSection}
+            {rightSection}
+          </div>
         )}
-      </div>
+      </Fragment>
+    );
+  };
+
+  return (
+    <div className={cn("overflow-hidden bg-[var(--color-code-bg)]", className)}>
+      {FileSection && <FileSection shown={shown} />}
+      {hunks.length === 0 ? (
+        <div className="flex flex-wrap items-center justify-center gap-2 px-4 py-6 text-center text-ui text-muted-foreground">
+          {allHunks.length > 0 ? (
+            <>
+              Only whitespace changed.
+              <Button size="xs" variant="outline" onClick={() => setShowWhitespace(true)}>
+                Show changes
+              </Button>
+            </>
+          ) : (
+            "No content changes"
+          )}
+        </div>
+      ) : (
+        <div
+          ref={rootRef}
+          {...handlers}
+          className={cn(
+            "@container/diff text-code font-feature-settings-code",
+            !wrap && "overflow-x-auto",
+            // Drag-to-copy takes one side of a split diff, not both.
+            "data-[copying=old]:[&_[data-half=new]]:select-none data-[copying=new]:[&_[data-half=old]]:select-none",
+          )}
+          style={
+            {
+              fontFamily: "var(--font-code)",
+              "--line-number-width": `calc(${Math.max(digits, 3)}ch + 8px)`,
+            } as React.CSSProperties
+          }
+        >
+          <div className={cn(!wrap && "w-max min-w-full")}>
+            {blocksOf(rows, visible, commented).map((block) => (
+              // A new mode starts over, so only the blocks on screen are redrawn.
+              <RowBlock
+                key={`${mode}-${block.start}`}
+                count={block.rows.length}
+                force={block.commented}
+              >
+                {() => block.rows.map((row, i) => renderRow(row, block.start + i))}
+              </RowBlock>
+            ))}
+          </div>
+          {rows.length > visible && (
+            <div className="sticky left-0 flex items-center justify-center gap-3 border-t border-border px-4 py-3 font-sans text-caption text-muted-foreground">
+              <span>
+                Showing {visible.toLocaleString("en-US")} of {rows.length.toLocaleString("en-US")}{" "}
+                lines
+              </span>
+              <Button size="xs" variant="outline" onClick={() => setLimit(visible + MAX_ROWS)}>
+                Show more lines
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 });
+
+type Block = { start: number; rows: DiffRowModel[]; commented: boolean };
+
+function blocksOf(rows: DiffRowModel[], visible: number, commented: ReadonlySet<string>): Block[] {
+  const out: Block[] = [];
+  for (let start = 0; start < visible && start < rows.length; start += BLOCK_ROWS) {
+    const slice = rows.slice(start, Math.min(start + BLOCK_ROWS, visible));
+    out.push({
+      start,
+      rows: slice,
+      commented: commented.size > 0 && slice.some((r) => rowKeys(r).some((k) => commented.has(k))),
+    });
+  }
+  return out;
+}
+
+/**
+ * Holds the place of its rows until they near the screen, then keeps them.
+ * Blocks with comments are drawn at once: comment navigation looks for them.
+ */
+function RowBlock({
+  count,
+  force,
+  children,
+}: {
+  count: number;
+  force: boolean;
+  children: () => ReactNode;
+}) {
+  const [near, setNear] = useState(typeof IntersectionObserver === "undefined");
+  const ref = useRef<HTMLDivElement>(null);
+  const drawn = near || force;
+  useEffect(() => {
+    const el = ref.current;
+    if (drawn || !el) return;
+    const io = new IntersectionObserver(
+      (entries) => entries.some((e) => e.isIntersecting) && setNear(true),
+      { root: tabScrollContainer(el), rootMargin: "800px 0px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [drawn]);
+  // Once drawn it stays, even if its last comment goes.
+  if (force && !near) setNear(true);
+  return (
+    <div ref={ref} style={drawn ? undefined : { height: count * ROW_HEIGHT }}>
+      {drawn && children()}
+    </div>
+  );
+}
 
 // ── Exports for composition ─────────────────────────────────────────────────
 
 export type { DiffHunk, DiffLine };
 export { countChanges, parseUnifiedDiff };
 
-// ── Hunk header ─────────────────────────────────────────────────────────────
+// ── Picking lines to comment on ─────────────────────────────────────────────
 
-type ExpansionState = {
-  above: number;
-  below: number;
-  aboveLines: string[];
-  belowLines: string[];
-  aboveStartNum: number;
-  belowStartNum: number;
-  aboveStartOldNum: number;
-  belowStartOldNum: number;
-  canExpand: boolean;
-  isLoading: boolean;
-};
+type LineRow = Extract<DiffRowModel, { type: "line" }>;
 
-// Hunk metadata row. When `onExpand` is passed, a single button reveals
-// 2×EXPAND_STEP more context lines around this hunk per click — half above,
-// half below.
-const HunkHeader = memo(function HunkHeader({
-  hunk,
-  canExpand = false,
-  isLoadingExpansion = false,
+function rowKeys(row: DiffRowModel): string[] {
+  if (row.type !== "line") return [];
+  return [
+    row.left?.num != null ? lineKey("LEFT", row.left.num) : "",
+    row.right?.num != null ? lineKey("RIGHT", row.right.num) : "",
+  ];
+}
+
+/** The line a row stands for: in split its column, in unified the newer side. */
+function cellAnchor(
+  row: DiffRowModel | undefined,
+  column: Column,
+  split: boolean,
+): { side: DiffSide; line: number } | null {
+  if (row?.type !== "line") return null;
+  const cell = split ? (column === "old" ? row.left : row.right) : (row.right ?? row.left);
+  if (!cell || cell.expanded || cell.num == null) return null;
+  return { side: cell === row.left ? "LEFT" : "RIGHT", line: cell.num };
+}
+
+function isCommentable(
+  row: LineRow,
+  column: Column,
+  split: boolean,
+  canComment: FileReview["canComment"],
+): boolean {
+  const at = canComment ? cellAnchor(row, column, split) : null;
+  return !!at && canComment!(at.side, at.line);
+}
+
+/** The rows an anchor covers, to mark what the open composer is about. */
+function rowsInAnchor(rows: DiffRowModel[], a: LineAnchor) {
+  const find = (side: DiffSide, line: number) =>
+    rows.findIndex(
+      (r) =>
+        r.type === "line" &&
+        (side === "LEFT" ? r.left : r.right)?.num === line &&
+        !(r.left ?? r.right)?.expanded,
+    );
+  const to = find(a.side, a.line);
+  if (to < 0) return null;
+  const from = a.startLine == null ? to : find(a.startSide ?? a.side, a.startLine);
+  const column: Column = a.side === "LEFT" ? "old" : "new";
+  return { from: from < 0 ? to : from, to, column };
+}
+
+/**
+ * Line numbers as a comment control: press one to comment on it, drag or
+ * shift-click for a range, or use the arrow keys (with shift to extend) and
+ * Enter. A range stays within one hunk, which is all GitHub accepts.
+ */
+function useLinePicker({
+  rows,
+  split,
+  canComment,
+  onPick,
+  rootRef,
+}: {
+  rows: DiffRowModel[];
+  split: boolean;
+  canComment: FileReview["canComment"];
+  onPick: DiffReviewHooks["onAddComment"] | undefined;
+  rootRef: React.RefObject<HTMLDivElement | null>;
+}) {
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const dragging = useRef(false);
+  /** Where the last comment was placed: shift-click extends from here. */
+  const origin = useRef<{ index: number; column: Column } | null>(null);
+
+  const usable = (index: number, column: Column) => {
+    const row = rows[index];
+    return row?.type === "line" && isCommentable(row, column, split, canComment);
+  };
+  const sameHunk = (a: number, b: number) => {
+    const x = rows[a];
+    const y = rows[b];
+    return x?.type === "line" && y?.type === "line" && x.hunk >= 0 && x.hunk === y.hunk;
+  };
+
+  function finish({ from, to, column }: Drag, extend: boolean) {
+    const top = rows[Math.min(from, to)];
+    let first = cellAnchor(top, column, split);
+    const last = cellAnchor(rows[Math.max(from, to)], column, split);
+    setDrag(null);
+    // Context has both numbers: count in the version the range ends in.
+    if (last?.side === "LEFT" && top?.type === "line" && top.left?.num != null)
+      first = { side: "LEFT", line: top.left.num };
+    if (!first || !last || !onPick) return;
+    const range = from !== to;
+    onPick({ ...last, ...(range && { startSide: first.side, startLine: first.line }) }, { extend });
+  }
+  const finishRef = useRef(finish);
+  finishRef.current = finish;
+  const reachRef = useRef<(index: number, from: Drag) => boolean>(() => false);
+  reachRef.current = (index, from) => sameHunk(index, from.from) && usable(index, from.column);
+
+  const active = drag != null && dragging.current;
+  const dragRef = useRef(drag);
+  dragRef.current = drag;
+  useEffect(() => {
+    if (!active) return;
+    const move = (e: PointerEvent) => {
+      const row = document.elementFromPoint(e.clientX, e.clientY)?.closest("[data-diff-row]");
+      if (!row || !rootRef.current?.contains(row)) return;
+      const index = Number((row as HTMLElement).dataset.diffRow);
+      const current = dragRef.current;
+      if (current && index !== current.to && reachRef.current(index, current))
+        setDrag({ ...current, to: index });
+    };
+    const up = () => {
+      dragging.current = false;
+      if (dragRef.current) finishRef.current(dragRef.current, false);
+    };
+    // A touch that turns into a scroll, or Escape: no comment was meant.
+    const cancel = () => {
+      dragging.current = false;
+      setDrag(null);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") cancel();
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("keydown", key);
+    };
+  }, [active, rootRef]);
+
+  function gutterAt(target: EventTarget) {
+    const el = (target as Element).closest?.<HTMLElement>("[data-line-button]");
+    const row = el?.closest<HTMLElement>("[data-diff-row]");
+    if (!el || !row) return null;
+    return {
+      el,
+      index: Number(row.dataset.diffRow),
+      column: (el.dataset.lineButton as Column) ?? "new",
+    };
+  }
+
+  const handlers = {
+    onPointerDown(e: React.PointerEvent) {
+      const half = (e.target as Element).closest?.<HTMLElement>("[data-half]");
+      if (half) rootRef.current?.setAttribute("data-copying", half.dataset.half!);
+      const at = e.button === 0 ? gutterAt(e.target) : null;
+      if (!at) return;
+      const start = origin.current;
+      if (
+        e.shiftKey &&
+        start &&
+        (!split || start.column === at.column) &&
+        sameHunk(start.index, at.index)
+      ) {
+        e.preventDefault();
+        finish({ from: start.index, to: at.index, column: at.column }, true);
+        return;
+      }
+      origin.current = { index: at.index, column: at.column };
+      dragging.current = true;
+      setDrag({ from: at.index, to: at.index, column: at.column });
+    },
+    onFocus(e: React.FocusEvent) {
+      const at = gutterAt(e.target);
+      if (!at) return;
+      // Tab comes back to the line last visited.
+      for (const el of rootRef.current?.querySelectorAll('[data-line-button][tabindex="0"]') ?? [])
+        el.setAttribute("tabindex", "-1");
+      at.el.setAttribute("tabindex", "0");
+    },
+    onKeyDown(e: React.KeyboardEvent) {
+      const at = gutterAt(e.target);
+      if (!at || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        const range = drag ?? { from: at.index, to: at.index, column: at.column };
+        origin.current = { index: range.from, column: at.column };
+        finish(range, false);
+        return;
+      }
+      if (e.key === "Escape" && drag) {
+        e.stopPropagation();
+        setDrag(null);
+        return;
+      }
+      const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+      if (!step) return;
+      e.preventDefault();
+      let next = at.index + step;
+      while (next >= 0 && next < rows.length && !usable(next, at.column)) next += step;
+      const row = rootRef.current?.querySelector(`[data-diff-row="${next}"]`);
+      const button =
+        row?.querySelector<HTMLElement>(`[data-line-button="${at.column}"]`) ??
+        row?.querySelector<HTMLElement>("[data-line-button]");
+      if (!button) return;
+      if (e.shiftKey) {
+        const from = drag?.from ?? at.index;
+        if (!sameHunk(from, next)) return;
+        setDrag({ from, to: next, column: at.column });
+      } else setDrag(null);
+      button.focus();
+      button.scrollIntoView({ block: "nearest" });
+    },
+  };
+  return { drag, handlers: onPick ? handlers : { onPointerDown: handlers.onPointerDown } };
+}
+
+// ── Gap between hunks ───────────────────────────────────────────────────────
+
+/** Stands for the lines a diff leaves out, with buttons that bring them in. */
+const GapBar = memo(function GapBar({
+  gap,
+  hidden,
+  header,
+  showNumbers,
+  loading,
+  failed,
+  onRetry,
   onExpand,
 }: {
-  hunk: DiffHunk;
-  canExpand?: boolean;
-  isLoadingExpansion?: boolean;
-  onExpand?: () => void;
+  gap: HunkGap;
+  /** Lines still hidden; undefined while the file's length is unknown. */
+  hidden: number | undefined;
+  header: DiffHunk | undefined;
+  showNumbers: boolean;
+  loading: boolean;
+  failed: boolean;
+  onRetry: () => void;
+  onExpand: (gap: HunkGap, from: "above" | "below" | "all") => void;
 }) {
+  const whole = hidden !== undefined && hidden <= EXPAND_STEP;
+  const all = hidden !== undefined && hidden <= EXPAND_ALL_MAX;
   return (
-    <div
-      role="separator"
-      className="flex items-center gap-3 border-y border-[var(--color-border)] bg-[var(--diff-hunk-bg)] px-4 py-1"
-    >
-      {onExpand && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          disabled={!canExpand || isLoadingExpansion}
-          onClick={onExpand}
-          title={`Show ${EXPAND_STEP * 2} more context lines`}
-          aria-label="Expand context around this hunk"
-          className="shrink-0"
-        >
-          <UnfoldVertical />
-        </Button>
-      )}
-      <span className="shrink-0 font-mono text-code tabular-nums text-[var(--diff-hunk-fg)]">
-        @@ -{hunk.oldStart},{hunk.oldLines} +{hunk.newStart},{hunk.newLines} @@
-      </span>
-      {hunk.header && (
-        <span className="truncate font-mono text-code text-[var(--color-fg-faint)]">
-          {hunk.header}
-        </span>
-      )}
+    <div className="border-y border-border bg-[var(--diff-hunk-bg)] first:border-t-0 last:border-b-0">
+      <div className="sticky left-0 flex h-8 w-[100cqi] max-w-full items-center gap-1 px-1.5 text-muted-foreground">
+        {gap.expandable && (
+          <span className="flex shrink-0 items-center">
+            {!whole && gap.hasAbove && (
+              <GapButton label="Show lines below" onClick={() => onExpand(gap, "above")}>
+                <ArrowDownToLine />
+              </GapButton>
+            )}
+            {!whole && gap.hasBelow && (
+              <GapButton label="Show lines above" onClick={() => onExpand(gap, "below")}>
+                <ArrowUpToLine />
+              </GapButton>
+            )}
+            {all && (
+              <GapButton
+                label={hidden === 1 ? "Show 1 hidden line" : `Show ${hidden} hidden lines`}
+                onClick={() => onExpand(gap, "all")}
+              >
+                <UnfoldVertical />
+              </GapButton>
+            )}
+          </span>
+        )}
+        {loading ? (
+          <Loader2 className="ml-1 size-3.5 animate-spin" aria-label="Loading lines" />
+        ) : failed && gap.expandable ? (
+          <span role="alert" className="flex items-center gap-2 font-sans text-caption">
+            Couldn't load more lines.
+            <Button size="xs" variant="outline" onClick={onRetry}>
+              Try again
+            </Button>
+          </span>
+        ) : (
+          header &&
+          (showNumbers || header.header) && (
+            <span className="min-w-0 truncate pl-1 font-mono text-caption">
+              {showNumbers && (
+                <span className="tabular-nums text-[var(--diff-hunk-fg)]">
+                  @@ -{header.oldStart},{header.oldLines} +{header.newStart},{header.newLines} @@{" "}
+                </span>
+              )}
+              {header.header}
+            </span>
+          )
+        )}
+      </div>
     </div>
   );
 });
 
-// ── Unified view ────────────────────────────────────────────────────────────
-
-const UnifiedHunk = memo(function UnifiedHunk({
-  hunk,
-  oldTokens,
-  newTokens,
-  oldLineMap,
-  newLineMap,
-  review,
-  expansion,
-  fileTokens,
+function GapButton({
+  label,
+  onClick,
+  children,
 }: {
-  hunk: DiffHunk;
-  oldTokens: CodeLineWithHtml[];
-  newTokens: CodeLineWithHtml[];
-  oldLineMap: Map<number, number>;
-  newLineMap: Map<number, number>;
-  review?: DiffReviewHooks;
-  expansion?: ExpansionState;
-  fileTokens?: CodeLineWithHtml[];
+  label: string;
+  onClick: () => void;
+  children: ReactNode;
 }) {
-  // Subscribe to composer for this file — 1 subscription per hunk, not per line.
-  // When the composer targets a line in this hunk, we re-render so hasComment
-  // returns true and renderLineTrailer creates the slot.
-  review?.useComposerLine?.();
-
-  const pairs = useMemo(() => computeLinePairs(hunk.lines), [hunk]);
-  const inversePairs = useMemo(() => {
-    const inv = new Map<number, number>();
-    for (const [d, a] of pairs) inv.set(a, d);
-    return inv;
-  }, [pairs]);
-
-  // Pre-compute word diffs for each paired line
-  const wordDiffs = useMemo(() => {
-    const map = new Map<number, { oldSegs: WordSegment[]; newSegs: WordSegment[] }>();
-    for (const [delIdx, addIdx] of pairs) {
-      const delLine = hunk.lines[delIdx];
-      const addLine = hunk.lines[addIdx];
-      if (!delLine || !addLine) continue;
-      const { oldSegments, newSegments } = wordDiff(delLine.content, addLine.content);
-      map.set(delIdx, { oldSegs: oldSegments, newSegs: [] });
-      map.set(addIdx, { oldSegs: [], newSegs: newSegments });
-    }
-    return map;
-  }, [hunk, pairs]);
-
-  // Build per-line render data
-  const lineData = hunk.lines.map((line, idx) => {
-    const emphasis = wordDiffs.get(idx);
-    const segs =
-      line.kind === "del" ? emphasis?.oldSegs : line.kind === "add" ? emphasis?.newSegs : undefined;
-    const tokens =
-      line.kind === "del"
-        ? tokensForOld(line, oldTokens, oldLineMap)
-        : tokensForNew(line, newTokens, newLineMap);
-    const showEmphasis =
-      segs != null && (line.kind === "del" ? pairs.has(idx) : inversePairs.has(idx));
-    const side: "LEFT" | "RIGHT" = line.kind === "del" ? "LEFT" : "RIGHT";
-    const lineNum = side === "LEFT" ? line.oldNum : line.newNum;
-    const hasComment = lineNum != null && (review?.hasComment?.({ side, line: lineNum }) ?? false);
-    const trailer =
-      lineNum != null && review?.renderLineTrailer
-        ? review.renderLineTrailer({ side, line: lineNum })
-        : null;
-    return {
-      line,
-      idx,
-      tokens,
-      segs: showEmphasis ? segs : undefined,
-      side,
-      lineNum,
-      trailer,
-      hasComment,
-    };
-  });
-
-  // Segment: group consecutive code lines, break after any line with a trailer.
-  // Code lines go inside w-max (horizontal scroll). Trailers sit outside
-  // w-max so they take the scroll container's visible width — no overflow.
-  type Seg = { rows: typeof lineData; trailer: ReactNode };
-  const segments: Seg[] = [];
-  let buf: typeof lineData = [];
-  for (const item of lineData) {
-    buf.push(item);
-    if (item.trailer) {
-      segments.push({ rows: buf, trailer: item.trailer });
-      buf = [];
-    }
-  }
-  if (buf.length > 0) segments.push({ rows: buf, trailer: null });
-
   return (
-    <>
-      {expansion && expansion.aboveLines.length > 0 && (
-        <div className="w-max min-w-full">
-          {expansion.aboveLines.map((text, i) => {
-            const newNum = expansion.aboveStartNum + i;
-            const oldNum = expansion.aboveStartOldNum + i;
-            return (
-              <DiffRow
-                key={`exp-above-${newNum}`}
-                kind="context"
-                oldNum={oldNum}
-                newNum={newNum}
-                tokens={fileTokens?.[newNum - 1] ?? plainTokens(text)}
-                rawText={text}
-              />
-            );
-          })}
-        </div>
-      )}
-      {segments.map((seg, i) => (
-        <Fragment key={i}>
-          <div className="w-max min-w-full">
-            {seg.rows.map((r) => (
-              <DiffRow
-                key={r.idx}
-                kind={r.line.kind}
-                oldNum={r.line.oldNum}
-                newNum={r.line.newNum}
-                tokens={r.tokens}
-                rawText={r.line.content}
-                emphasis={r.segs}
-                onAddComment={review?.onAddComment}
-                commentSide={r.lineNum != null ? r.side : undefined}
-                commentLine={r.lineNum}
-                hasComment={r.hasComment}
-              />
-            ))}
-          </div>
-          {seg.trailer}
-        </Fragment>
-      ))}
-      {expansion && expansion.belowLines.length > 0 && (
-        <div className="w-max min-w-full">
-          {expansion.belowLines.map((text, i) => {
-            const newNum = expansion.belowStartNum + i;
-            const oldNum = expansion.belowStartOldNum + i;
-            return (
-              <DiffRow
-                key={`exp-below-${newNum}`}
-                kind="context"
-                oldNum={oldNum}
-                newNum={newNum}
-                tokens={fileTokens?.[newNum - 1] ?? plainTokens(text)}
-                rawText={text}
-              />
-            );
-          })}
-        </div>
-      )}
-    </>
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button type="button" variant="ghost" size="icon-xs" aria-label={label} onClick={onClick}>
+          {children}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
   );
-});
+}
 
-const DiffRow = memo(function DiffRow({
+// ── Rows ────────────────────────────────────────────────────────────────────
+
+const lineClass = (kind: DiffLine["kind"]) =>
+  kind === "add"
+    ? "diff-line-add"
+    : kind === "del"
+      ? "diff-line-del"
+      : "border-l-[3px] border-transparent";
+
+/** Important, because the tint has to beat the add/delete colors. */
+const SELECTED =
+  "bg-[color-mix(in_oklab,var(--diff-comment-border)_22%,var(--color-code-bg))]! [&_.diff-gutter]:bg-[color-mix(in_oklab,var(--diff-comment-border)_30%,var(--color-code-bg))]!";
+
+/** The line number, which is also the control that comments on the line. */
+function Gutter({
+  column,
+  commentable,
+  tabStop,
+  label,
+  sticky,
+  children,
+}: {
+  column: Column;
+  commentable: boolean;
+  tabStop: boolean;
+  label: string;
+  sticky?: boolean;
+  children: ReactNode;
+}) {
+  const className = cn(
+    "diff-gutter group/line relative flex shrink-0 select-none font-mono tabular-nums text-[var(--color-fg-faint)]",
+    sticky && "sticky left-0 z-[1] bg-[var(--color-code-bg)]",
+  );
+  if (!commentable) {
+    return (
+      <span className={className}>
+        {children}
+        <span className="w-5" />
+      </span>
+    );
+  }
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a real button would take the row's text selection and its own font
+    <span
+      role="button"
+      tabIndex={tabStop ? 0 : -1}
+      data-line-button={column}
+      aria-label={label}
+      className={cn(
+        className,
+        "cursor-pointer outline-none hover:text-foreground focus-visible:text-foreground",
+      )}
+    >
+      {children}
+      <span className="flex w-5 justify-center">
+        <span
+          aria-hidden
+          className="mt-px flex size-[18px] items-center justify-center rounded-md bg-[var(--diff-comment-border)] text-white opacity-0 group-hover/row:opacity-100 group-focus-visible/line:opacity-100"
+        >
+          <Plus className="size-3" />
+        </span>
+      </span>
+    </span>
+  );
+}
+
+const NUMBER = "w-(--line-number-width) shrink-0 px-1 text-right";
+
+const UnifiedRow = memo(function UnifiedRow({
+  index,
   kind,
   oldNum,
   newNum,
   tokens,
   rawText,
   emphasis,
-  onAddComment,
-  commentSide,
-  commentLine,
-  hasComment,
+  commentable,
+  tabStop,
+  selected,
+  wrap,
 }: {
+  index: number;
   kind: DiffLine["kind"];
   oldNum?: number;
   newNum?: number;
   tokens: CodeLineWithHtml;
   rawText: string;
   emphasis?: WordSegment[];
-  onAddComment?: DiffReviewHooks["onAddComment"];
-  commentSide?: "LEFT" | "RIGHT";
-  commentLine?: number;
-  hasComment?: boolean;
+  commentable: boolean;
+  tabStop: boolean;
+  selected: boolean;
+  wrap: boolean;
 }) {
-  const lineClass = kind === "add" ? "diff-line-add" : kind === "del" ? "diff-line-del" : undefined;
-  const canComment = !!onAddComment && commentSide != null && commentLine != null;
   return (
     <div
-      className={cn(
-        "group flex w-full items-stretch",
-        lineClass,
-        hasComment && "diff-line-comment",
-      )}
+      data-diff-row={index}
+      className={cn("group/row flex w-full items-stretch", lineClass(kind), selected && SELECTED)}
     >
-      <div className="diff-gutter flex flex-shrink-0 items-center select-none font-mono tabular-nums text-[var(--color-fg-faint)]">
-        <span className="w-10 px-1 text-right">{newNum ?? oldNum ?? ""}</span>
-        {canComment ? (
-          <button
-            type="button"
-            onClick={() => onAddComment!({ side: commentSide!, line: commentLine! })}
-            aria-label="Add comment"
-            className="flex size-[18px] items-center justify-center rounded-full bg-[var(--diff-comment-border)] text-[11px] font-semibold leading-none text-white opacity-0 transition-opacity duration-75 outline-none group-hover:opacity-100 focus-visible:opacity-100"
-          >
-            +
-          </button>
-        ) : (
-          <span className="w-[18px]" />
+      <Gutter
+        column={newNum != null ? "new" : "old"}
+        commentable={commentable}
+        tabStop={tabStop}
+        label={newNum != null ? `Comment on line ${newNum}` : `Comment on old line ${oldNum}`}
+        sticky={!wrap}
+      >
+        <span className={cn(NUMBER, "hidden @2xl/diff:block")}>{oldNum}</span>
+        <span className={NUMBER}>
+          {newNum ?? <span className="@2xl/diff:hidden">{oldNum}</span>}
+        </span>
+      </Gutter>
+      <span
+        className={cn(
+          "pr-3 pl-1",
+          wrap ? "min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]" : "whitespace-pre",
         )}
-      </div>
-      <span className="whitespace-pre pr-3">
+      >
         <RenderedLine tokens={tokens} rawText={rawText} emphasis={emphasis} />
       </span>
     </div>
   );
 });
 
-// ── Split view ──────────────────────────────────────────────────────────────
-
-const SplitHunk = memo(function SplitHunk({
-  hunk,
-  oldTokens,
-  newTokens,
-  oldLineMap,
-  newLineMap,
-  review,
-  expansion,
-  fileTokens,
-}: {
-  hunk: DiffHunk;
-  oldTokens: CodeLineWithHtml[];
-  newTokens: CodeLineWithHtml[];
-  oldLineMap: Map<number, number>;
-  newLineMap: Map<number, number>;
-  review?: DiffReviewHooks;
-  expansion?: ExpansionState;
-  fileTokens?: CodeLineWithHtml[];
-}) {
-  review?.useComposerLine?.();
-
-  const pairs = useMemo(() => computeLinePairs(hunk.lines), [hunk]);
-  const inversePairs = useMemo(() => {
-    const inv = new Map<number, number>();
-    for (const [d, a] of pairs) inv.set(a, d);
-    return inv;
-  }, [pairs]);
-
-  const wordDiffs = useMemo(() => {
-    const map = new Map<number, WordSegment[]>();
-    for (const [delIdx, addIdx] of pairs) {
-      const delLine = hunk.lines[delIdx];
-      const addLine = hunk.lines[addIdx];
-      if (!delLine || !addLine) continue;
-      const { oldSegments, newSegments } = wordDiff(delLine.content, addLine.content);
-      map.set(delIdx, oldSegments);
-      map.set(addIdx, newSegments);
-    }
-    return map;
-  }, [hunk, pairs]);
-
-  type SplitRow = {
-    left?: { idx: number; line: DiffLine };
-    right?: { idx: number; line: DiffLine };
-  };
-  const rows = useMemo<SplitRow[]>(() => {
-    const out: SplitRow[] = [];
-    let i = 0;
-    while (i < hunk.lines.length) {
-      const line = hunk.lines[i];
-      if (!line) {
-        i++;
-        continue;
-      }
-
-      if (line.kind === "context") {
-        out.push({ left: { idx: i, line }, right: { idx: i, line } });
-        i++;
-        continue;
-      }
-
-      // Collect consecutive del/add block
-      const delStart = i;
-      while (i < hunk.lines.length && hunk.lines[i]?.kind === "del") i++;
-      const delEnd = i;
-      while (i < hunk.lines.length && hunk.lines[i]?.kind === "add") i++;
-      const addEnd = i;
-
-      const delCount = delEnd - delStart;
-      const addCount = addEnd - delEnd;
-      const max = Math.max(delCount, addCount);
-
-      for (let k = 0; k < max; k++) {
-        const leftIdx = delStart + k;
-        const rightIdx = delEnd + k;
-        const leftLine = k < delCount ? hunk.lines[leftIdx] : undefined;
-        const rightLine = k < addCount ? hunk.lines[rightIdx] : undefined;
-        out.push({
-          left: leftLine ? { idx: leftIdx, line: leftLine } : undefined,
-          right: rightLine ? { idx: rightIdx, line: rightLine } : undefined,
-        });
-      }
-    }
-    return out;
-  }, [hunk]);
-
-  // Pre-compute per-row data + trailers
-  const rowData = rows.map((row) => {
-    const leftTokens = row.left ? tokensForOld(row.left.line, oldTokens, oldLineMap) : EMPTY_LINE;
-    const rightTokens = row.right
-      ? tokensForNew(row.right.line, newTokens, newLineMap)
-      : EMPTY_LINE;
-    const leftEmphasis =
-      row.left && row.left.line.kind === "del" && pairs.has(row.left.idx)
-        ? wordDiffs.get(row.left.idx)
-        : undefined;
-    const rightEmphasis =
-      row.right && row.right.line.kind === "add" && inversePairs.has(row.right.idx)
-        ? wordDiffs.get(row.right.idx)
-        : undefined;
-    const leftTrailer =
-      row.left?.line.oldNum != null && review?.renderLineTrailer
-        ? review.renderLineTrailer({ side: "LEFT", line: row.left.line.oldNum })
-        : null;
-    const rightTrailer =
-      row.right?.line.newNum != null && review?.renderLineTrailer
-        ? review.renderLineTrailer({ side: "RIGHT", line: row.right.line.newNum })
-        : null;
-    return {
-      ...row,
-      leftTokens,
-      rightTokens,
-      leftEmphasis,
-      rightEmphasis,
-      leftTrailer,
-      rightTrailer,
-    };
-  });
-
-  // Segment: group rows, break after any row with a trailer.
-  // Each code segment = two-column grid with flush lines.
-  // Trailers sit between segments in their own grid — both sides get equal height.
-  type Seg = { rows: typeof rowData; leftTrailer: ReactNode; rightTrailer: ReactNode };
-  const segments: Seg[] = [];
-  let buf: typeof rowData = [];
-  for (const rd of rowData) {
-    buf.push(rd);
-    if (rd.leftTrailer || rd.rightTrailer) {
-      segments.push({ rows: buf, leftTrailer: rd.leftTrailer, rightTrailer: rd.rightTrailer });
-      buf = [];
-    }
-  }
-  if (buf.length > 0) segments.push({ rows: buf, leftTrailer: null, rightTrailer: null });
-
-  // Build expansion rows (above + below). Context lines render identically
-  // on both sides — same content, same line numbers offset.
-  const expansionRows = expansion
-    ? {
-        above: expansion.aboveLines.map((text, i) => ({
-          text,
-          oldNum: expansion.aboveStartOldNum + i,
-          newNum: expansion.aboveStartNum + i,
-          tokens: fileTokens?.[expansion.aboveStartNum + i - 1] ?? plainTokens(text),
-        })),
-        below: expansion.belowLines.map((text, i) => ({
-          text,
-          oldNum: expansion.belowStartOldNum + i,
-          newNum: expansion.belowStartNum + i,
-          tokens: fileTokens?.[expansion.belowStartNum + i - 1] ?? plainTokens(text),
-        })),
-      }
-    : { above: [], below: [] };
-
-  return (
-    <>
-      {expansionRows.above.length > 0 && (
-        <div className="grid grid-cols-2">
-          <div className="min-w-0 overflow-hidden">
-            {expansionRows.above.map((r) => (
-              <SplitRow
-                key={`exp-above-old-${r.newNum}`}
-                side="old"
-                kind="context"
-                num={r.oldNum}
-                tokens={r.tokens}
-                rawText={r.text}
-              />
-            ))}
-          </div>
-          <div className="min-w-0 overflow-hidden border-l border-border">
-            {expansionRows.above.map((r) => (
-              <SplitRow
-                key={`exp-above-new-${r.newNum}`}
-                side="new"
-                kind="context"
-                num={r.newNum}
-                tokens={r.tokens}
-                rawText={r.text}
-              />
-            ))}
-          </div>
-        </div>
-      )}
-      {segments.map((seg, sIdx) => (
-        <Fragment key={sIdx}>
-          <div className="grid grid-cols-2">
-            <div className="min-w-0 overflow-hidden">
-              {seg.rows.map((r, rIdx) =>
-                r.left ? (
-                  <SplitRow
-                    key={rIdx}
-                    side="old"
-                    kind={r.left.line.kind}
-                    num={r.left.line.oldNum}
-                    tokens={r.leftTokens}
-                    rawText={r.left.line.content}
-                    emphasis={r.leftEmphasis}
-                    onAddComment={review?.onAddComment}
-                    hasComment={
-                      r.left.line.oldNum != null &&
-                      (review?.hasComment?.({ side: "LEFT", line: r.left.line.oldNum }) ?? false)
-                    }
-                  />
-                ) : (
-                  <NopArea key={rIdx} />
-                ),
-              )}
-            </div>
-            <div className="min-w-0 overflow-hidden border-l border-border">
-              {seg.rows.map((r, rIdx) =>
-                r.right ? (
-                  <SplitRow
-                    key={rIdx}
-                    side="new"
-                    kind={r.right.line.kind}
-                    num={r.right.line.newNum}
-                    tokens={r.rightTokens}
-                    rawText={r.right.line.content}
-                    emphasis={r.rightEmphasis}
-                    onAddComment={review?.onAddComment}
-                    hasComment={
-                      r.right.line.newNum != null &&
-                      (review?.hasComment?.({ side: "RIGHT", line: r.right.line.newNum }) ?? false)
-                    }
-                  />
-                ) : (
-                  <NopArea key={rIdx} />
-                ),
-              )}
-            </div>
-          </div>
-          {(seg.leftTrailer || seg.rightTrailer) && (
-            <div className="grid grid-cols-2">
-              <div className="min-w-0">
-                {seg.leftTrailer ?? <div className="diff-split-spacer" />}
-              </div>
-              <div className="min-w-0 border-l border-border">
-                {seg.rightTrailer ?? <div className="diff-split-spacer" />}
-              </div>
-            </div>
-          )}
-        </Fragment>
-      ))}
-      {expansionRows.below.length > 0 && (
-        <div className="grid grid-cols-2">
-          <div className="min-w-0 overflow-hidden">
-            {expansionRows.below.map((r) => (
-              <SplitRow
-                key={`exp-below-old-${r.newNum}`}
-                side="old"
-                kind="context"
-                num={r.oldNum}
-                tokens={r.tokens}
-                rawText={r.text}
-              />
-            ))}
-          </div>
-          <div className="min-w-0 overflow-hidden border-l border-border">
-            {expansionRows.below.map((r) => (
-              <SplitRow
-                key={`exp-below-new-${r.newNum}`}
-                side="new"
-                kind="context"
-                num={r.newNum}
-                tokens={r.tokens}
-                rawText={r.text}
-              />
-            ))}
-          </div>
-        </div>
-      )}
-    </>
-  );
-});
-
-const SplitRow = memo(function SplitRow({
-  side: splitSide,
+const SplitCell = memo(function SplitCell({
+  column,
   kind,
   num,
   tokens,
   rawText,
   emphasis,
-  onAddComment,
-  hasComment,
+  commentable,
+  tabStop,
+  selected,
 }: {
-  side: "old" | "new";
+  column: Column;
   kind: DiffLine["kind"];
   num?: number;
   tokens: CodeLineWithHtml;
   rawText: string;
   emphasis?: WordSegment[];
-  onAddComment?: DiffReviewHooks["onAddComment"];
-  hasComment?: boolean;
+  commentable: boolean;
+  tabStop: boolean;
+  selected: boolean;
 }) {
-  const lineClass = kind === "add" ? "diff-line-add" : kind === "del" ? "diff-line-del" : undefined;
-  const commentSide: "LEFT" | "RIGHT" = splitSide === "old" ? "LEFT" : "RIGHT";
-  const canComment = !!onAddComment && num != null;
   return (
     <div
+      data-half={column}
       className={cn(
-        "group flex w-full items-stretch",
-        lineClass,
-        hasComment && "diff-line-comment",
+        "group/row flex min-w-0 items-stretch",
+        lineClass(kind),
+        // The change bar takes the left border, so the divider is a shadow line.
+        column === "new" && "shadow-[-1px_0_0_var(--color-border)]",
+        selected && SELECTED,
       )}
     >
-      <span className="diff-gutter flex flex-shrink-0 items-center select-none font-mono tabular-nums text-[var(--color-fg-faint)]">
-        <span className="w-10 px-1 text-right">{num ?? ""}</span>
-        {canComment ? (
-          <button
-            type="button"
-            onClick={() => onAddComment!({ side: commentSide, line: num! })}
-            aria-label="Add comment"
-            className="flex size-[18px] items-center justify-center rounded-full bg-[var(--diff-comment-border)] text-[11px] font-semibold leading-none text-white opacity-0 transition-opacity duration-75 outline-none group-hover:opacity-100 focus-visible:opacity-100"
-          >
-            +
-          </button>
-        ) : (
-          <span className="w-[18px]" />
-        )}
-      </span>
-      <span className="min-w-0 flex-1 whitespace-pre-wrap break-all pr-3">
+      <Gutter
+        column={column}
+        commentable={commentable}
+        tabStop={tabStop}
+        label={column === "new" ? `Comment on line ${num}` : `Comment on old line ${num}`}
+      >
+        <span className={NUMBER}>{num}</span>
+      </Gutter>
+      <span className="min-w-0 flex-1 whitespace-pre-wrap pr-3 pl-1 [overflow-wrap:anywhere]">
         <RenderedLine tokens={tokens} rawText={rawText} emphasis={emphasis} />
       </span>
     </div>
   );
 });
 
-function NopArea() {
+/** The side of a split row with no line of its own. */
+function EmptyCell({ column }: { column: Column }) {
   return (
     <div
-      className="h-[20px]"
-      style={{
-        backgroundImage: `url("data:image/svg+xml,%3Csvg width='10' height='10' xmlns='http://www.w3.org/2000/svg'%3E%3Cline x1='0' y1='10' x2='10' y2='0' stroke='white' stroke-opacity='0.1' stroke-width='1'/%3E%3C/svg%3E")`,
-        backgroundSize: "10px 10px",
-        backgroundPosition: "0 var(--nop-offset, 0px)",
-        backgroundColor: "color-mix(in oklab, var(--color-fg) 4%, var(--color-bg))",
-      }}
-    ></div>
+      data-half={column}
+      className={cn(
+        "min-h-5 bg-[color-mix(in_oklab,var(--color-fg)_4%,var(--color-code-bg))]",
+        column === "new" && "shadow-[-1px_0_0_var(--color-border)]",
+      )}
+    />
   );
+}
+
+/** Changed words of each paired delete/add line. */
+function wordDiffs(hunks: DiffHunk[]): Map<DiffLine, WordSegment[]> {
+  const out = new Map<DiffLine, WordSegment[]>();
+  for (const hunk of hunks) {
+    for (const [delIdx, addIdx] of computeLinePairs(hunk.lines)) {
+      const del = hunk.lines[delIdx];
+      const add = hunk.lines[addIdx];
+      if (!del || !add) continue;
+      if (Math.max(del.content.length, add.content.length) > MAX_WORD_DIFF_LENGTH) continue;
+      const { oldSegments, newSegments } = wordDiff(del.content, add.content);
+      out.set(del, oldSegments);
+      out.set(add, newSegments);
+    }
+  }
+  return out;
 }
 
 // ── Line renderer: Shiki tokens with optional word-level emphasis overlay ──
@@ -914,7 +968,7 @@ const RenderedLine = memo(function RenderedLine({
   // creating React elements per token (the #1 perf bottleneck for large
   // diffs). A 200-line file goes from ~1000 React elements to ~200.
   if (!emphasis || emphasis.length === 0) {
-    // eslint-disable-next-line react/no-danger
+    // biome-ignore lint/security/noDangerouslySetInnerHtml: our own tokens, with their text escaped.
     return <span dangerouslySetInnerHTML={{ __html: tokens.html }} />;
   }
 
@@ -924,6 +978,7 @@ const RenderedLine = memo(function RenderedLine({
   return (
     <>
       {pieces.map((p, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: a line's pieces are positional.
         <TokenSpan key={i} token={p.token} emphasis={p.emphasis} />
       ))}
     </>
@@ -941,7 +996,6 @@ function TokenSpan({ token, emphasis }: { token: CodeToken; emphasis?: boolean }
   );
 }
 
-const EMPTY_LINE: CodeLineWithHtml = { tokens: [], html: "" };
 const EMPTY_STYLE: React.CSSProperties = {};
 const FONT_STYLE_CACHE = new Map<number, React.CSSProperties>();
 
@@ -1084,21 +1138,4 @@ function plainTokens(content: string): CodeLineWithHtml {
       (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] ?? c,
     ),
   };
-}
-
-// ── Skeleton ────────────────────────────────────────────────────────────────
-
-function DiffSkeleton() {
-  return (
-    <SkeletonGroup label="Loading diff" className="overflow-hidden rounded-md border border-border bg-muted">
-      <div className="border-b border-border bg-muted px-3 py-1.5">
-        <Skeleton className="h-3 w-48" />
-      </div>
-      <div className="skeleton-fade flex flex-col gap-1 p-3">
-        {Array.from({ length: 10 }).map((_, i) => (
-          <Skeleton key={i} className="h-4" style={{ width: `${50 + ((i * 17) % 40)}%` }} />
-        ))}
-      </div>
-    </SkeletonGroup>
-  );
 }

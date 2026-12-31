@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
 import { type BundledLanguage, bundledLanguages, codeToTokens, isSpecialLang } from "shiki";
 import { appSyntaxTheme } from "./appTheme";
 import type { CodeLineWithHtml } from "./types";
@@ -112,5 +113,10 @@ async function tokenizeCode(
 }
 
 export function useCodeTokens(code: string, lang: string, chunkStarts?: readonly number[]) {
-  return useQuery(codeTokenChunksQueryOptions(code, lang, chunkStarts));
+  // Building the options reads the whole source, so not on every render.
+  const options = useMemo(
+    () => codeTokenChunksQueryOptions(code, lang, chunkStarts),
+    [code, lang, chunkStarts],
+  );
+  return useQuery(options);
 }

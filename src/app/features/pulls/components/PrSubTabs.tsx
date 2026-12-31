@@ -19,7 +19,7 @@ export type PrSubTabsProps = {
   };
 };
 
-export type PrSubTabKey = "conversation" | "commits" | "checks";
+export type PrSubTabKey = "conversation" | "commits" | "checks" | "files";
 
 export function getActivePrSubTab(
   pathname: string,
@@ -30,6 +30,8 @@ export function getActivePrSubTab(
   const base = `/${owner}/${repo}/pull/${number}`;
   if (pathname === `${base}/commits` || pathname.startsWith(`${base}/commits/`)) return "commits";
   if (pathname === `${base}/checks` || pathname.startsWith(`${base}/checks/`)) return "checks";
+  const review = `/${owner}/${repo}/pr/${number}`;
+  if (pathname === review || pathname.startsWith(`${review}/`)) return "files";
   if (pathname === base || pathname === `${base}/`) return "conversation";
   return null;
 }
@@ -91,7 +93,7 @@ export function PrSubTabs({ owner, repo, number, counts, changeStats }: PrSubTab
       }))}
       end={
         changeStats ? (
-          <span className="hidden @2xl/pane:flex">
+          <span className="hidden @3xl/pane:flex">
             <ChangeStatsBadge additions={changeStats.additions} deletions={changeStats.deletions} />
           </span>
         ) : undefined

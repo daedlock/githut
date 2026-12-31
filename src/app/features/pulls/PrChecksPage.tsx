@@ -1,19 +1,41 @@
-import type { LucideIcon } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { ChevronRight, ListChecks, RotateCw } from "lucide-react";
+import { useMemo, useState } from "react";
+import { toast } from "sonner";
+import { GithubMarkdown } from "@/app/components/GithubMarkdown";
+import { EmptyState, ErrorState } from "@/app/components/PageState";
+import { Button } from "@/app/components/ui/button";
 import {
-  AlertCircle,
-  CheckCircle2,
-  Circle,
-  CircleDot,
-  Clock,
-  ExternalLink,
-  MinusCircle,
-  XCircle,
-} from "lucide-react";
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/app/components/ui/collapsible";
 import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
-import type { CheckRun } from "@/app/features/pulls/hooks";
-import { useFullPr, usePrChecks } from "@/app/features/pulls/hooks";
+import { useActionsAccess, useJob, useJobAnnotations } from "@/app/features/actions/hooks";
+import { annotationFile, failedStep } from "@/app/features/actions/lib/failure";
+import { type RunCommand, useRunCommand } from "@/app/features/actions/mutations";
+import { CheckGlyph } from "@/app/features/pulls/components/CheckGlyph";
+import { CheckRunRow, MissingCheckRow, StatusRow } from "@/app/features/pulls/components/CheckRow";
+import {
+  type CheckRun,
+  pullsKeys,
+  toastFailure,
+  useFullPr,
+  usePrChecks,
+} from "@/app/features/pulls/hooks";
+import { type CheckGroup, groupChecks } from "@/app/features/pulls/lib/checkGroups";
+import { actionsRunFromUrl } from "@/app/features/pulls/lib/checkLinks";
+import {
+  type CheckBucket,
+  checkRunBucket,
+  summaryCounts,
+  summaryState,
+  summaryTitle,
+} from "@/app/features/pulls/lib/checkSummary";
+import type { PullRequest } from "@/app/features/pulls/schemas";
+import { useMergeState } from "@/app/features/pulls/useMergeState";
 import { cn } from "@/app/lib/cn";
-import { formatRelativeTime } from "@/app/lib/time";
 
 export type PrChecksPageProps = {
   owner: string;
@@ -23,278 +45,480 @@ export type PrChecksPageProps = {
 
 export function PrChecksPage({ owner, repo, number }: PrChecksPageProps) {
   const prQuery = useFullPr(owner, repo, number);
-  const checksQuery = usePrChecks(owner, repo, prQuery.data?.head.sha);
-
-  if (prQuery.isError && !prQuery.data) {
-    return <StateRow tone="danger" text="Could not load this pull request." />;
-  }
-  if (checksQuery.isError) {
-    return <StateRow tone="danger" text="Could not load checks for this PR." />;
-  }
-
-  if (prQuery.isPending || checksQuery.isPending) return <ChecksSkeleton />;
-
-  const data = checksQuery.data;
-  if (!data) return <StateRow tone="muted" text="No checks have reported yet." />;
-
-  const { checkRuns, combined } = data;
-  const total = checkRuns.length + combined.statuses.length;
-  if (total === 0) {
-    return <StateRow tone="muted" text="No checks have reported yet." />;
-  }
-
-  const rollup = summarize(checkRuns, combined.state, combined.statuses.length);
-
-  return (
-    <div className="flex flex-col gap-3">
-      {/* Rollup */}
-      <div className={cn("flex items-center gap-3 rounded-lg px-4 py-3", rollup.bg)}>
-        <rollup.Icon className={cn("size-5 shrink-0", rollup.tone)} aria-hidden />
-        <div>
-          <p className="text-body font-medium text-foreground">{rollup.headline}</p>
-          <p className="text-caption text-muted-foreground">{rollup.detail}</p>
-        </div>
-      </div>
-
-      {/* Check runs */}
-      {checkRuns.length > 0 && (
-        <div className="flex flex-col gap-1">
-          {checkRuns.map((run) => (
-            <CheckRunRow key={run.id} run={run} />
-          ))}
-        </div>
-      )}
-
-      {/* Combined statuses (legacy) */}
-      {combined.statuses.length > 0 && (
-        <div className="flex flex-col gap-1">
-          {combined.statuses.map((s) => {
-            const icon = iconForState(s.state);
-            return (
-              <div
-                key={s.id}
-                className="flex items-start gap-3 px-3 py-2.5 transition-colors hover:bg-muted rounded-lg"
-              >
-                <icon.Icon
-                  className={cn("mt-0.5 size-4 shrink-0", icon.tone)}
-                  aria-hidden
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="text-body font-[475] text-foreground truncate">
-                    {s.context}
-                  </div>
-                  {s.description && (
-                    <div className="mt-0.5 text-caption text-muted-foreground truncate">
-                      {s.description}
-                    </div>
-                  )}
-                  <div className="mt-0.5 text-micro text-[var(--color-fg-faint)]">
-                    {formatRelativeTime(s.updated_at)}
-                  </div>
-                </div>
-                {s.target_url && (
-                  <a
-                    href={s.target_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={cn(
-                      "shrink-0 inline-flex items-center gap-1 rounded-sm px-2 py-1",
-                      "text-caption text-muted-foreground outline-none transition-colors",
-                      "hover:bg-muted hover:text-foreground",
-                      "focus-visible:ring-1 focus-visible:ring-ring",
-                    )}
-                  >
-                    Details
-                    <ExternalLink className="size-3" aria-hidden />
-                  </a>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function CheckRunRow({ run }: { run: CheckRun }) {
-  const icon = iconForCheckRun(run);
-  const url = run.html_url ?? run.details_url ?? undefined;
-  const appName = run.app?.name;
-
-  return (
-    <div className="flex items-start gap-3 px-3 py-2.5 transition-colors hover:bg-muted rounded-lg">
-      <icon.Icon className={cn("mt-0.5 size-4 shrink-0", icon.tone)} aria-hidden />
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className="text-body font-[475] text-foreground truncate">
-            {run.name}
-          </span>
-          {appName && (
-            <span className="rounded bg-muted px-1.5 text-micro text-muted-foreground">
-              {appName}
-            </span>
-          )}
-        </div>
-        {run.output?.title && (
-          <div className="mt-0.5 text-caption text-muted-foreground truncate">
-            {run.output.title}
-          </div>
-        )}
-        {run.completed_at ? (
-          <div className="mt-0.5 text-micro text-[var(--color-fg-faint)]">
-            {formatRelativeTime(run.completed_at)}
-          </div>
-        ) : run.started_at ? (
-          <div className="mt-0.5 text-micro text-[var(--color-fg-faint)]">
-            Running since {formatRelativeTime(run.started_at)}
-          </div>
-        ) : null}
-      </div>
-      {url && (
-        <a
-          href={url}
-          target="_blank"
-          rel="noopener noreferrer"
-          className={cn(
-            "shrink-0 inline-flex items-center gap-1 rounded-sm px-2 py-1",
-            "text-caption text-muted-foreground outline-none transition-colors",
-            "hover:bg-muted hover:text-foreground",
-            "focus-visible:ring-1 focus-visible:ring-ring",
-          )}
-        >
-          Details
-          <ExternalLink className="size-3" aria-hidden />
-        </a>
-      )}
-    </div>
-  );
-}
-
-// ─── Icon mappings ─────────────────────────────────────────────────────────
-
-function iconForCheckRun(run: CheckRun): { Icon: LucideIcon; tone: string } {
-  if (run.status !== "completed") {
-    return { Icon: Clock, tone: "text-[var(--color-warning)]" };
-  }
-  switch (run.conclusion) {
-    case "success":
-      return { Icon: CheckCircle2, tone: "text-[var(--color-success)]" };
-    case "failure":
-    case "timed_out":
-      return { Icon: XCircle, tone: "text-[var(--color-danger)]" };
-    case "action_required":
-      return { Icon: AlertCircle, tone: "text-[var(--color-warning)]" };
-    case "cancelled":
-    case "skipped":
-      return { Icon: MinusCircle, tone: "text-[var(--color-fg-faint)]" };
-    case "neutral":
-    case "stale":
-    default:
-      return { Icon: Circle, tone: "text-[var(--color-fg-faint)]" };
-  }
-}
-
-function iconForState(state: "pending" | "success" | "failure" | "error"): {
-  Icon: LucideIcon;
-  tone: string;
-} {
-  switch (state) {
-    case "success":
-      return { Icon: CheckCircle2, tone: "text-[var(--color-success)]" };
-    case "failure":
-    case "error":
-      return { Icon: XCircle, tone: "text-[var(--color-danger)]" };
-    case "pending":
-    default:
-      return { Icon: Clock, tone: "text-[var(--color-warning)]" };
-  }
-}
-
-function summarize(
-  runs: CheckRun[],
-  combined: "pending" | "success" | "failure" | "error",
-  combinedCount: number,
-) {
-  let passing = 0;
-  let failing = 0;
-  let pending = 0;
-  for (const r of runs) {
-    if (r.status !== "completed") {
-      pending++;
-    } else if (r.conclusion === "success" || r.conclusion === "skipped") {
-      passing++;
-    } else if (r.conclusion === "failure" || r.conclusion === "timed_out") {
-      failing++;
-    }
-  }
-  if (combinedCount > 0) {
-    if (combined === "success") passing++;
-    else if (combined === "failure" || combined === "error") failing++;
-    else pending++;
-  }
-
-  if (failing > 0) {
-    return {
-      Icon: XCircle,
-      tone: "text-[var(--color-danger)]",
-      bg: "bg-[color-mix(in_oklab,var(--color-danger)_8%,var(--color-bg-subtle))]",
-      headline: `${failing} failing ${failing === 1 ? "check" : "checks"}`,
-      detail: `${passing} passing · ${pending} pending`,
-    };
-  }
-  if (pending > 0) {
-    return {
-      Icon: CircleDot,
-      tone: "text-[var(--color-warning)]",
-      bg: "bg-[color-mix(in_oklab,var(--color-warning)_8%,var(--color-bg-subtle))]",
-      headline: `${pending} pending ${pending === 1 ? "check" : "checks"}`,
-      detail: `${passing} passing · ${failing} failing`,
-    };
-  }
-  return {
-    Icon: CheckCircle2,
-    tone: "text-[var(--color-success)]",
-    bg: "bg-[color-mix(in_oklab,var(--color-success)_8%,var(--color-bg-subtle))]",
-    headline: passing > 0 ? "All checks passed" : "No checks",
-    detail: passing > 0 ? `${passing} successful` : "",
-  };
-}
-
-function StateRow({
-  tone,
-  text,
-}: {
-  tone: "muted" | "danger";
-  text: string;
-}) {
-  const Icon = tone === "danger" ? AlertCircle : CircleDot;
-  return (
-    <div className="flex flex-col items-center gap-2 py-10 text-center">
-      <Icon
-        className={cn(
-          "size-5",
-          tone === "danger" ? "text-destructive" : "text-[var(--color-fg-faint)]",
-        )}
+  if (prQuery.data) return <Checks owner={owner} repo={repo} pr={prQuery.data} />;
+  if (prQuery.isError)
+    return (
+      <ErrorState
+        title="Couldn't load this pull request"
+        error={prQuery.error}
+        onRetry={() => void prQuery.refetch()}
       />
-      <p className="text-body text-muted-foreground">{text}</p>
+    );
+  return <ChecksSkeleton />;
+}
+
+const TINT: Partial<Record<CheckBucket, string>> = {
+  passing: "var(--color-success)",
+  failing: "var(--color-danger)",
+  pending: "var(--color-warning)",
+};
+
+function Checks({ owner, repo, pr }: { owner: string; repo: string; pr: PullRequest }) {
+  const sha = pr.head.sha;
+  const checksQuery = usePrChecks(owner, repo, sha);
+  const { checks } = useMergeState(owner, repo, pr);
+  const { data } = checksQuery;
+  const groups = useMemo(() => (data ? groupChecks(data.checkRuns) : []), [data]);
+
+  if (!data) {
+    if (checksQuery.isError)
+      return (
+        <ErrorState
+          title="Couldn't load the checks"
+          error={checksQuery.error}
+          onRetry={() => void checksQuery.refetch()}
+        />
+      );
+    return <ChecksSkeleton />;
+  }
+
+  // Requirements only bind while there is something left to merge.
+  const missing = pr.state === "open" ? checks.missingRequired : [];
+  const { statuses } = data.combined;
+  if (groups.length === 0 && statuses.length === 0 && missing.length === 0)
+    return (
+      <EmptyState
+        icon={ListChecks}
+        title="No checks"
+        description="Nothing has run on the latest commit. Workflows and other services report here."
+      />
+    );
+
+  const state = summaryState(checks.all) ?? "pending";
+  const tint = TINT[state];
+  return (
+    <div className="flex flex-col gap-6">
+      <div
+        className={cn(
+          "flex items-center gap-3 rounded-lg border px-4 py-3",
+          !tint && "border-border",
+        )}
+        style={
+          tint
+            ? {
+                borderColor: `color-mix(in oklab, ${tint} 40%, var(--color-border))`,
+                background: `color-mix(in oklab, ${tint} 6%, var(--color-bg))`,
+              }
+            : undefined
+        }
+      >
+        <CheckGlyph bucket={state} className="size-5" />
+        <div className="min-w-0 flex-1">
+          <p className="text-body font-medium">
+            {checks.all.total === 0 ? "Waiting for checks" : summaryTitle(checks.all)}
+          </p>
+          <p className="text-caption text-muted-foreground">
+            {[
+              // A passing title already has every count in it.
+              state !== "passing" && summaryCounts(checks.all),
+              missing.length > 0 && `${missing.length} not reported yet`,
+            ]
+              .filter(Boolean)
+              .join(", ")}
+            {state === "passing" && missing.length === 0 && (
+              <>
+                On the latest commit, <span className="font-mono">{sha.slice(0, 7)}</span>
+              </>
+            )}
+          </p>
+        </div>
+      </div>
+
+      {missing.length > 0 && (
+        <Section title="Not reported yet" note="This branch can't merge without them">
+          {missing.map((name) => (
+            <MissingCheckRow key={name} name={name} lead={LEAD_SPACE} />
+          ))}
+        </Section>
+      )}
+
+      {groups.map((group) => (
+        <WorkflowSection
+          key={group.key}
+          group={group}
+          owner={owner}
+          repo={repo}
+          sha={sha}
+          requiredNames={checks.requiredNames}
+        />
+      ))}
+
+      {statuses.length > 0 && (
+        <Section title="Other services">
+          {statuses.map((status) => (
+            <StatusRow
+              key={status.id}
+              status={status}
+              required={checks.requiredNames.has(status.context)}
+              lead={LEAD_SPACE}
+            />
+          ))}
+        </Section>
+      )}
+    </div>
+  );
+}
+
+/** Keeps rows that have nothing to expand in line with those that do. */
+const LEAD_SPACE = <span className="size-6 shrink-0" />;
+
+function Section({
+  title,
+  note,
+  end,
+  children,
+}: {
+  title: React.ReactNode;
+  note?: string;
+  end?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="overflow-hidden rounded-lg border border-border">
+      <div className="flex min-h-10 items-center gap-2 border-b border-border bg-muted/50 px-4 py-1.5">
+        <h2 className="min-w-0 truncate text-ui font-medium">{title}</h2>
+        {note && (
+          <span className="min-w-0 truncate text-caption text-muted-foreground">{note}</span>
+        )}
+        {end && <div className="ml-auto flex shrink-0 items-center gap-1">{end}</div>}
+      </div>
+      <div className="flex flex-col divide-y divide-border">{children}</div>
+    </section>
+  );
+}
+
+function WorkflowSection({
+  group,
+  owner,
+  repo,
+  sha,
+  requiredNames,
+}: {
+  group: CheckGroup;
+  owner: string;
+  repo: string;
+  sha: string;
+  requiredNames: ReadonlySet<string>;
+}) {
+  const { runId } = group;
+  return (
+    <Section
+      title={
+        runId ? (
+          <Link
+            to="/$owner/$repo/actions/runs/$runId"
+            params={{ owner, repo, runId: String(runId) }}
+            search={{}}
+            className="hover:underline"
+          >
+            {group.name}
+          </Link>
+        ) : (
+          group.name
+        )
+      }
+      note={group.event}
+      end={
+        runId && <RerunButtons owner={owner} repo={repo} sha={sha} runId={runId} group={group} />
+      }
+    >
+      {group.runs.map((run) => (
+        <ExpandableRun
+          key={run.id}
+          owner={owner}
+          repo={repo}
+          sha={sha}
+          run={run}
+          required={requiredNames.has(run.name)}
+        />
+      ))}
+    </Section>
+  );
+}
+
+/** Reports what `useRunCommand` leaves to its caller, and refreshes this page's checks. */
+function useRerun(owner: string, repo: string, sha: string, runId: number) {
+  const queryClient = useQueryClient();
+  const command = useRunCommand(owner, repo, runId);
+  const run = (what: RunCommand, done: string) =>
+    command.mutate(what, {
+      onSuccess: () => {
+        toast.success(done);
+        void queryClient.invalidateQueries({ queryKey: pullsKeys.checks(owner, repo, sha) });
+      },
+      onError: (error) => toastFailure("Couldn't start it again", error),
+    });
+  return { run, pending: command.isPending };
+}
+
+function RerunButtons({
+  owner,
+  repo,
+  sha,
+  runId,
+  group,
+}: {
+  owner: string;
+  repo: string;
+  sha: string;
+  runId: number;
+  group: CheckGroup;
+}) {
+  const { canWrite, reason } = useActionsAccess(owner, repo);
+  const { run, pending } = useRerun(owner, repo, sha, runId);
+  // GitHub refuses to rerun a workflow that is still going.
+  if (group.running) return null;
+  const disabled = !canWrite || pending;
+  return (
+    <>
+      {group.failed && (
+        <Button
+          variant="outline"
+          size="xs"
+          disabled={disabled}
+          title={reason}
+          onClick={() => run({ kind: "rerun-failed" }, "Rerunning the failed jobs")}
+        >
+          <RotateCw data-icon="inline-start" />
+          Rerun failed
+        </Button>
+      )}
+      <Button
+        variant="ghost"
+        size="xs"
+        disabled={disabled}
+        title={reason}
+        onClick={() => run({ kind: "rerun" }, `Rerunning ${group.name}`)}
+      >
+        {!group.failed && <RotateCw data-icon="inline-start" />}
+        Rerun all
+      </Button>
+    </>
+  );
+}
+
+function ExpandableRun({
+  owner,
+  repo,
+  sha,
+  run,
+  required,
+}: {
+  owner: string;
+  repo: string;
+  sha: string;
+  run: CheckRun;
+  required: boolean;
+}) {
+  const failing = checkRunBucket(run) === "failing";
+  const [open, setOpen] = useState(failing);
+  const target = actionsRunFromUrl(run.html_url ?? run.details_url, owner, repo);
+  const annotations = run.output?.annotations_count ?? 0;
+  const hasMore =
+    annotations > 0 || !!run.output?.summary || !!run.output?.text || (failing && !!target?.jobId);
+  if (!hasMore)
+    return (
+      <CheckRunRow owner={owner} repo={repo} run={run} required={required} lead={LEAD_SPACE} />
+    );
+  return (
+    <Collapsible open={open} onOpenChange={setOpen}>
+      <CheckRunRow
+        owner={owner}
+        repo={repo}
+        run={run}
+        required={required}
+        lead={
+          <CollapsibleTrigger asChild>
+            <Button variant="ghost" size="icon-xs" aria-label={`Details of ${run.name}`}>
+              <ChevronRight className={cn("transition-transform", open && "rotate-90")} />
+            </Button>
+          </CollapsibleTrigger>
+        }
+      />
+      <CollapsibleContent>
+        <RunDetails owner={owner} repo={repo} sha={sha} run={run} target={target} />
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+function RunDetails({
+  owner,
+  repo,
+  sha,
+  run,
+  target,
+}: {
+  owner: string;
+  repo: string;
+  sha: string;
+  run: CheckRun;
+  target: ReturnType<typeof actionsRunFromUrl>;
+}) {
+  const count = run.output?.annotations_count ?? 0;
+  const annotations = useJobAnnotations(owner, repo, run.id, count > 0);
+  const repoContext = useMemo(() => ({ owner, repo }), [owner, repo]);
+  const failing = checkRunBucket(run) === "failing";
+  return (
+    <div className="flex flex-col gap-4 border-t border-border bg-muted/30 py-3 pr-4 pl-12 @max-sm/pane:pl-4">
+      {failing && target?.jobId && (
+        <FailingJob owner={owner} repo={repo} sha={sha} runId={target.runId} jobId={target.jobId} />
+      )}
+      {count > 0 &&
+        (annotations.data ? (
+          <ul className="flex flex-col gap-3" aria-label="Annotations">
+            {annotations.data.map((annotation, i) => {
+              const file = annotationFile(annotation);
+              return (
+                <li
+                  // biome-ignore lint/suspicious/noArrayIndexKey: annotations have no id and don't move
+                  key={i}
+                  className="flex min-w-0 flex-col gap-0.5"
+                >
+                  <div className="flex flex-wrap items-baseline gap-x-2 text-caption">
+                    <span
+                      className={cn(
+                        "font-medium",
+                        annotation.annotation_level === "failure"
+                          ? "text-destructive"
+                          : annotation.annotation_level === "warning"
+                            ? "text-(--color-warning)"
+                            : "text-muted-foreground",
+                      )}
+                    >
+                      {annotation.annotation_level === "failure"
+                        ? "Error"
+                        : annotation.annotation_level === "warning"
+                          ? "Warning"
+                          : "Notice"}
+                    </span>
+                    {annotation.title && <span>{annotation.title}</span>}
+                    {file && (
+                      <Link
+                        to="/$owner/$repo/code"
+                        params={{ owner, repo }}
+                        search={{ path: file.path, view: "blob", branch: sha }}
+                        hash={file.line > 0 ? `L${file.line}` : undefined}
+                        className="min-w-0 truncate font-mono text-muted-foreground hover:text-foreground hover:underline"
+                      >
+                        {file.path}
+                        {file.line > 0 ? `:${file.line}` : ""}
+                      </Link>
+                    )}
+                  </div>
+                  <p className="text-ui [overflow-wrap:anywhere] whitespace-pre-wrap">
+                    {annotation.message}
+                  </p>
+                </li>
+              );
+            })}
+            {count > annotations.data.length && (
+              <li className="text-caption text-muted-foreground">
+                Showing {annotations.data.length} of {count} annotations.
+              </li>
+            )}
+          </ul>
+        ) : annotations.isError ? (
+          <div className="flex items-center gap-2 text-caption text-muted-foreground">
+            Couldn't load the annotations.
+            <Button variant="ghost" size="xs" onClick={() => void annotations.refetch()}>
+              Try again
+            </Button>
+          </div>
+        ) : (
+          <Skeleton className="h-4 w-2/3" />
+        ))}
+      {[run.output?.summary, run.output?.text].map(
+        (text, i) =>
+          text && (
+            <div
+              key={i === 0 ? "summary" : "text"}
+              className="readme-prose max-w-none overflow-x-auto text-ui"
+            >
+              <GithubMarkdown repoContext={repoContext}>{text}</GithubMarkdown>
+            </div>
+          ),
+      )}
+    </div>
+  );
+}
+
+/** The step that failed, its log one click away, and a rerun of just this job. */
+function FailingJob({
+  owner,
+  repo,
+  sha,
+  runId,
+  jobId,
+}: {
+  owner: string;
+  repo: string;
+  sha: string;
+  runId: number;
+  jobId: number;
+}) {
+  const job = useJob(owner, repo, jobId).data;
+  const step = job && failedStep(job);
+  const { canWrite, reason } = useActionsAccess(owner, repo);
+  const { run, pending } = useRerun(owner, repo, sha, runId);
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="min-w-0 text-ui">
+        {step ? (
+          <>
+            Failed at <span className="font-medium">{step.name}</span>
+          </>
+        ) : (
+          "This job failed"
+        )}
+      </span>
+      <div className="ml-auto flex items-center gap-1">
+        <Button variant="outline" size="xs" asChild>
+          <Link
+            to="/$owner/$repo/actions/runs/$runId"
+            params={{ owner, repo, runId: String(runId) }}
+            search={{ job: jobId }}
+          >
+            Open the log
+          </Link>
+        </Button>
+
+        {job?.status === "completed" && (
+          <Button
+            variant="ghost"
+            size="xs"
+            disabled={!canWrite || pending}
+            title={reason}
+            onClick={() => run({ kind: "rerun-job", jobId }, "Rerunning the job")}
+          >
+            <RotateCw data-icon="inline-start" />
+            Rerun job
+          </Button>
+        )}
+      </div>
     </div>
   );
 }
 
 function ChecksSkeleton() {
   return (
-    <SkeletonGroup label="Loading checks" className="skeleton-fade flex flex-col gap-3">
-      <Skeleton className="h-14 rounded-lg" />
-      {Array.from({ length: 4 }).map((_, i) => (
-        <div key={i} className="flex items-start gap-3 px-3 py-2.5">
-          <Skeleton className="size-4 rounded-full" />
-          <div className="flex-1">
-            <Skeleton className="h-3.5" style={{ width: `${50 + i * 10}%` }} />
-            <Skeleton className="mt-1.5 h-3 w-24" />
-          </div>
-        </div>
-      ))}
+    <SkeletonGroup label="Loading checks" className="skeleton-fade flex flex-col gap-6">
+      <Skeleton className="h-16 rounded-lg" />
+      <div className="flex flex-col gap-4 rounded-lg border border-border p-4">
+        {[50, 60, 40, 55].map((width) => (
+          <Skeleton key={width} className="h-3.5" style={{ width: `${width}%` }} />
+        ))}
+      </div>
     </SkeletonGroup>
   );
 }

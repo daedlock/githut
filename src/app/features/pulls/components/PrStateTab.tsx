@@ -1,6 +1,13 @@
-import { GitPullRequest, GitPullRequestClosed } from "lucide-react";
+import { GitMerge, GitPullRequest, GitPullRequestClosed, Layers } from "lucide-react";
 import { StateTab } from "@/app/features/issues/components/StateTab";
 import type { PullsState } from "@/app/features/pulls/hooks";
+
+const TABS = {
+  open: { icon: GitPullRequest, label: "Open", activeTone: "text-(--color-success)" },
+  merged: { icon: GitMerge, label: "Merged", activeTone: "text-(--color-pr-merged)" },
+  closed: { icon: GitPullRequestClosed, label: "Closed", activeTone: "text-(--color-danger)" },
+  all: { icon: Layers, label: "All", activeTone: "text-foreground" },
+} satisfies Record<PullsState, object>;
 
 /** The PR list's state tab: the shared StateTab with pull-request icons. */
 export function PrStateTab({
@@ -14,14 +21,5 @@ export function PrStateTab({
   isActive: boolean;
   onClick: () => void;
 }) {
-  return (
-    <StateTab
-      icon={state === "open" ? GitPullRequest : GitPullRequestClosed}
-      label={state === "open" ? "Open" : "Closed"}
-      activeTone={state === "open" ? "text-[var(--color-success)]" : "text-muted-foreground"}
-      count={count}
-      isActive={isActive}
-      onClick={onClick}
-    />
-  );
+  return <StateTab {...TABS[state]} count={count} isActive={isActive} onClick={onClick} />;
 }
