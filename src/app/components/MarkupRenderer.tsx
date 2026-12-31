@@ -8,6 +8,14 @@ export function isOrgMarkupPath(path: string | undefined): boolean {
   return path ? detectLang(path) === "org" : false;
 }
 
+/** A file's YAML header as a code block; Markdown alone reads it as a rule and a heading. */
+export function fenceFrontMatter(source: string): string {
+  const match = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(source);
+  // A leading `---` is also an ordinary rule: only a header starts with a key.
+  if (!match?.[1] || !/^(?:#.*\r?\n|\s*\n)*[\w"'-][^\n:]*:(?:\s|$)/.test(match[1])) return source;
+  return `~~~~yaml\n${match[1]}\n~~~~\n\n${source.slice(match[0].length)}`;
+}
+
 export function MarkupRenderer({
   children,
   path,
@@ -23,7 +31,7 @@ export function MarkupRenderer({
     <OrgRendered assetContext={assetContext}>{children}</OrgRendered>
   ) : (
     <GithubMarkdown assetContext={assetContext} repoContext={repoContext}>
-      {children}
+      {path ? fenceFrontMatter(children) : children}
     </GithubMarkdown>
   );
   return assetContext ? <RepoLinks context={assetContext}>{content}</RepoLinks> : content;
