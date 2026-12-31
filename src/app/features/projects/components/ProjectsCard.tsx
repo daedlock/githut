@@ -6,10 +6,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { SquareKanban } from "lucide-react";
 import { useMemo } from "react";
+import { toast } from "sonner";
+import { Button } from "@/app/components/ui/button";
 import { Card } from "@/app/components/ui/card";
 import { SectionEmpty, SectionHeader } from "@/app/components/ui/SectionHeader";
 import { type PickerItem, SidebarPicker } from "@/app/features/pulls/components/SidebarPicker";
 import { graph, ownerKind, setItemField } from "../data/api";
+import { errorText } from "../data/errors";
 import { STATUS_FIELD } from "../data/graphql";
 import { ownerProjectsQuery, projectKeys, useProjectOwners } from "../data/queries";
 import type { Field, OptionColor, ProjectOwner } from "../data/types";
@@ -113,12 +116,17 @@ export function ProjectsCard({
               loading={ownerProjects.isPending}
               closeOnSelect
               onToggle={async (projectId) => {
-                await graph(
-                  `mutation AddProjectV2ItemById($input: AddProjectV2ItemByIdInput!) { addProjectV2ItemById(input: $input) { item { id } } }`,
-                  {
-                    input: { projectId, contentId: q.data!.contentId },
-                  },
-                );
+                try {
+                  await graph(
+                    `mutation AddProjectV2ItemById($input: AddProjectV2ItemByIdInput!) { addProjectV2ItemById(input: $input) { item { id } } }`,
+                    {
+                      input: { projectId, contentId: q.data!.contentId },
+                    },
+                  );
+                } catch (e) {
+                  toast.error(errorText(e, "Couldn't add it to the project"));
+                  return;
+                }
                 await qc.invalidateQueries({ queryKey: key });
                 void qc.invalidateQueries({ queryKey: projectKeys.items(projectId) });
               }}
@@ -129,7 +137,14 @@ export function ProjectsCard({
       <div className="mt-2 flex flex-col gap-0.5">
         {q.isPending ? (
           <SectionEmpty>Loading…</SectionEmpty>
-        ) : !q.data?.memberships.length ? (
+        ) : !q.data ? (
+          <div role="alert" className="flex items-center gap-2 text-ui text-destructive">
+            <span className="min-w-0 flex-1">{errorText(q.error, "Couldn't load projects")}</span>
+            <Button size="xs" variant="secondary" onClick={() => void q.refetch()}>
+              Try again
+            </Button>
+          </div>
+        ) : !q.data.memberships.length ? (
           <SectionEmpty>Not in any project.</SectionEmpty>
         ) : (
           q.data.memberships.map((m) => (
@@ -162,6 +177,7 @@ export function ProjectsCard({
                   onToggle={async (optionId, next) => {
                     const field = m.statusField!;
                     const option = field.options!.find((o) => o.id === optionId)!;
+                    const before = m.status;
                     qc.setQueryData(
                       key,
                       (d: typeof q.data) =>
@@ -186,7 +202,19 @@ export function ProjectsCard({
                         field,
                         next ? { kind: "option", optionId } : null,
                       );
-                    } catch {
+                      void qc.invalidateQueries({ queryKey: projectKeys.items(m.project.id) });
+                    } catch (e) {
+                      qc.setQueryData(
+                        key,
+                        (d: typeof q.data) =>
+                          d && {
+                            ...d,
+                            memberships: d.memberships.map((x) =>
+                              x.itemId === m.itemId ? { ...x, status: before } : x,
+                            ),
+                          },
+                      );
+                      toast.error(errorText(e, "Couldn't change the status"));
                       void qc.invalidateQueries({ queryKey: key });
                     }
                   }}

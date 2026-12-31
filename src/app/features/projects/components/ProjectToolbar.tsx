@@ -1,12 +1,10 @@
 /**
- * Project toolbar (docs/design/projects.md §3): state tabs, search, filter,
- * display, save-view controls and New item. Recedes, never dominates.
+ * Project toolbar (docs/design/projects.md §3): search, filter, display and
+ * New item, plus the controls for a view's unsaved changes.
  */
 import {
-  Archive,
   ArrowDownUp,
   ChevronDown,
-  CircleDot,
   Columns3,
   Eye,
   Layers3,
@@ -34,7 +32,6 @@ import { Separator } from "@/app/components/ui/separator";
 import { Switch } from "@/app/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/app/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/app/components/ui/tooltip";
-import { StateTab } from "@/app/features/issues/components/StateTab";
 import {
   type DisplayOption,
   DisplaySelect,
@@ -50,7 +47,7 @@ import { LAYOUT_ICON, LAYOUT_LABEL } from "./ViewTabs";
 function DeviceNote({ onReset }: { onReset: () => void }) {
   return (
     <div className="-mt-1 flex items-center justify-between gap-2 pl-5.5 text-caption text-muted-foreground">
-      <span>Differs from GitHub · this device</span>
+      <span>Only on this device</span>
       <Button variant="link" size="xs" className="h-auto px-0" onClick={onReset}>
         Reset
       </Button>
@@ -58,155 +55,168 @@ function DeviceNote({ onReset }: { onReset: () => void }) {
   );
 }
 
+/** Search, filter, display and New item: the right end of the header row. */
 export function ProjectToolbar({
-  state,
-  archived,
-  onArchived,
-  activeCount,
-  archivedCount,
   searchText,
   onSearch,
   filterFields,
   pills,
   onPills,
-  dirty,
-  onReset,
-  onSaveView,
-  onSaveAsNew,
-  onCopyFilter,
   loadingCaption,
-  canEdit,
+  archived,
   onNewItem,
   display,
   readOnlyReason,
+  before,
+  menu,
 }: {
-  state: ProjectViewState;
-  archived: boolean;
-  onArchived: (archived: boolean) => void;
-  activeCount: number | undefined;
-  archivedCount: number | undefined;
   searchText: string;
   onSearch: (q: string) => void;
   filterFields: FilterFieldDef[];
   pills: ActiveFilter[];
   onPills: (next: ActiveFilter[]) => void;
-  dirty: boolean;
-  onReset: () => void;
-  onSaveView: () => void;
-  onSaveAsNew: () => void;
-  onCopyFilter: () => void;
   loadingCaption: string | null;
-  canEdit: boolean;
+  archived: boolean;
   onNewItem: () => void;
   display: ReactNode;
   readOnlyReason: string | null;
+  before?: ReactNode;
+  menu?: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-lg bg-muted p-2">
-      <div className="flex items-center">
-        <StateTab
-          icon={CircleDot}
-          label="Active"
-          activeTone="text-[var(--color-success)]"
-          count={activeCount}
-          isActive={!archived}
-          onClick={() => onArchived(false)}
-        />
-        <StateTab
-          icon={Archive}
-          label="Archived"
-          count={archivedCount}
-          isActive={archived}
-          onClick={() => onArchived(true)}
-        />
-      </div>
-      <div className="flex min-w-0 flex-1 items-center justify-end gap-2 @max-[640px]/page:basis-full">
-        {loadingCaption && (
+    <div className="flex min-w-0 shrink-0 items-center gap-1 @max-[860px]/page:w-full">
+      {loadingCaption && (
+        <span
+          className="flex items-center gap-1.5 px-1 text-caption tabular-nums text-muted-foreground @max-[640px]/page:sr-only"
+          role="status"
+        >
           <span
-            className="flex items-center gap-1.5 text-caption tabular-nums text-muted-foreground"
-            role="status"
-          >
-            <span
-              className="size-3 animate-spin rounded-full border border-current border-t-transparent"
-              aria-hidden
-            />
-            {loadingCaption}
-          </span>
-        )}
-        <div className="relative min-w-0 @max-[640px]/page:flex-1">
-          <Search
-            className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+            className="size-3 animate-spin rounded-full border border-current border-t-transparent"
             aria-hidden
           />
-          <Input
-            type="search"
-            name="project-search"
-            aria-label="Search items"
-            aria-keyshortcuts="/"
-            autoComplete="off"
-            data-project-search
-            value={searchText}
-            onChange={(e) => onSearch(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && searchText) {
-                e.stopPropagation();
-                onSearch("");
-              }
-            }}
-            placeholder="Search…"
-            className="h-7 w-44 pl-8 text-ui @max-[640px]/page:w-full"
-          />
-        </div>
-        <FilterTrigger fields={filterFields} active={pills} onChange={onPills} />
-        {display}
-        {dirty && canEdit && (
-          <>
-            <Button variant="ghost" size="sm" onClick={onReset}>
-              Reset
-            </Button>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="outline" size="sm">
-                  Save view
-                  <ChevronDown data-icon="inline-end" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-56">
-                <DropdownMenuItem onSelect={onSaveView}>
-                  Save to “{state.view?.name}”
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={onSaveAsNew}>Save as new view…</DropdownMenuItem>
-                <DropdownMenuItem onSelect={onCopyFilter}>Copy filter</DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </>
-        )}
-        {readOnlyReason ? (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Badge variant="secondary" tabIndex={0}>
-                Read only
-              </Badge>
-            </TooltipTrigger>
-            <TooltipContent>{readOnlyReason}</TooltipContent>
-          </Tooltip>
-        ) : (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button size="sm" onClick={onNewItem} aria-keyshortcuts="C" disabled={archived}>
-                <Plus data-icon="inline-start" />
-                <span className="@max-[640px]/page:sr-only">New item</span>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>
-              New item <Kbd>C</Kbd>
-            </TooltipContent>
-          </Tooltip>
-        )}
+          {loadingCaption}
+        </span>
+      )}
+      {before}
+      <div className="relative mr-1 min-w-0 @max-[860px]/page:flex-1">
+        <Search
+          className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+          aria-hidden
+        />
+        <Input
+          type="search"
+          name="project-search"
+          aria-label="Search items"
+          aria-keyshortcuts="/"
+          autoComplete="off"
+          data-project-search
+          value={searchText}
+          onChange={(e) => onSearch(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && searchText) {
+              e.stopPropagation();
+              onSearch("");
+            }
+          }}
+          placeholder="Search"
+          className="h-7 w-44 pl-7 text-ui @max-[860px]/page:w-full"
+        />
       </div>
+      <FilterTrigger fields={filterFields} active={pills} onChange={onPills} />
+      {display}
+      {menu}
+      {readOnlyReason ? (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Badge variant="secondary" tabIndex={0} className="ml-1">
+              Read only
+            </Badge>
+          </TooltipTrigger>
+          <TooltipContent>{readOnlyReason}</TooltipContent>
+        </Tooltip>
+      ) : (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              size="sm"
+              className="ml-1"
+              onClick={onNewItem}
+              aria-label="New item"
+              aria-keyshortcuts="C"
+              disabled={archived}
+            >
+              <Plus data-icon="inline-start" />
+              New
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>
+            New item <Kbd>C</Kbd>
+          </TooltipContent>
+        </Tooltip>
+      )}
     </div>
   );
 }
+
+/** Discard or keep changes to a view's filter and properties. */
+export function ViewChanges({
+  viewName,
+  canEdit,
+  saving,
+  onDiscard,
+  onSave,
+  onSaveAsNew,
+  onCopyFilter,
+}: {
+  viewName: string | undefined;
+  canEdit: boolean;
+  saving: boolean;
+  onDiscard: () => void;
+  onSave: () => void;
+  onSaveAsNew: () => void;
+  onCopyFilter: () => void;
+}) {
+  return (
+    <div className="ml-auto flex shrink-0 items-center gap-1">
+      <Button variant="ghost" size="xs" onClick={onDiscard} disabled={saving}>
+        Discard changes
+      </Button>
+      {canEdit && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="secondary" size="xs" disabled={saving}>
+              {saving ? "Saving" : "Save view"}
+              <ChevronDown data-icon="inline-end" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-56">
+            {viewName && (
+              <DropdownMenuItem onSelect={onSave}>
+                <span className="truncate">Save to “{viewName}”</span>
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem onSelect={onSaveAsNew}>Save as new view</DropdownMenuItem>
+            <DropdownMenuItem onSelect={onCopyFilter}>Copy filter</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </div>
+  );
+}
+
+/** Properties a row or card can show; the rest have no place in GitHut's layouts. */
+const SHOWABLE = new Set([
+  "ASSIGNEES",
+  "LABELS",
+  "MILESTONE",
+  "LINKED_PULL_REQUESTS",
+  "SUB_ISSUES_PROGRESS",
+  "TEXT",
+  "NUMBER",
+  "DATE",
+  "SINGLE_SELECT",
+  "ITERATION",
+]);
 
 const SORTABLE = new Set(["NUMBER", "DATE", "SINGLE_SELECT", "ITERATION", "TEXT"]);
 
@@ -246,8 +256,12 @@ export function ProjectDisplayMenu({
   onResetDevice: (keys: ("groupBy" | "subGroupBy" | "sort")[]) => void;
   canEdit: boolean;
 }) {
+  // Columns and swimlanes need a value to drop onto; a list can group by any field.
   const groupable = schema.custom.filter(
-    (f) => f.dataType === "SINGLE_SELECT" || f.dataType === "ITERATION",
+    (f) =>
+      f.dataType === "SINGLE_SELECT" ||
+      f.dataType === "ITERATION" ||
+      state.layout === "TABLE_LAYOUT",
   );
   const groupOptions: DisplayOption<string>[] = [
     { value: "none", label: "No grouping" },
@@ -270,7 +284,7 @@ export function ProjectDisplayMenu({
   ];
   const sortValue = state.sort ? `${state.sort.fieldId}:${state.sort.direction}` : "manual";
   const visible = new Set(state.visibleFieldIds);
-  const toggleable = schema.fields.filter((f) => f.dataType !== "TITLE");
+  const toggleable = schema.fields.filter((f) => SHOWABLE.has(f.dataType));
   const isBoard = state.layout === "BOARD_LAYOUT";
   const isRoadmap = state.layout === "ROADMAP_LAYOUT";
   return (

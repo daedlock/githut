@@ -1,8 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { reorder } from "../data/mutations";
 import type { Field, Item } from "../data/types";
-import { evaluate, formatFilter, parseFilter, pillsToTerms, termsToPills } from "./filter";
-import { groupItems, sortItems } from "./grouping";
+import {
+  evaluate,
+  formatFilter,
+  localDay,
+  parseFilter,
+  pillsToTerms,
+  RAW,
+  termsToPills,
+} from "./filter";
+import { groupByField, groupItems, sortItems } from "./grouping";
 import { iterationPhase, projectSchema, statusKind } from "./schema";
 
 const status: Field = {
@@ -73,6 +81,7 @@ const item = (
     repository: { id: "R", name: "hushbox", nameWithOwner: "octo/hushbox", owner: "octo" },
     assignees: [],
     labels: [],
+    moreLabels: 0,
     milestone: null,
     subIssues: null,
     linkedPrs: [],
@@ -124,16 +133,83 @@ describe("filter", () => {
     expect(evaluate(schema, a, terms, "octo")).toBe(true);
     expect(evaluate(schema, a, parseFilter("-label:bug"), "octo")).toBe(false);
     expect(evaluate(schema, a, parseFilter("no:iteration"), "octo")).toBe(true);
-    expect(evaluate(schema, a, parseFilter("updated:>@today-7d"), "octo")).toBe(null);
+    // Free text and unknown qualifiers go to GitHub instead of being ignored.
+    expect(evaluate(schema, a, parseFilter("encrypt"), "octo")).toBe(null);
+    expect(evaluate(schema, a, parseFilter("no:nonsense"), "octo")).toBe(null);
+    expect(evaluate(schema, a, parseFilter("parent-issue:o/r#1"), "octo")).toBe(null);
   });
-  test("pills ⇄ terms", () => {
-    const { pills, rest } = termsToPills(parseFilter("status:Todo -label:bug no:assignee"));
-    expect(pills).toEqual([
-      { fieldId: "status", op: "is", value: "Todo" },
-      { fieldId: "label", op: "is_not", value: "bug" },
-    ]);
-    expect(rest.map((t) => t.raw)).toEqual(["no:assignee"]);
-    expect(formatFilter(pillsToTerms(pills))).toBe("status:Todo -label:bug");
+  const hit = (q: string, i: Item, s = schema) => evaluate(s, i, parseFilter(q), "octo");
+  test("drafts are open issues, as on GitHub", () => {
+    const draft = item("9", { type: "DraftIssue", state: null });
+    expect(hit("is:open", draft)).toBe(true);
+    expect(hit("is:issue", draft)).toBe(true);
+    expect(hit("is:draft", draft)).toBe(true);
+    expect(hit("is:draft", item("8", { type: "PullRequest", isDraftPr: false }))).toBe(false);
+  });
+  test("compares whole values with wildcards", () => {
+    const i = item("1", { title: "Copilot code review" });
+    expect(hit("title:copilot", i)).toBe(false);
+    expect(hit("title:copilot*", i)).toBe(true);
+    expect(hit("title:*CODE*", i)).toBe(true);
+    expect(hit("repo:hushbox", i)).toBe(false);
+    expect(hit("repo:*/hushbox", i)).toBe(true);
+  });
+  test("numbers and dates take comparisons and ranges", () => {
+    const due: Field = { id: "f_due", name: "Due date", dataType: "DATE" };
+    const s = projectSchema([...schema.fields, due]);
+    const day = (n: number) => localDay(new Date(Date.now() + n * 86_400_000));
+    const i: Item = {
+      ...item(
+        "1",
+        {},
+        { f_est: { kind: "number", number: 3 }, f_due: { kind: "date", date: day(-1) } },
+      ),
+      updatedAt: new Date(Date.now() - 10 * 86_400_000).toISOString(),
+    };
+    expect(hit("estimate:>=3", i, s)).toBe(true);
+    expect(hit("estimate:>3", i, s)).toBe(false);
+    expect(hit("estimate:1..3", i, s)).toBe(true);
+    expect(hit("due-date:<@today", i, s)).toBe(true);
+    expect(hit("due-date:@today-1d", i, s)).toBe(true);
+    expect(hit("due-date:@today..@today+1w", i, s)).toBe(false);
+    expect(hit("-due-date:<=@today", i, s)).toBe(false);
+    expect(hit("last-updated:7days", i, s)).toBe(true);
+    expect(hit("last-updated:14days", i, s)).toBe(false);
+    expect(hit("updated:>@today-7d", i, s)).toBe(false);
+    // No value never matches a comparison, so the negation does.
+    expect(hit("-due-date:<=@today", item("2"), s)).toBe(true);
+    expect(hit("due-date:soon", i, s)).toBe(null);
+  });
+  test("iterations resolve @current with offsets and ranges", () => {
+    const at = (n: number) => localDay(new Date(Date.now() + n * 86_400_000));
+    const field: Field = {
+      ...iteration,
+      configuration: {
+        duration: 14,
+        startDay: 1,
+        iterations: [
+          { id: "now", title: "Now", startDate: at(-3), duration: 14 },
+          { id: "soon", title: "Soon", startDate: at(11), duration: 14 },
+        ],
+        completedIterations: [{ id: "old", title: "Old", startDate: at(-17), duration: 14 }],
+      },
+    };
+    const s = projectSchema([field]);
+    const inIt = (iterationId: string) =>
+      item("1", {}, { f_it: { kind: "iteration", iterationId } });
+    expect(hit("iteration:@current", inIt("now"), s)).toBe(true);
+    expect(hit("iteration:@next", inIt("soon"), s)).toBe(true);
+    expect(hit("iteration:@previous", inIt("old"), s)).toBe(true);
+    expect(hit("iteration:@current+1", inIt("soon"), s)).toBe(true);
+    expect(hit("iteration:>=@current", inIt("old"), s)).toBe(false);
+    expect(hit("iteration:Old..Now", inIt("now"), s)).toBe(true);
+    expect(hit("iteration:Unknown", inIt("now"), s)).toBe(null);
+  });
+  test("pills keep every term, its values and the order", () => {
+    const q = 'status:"In progress",Todo encrypt -label:bug no:assignee nonsense:x';
+    const pills = termsToPills(parseFilter(q), (k) => k !== "nonsense");
+    expect(pills.map((p) => p.fieldId)).toEqual(["status", RAW, "label", "no", RAW]);
+    expect(formatFilter(pillsToTerms(pills))).toBe(q);
   });
 });
 
@@ -183,5 +259,72 @@ describe("grouping and order", () => {
   test("reorder places an item after another, or first", () => {
     expect(reorder(items, "3", null).map((i) => i.id)).toEqual(["3", "1", "2"]);
     expect(reorder(items, "1", "3").map((i) => i.id)).toEqual(["2", "3", "1"]);
+  });
+});
+
+describe("saved view grouping and sorting", () => {
+  const due: Field = { id: "f_due", name: "Due", dataType: "DATE" };
+  const wide = projectSchema([
+    { id: "f_title", name: "Title", dataType: "TITLE" },
+    { id: "f_who", name: "Assignees", dataType: "ASSIGNEES" },
+    { id: "f_repo", name: "Repository", dataType: "REPOSITORY" },
+    { id: "f_mile", name: "Milestone", dataType: "MILESTONE" },
+    { id: "f_labels", name: "Labels", dataType: "LABELS" },
+    priority,
+    estimate,
+    due,
+  ]);
+  const est = (n: number) => ({ f_est: { kind: "number" as const, number: n } });
+
+  test("maps a view's group field to a grouping we can show", () => {
+    expect(groupByField(wide, "f_who")).toEqual({ kind: "assignee" });
+    expect(groupByField(wide, "f_repo")).toEqual({ kind: "repository" });
+    expect(groupByField(wide, "f_mile")).toEqual({ kind: "milestone" });
+    expect(groupByField(wide, "f_pri")).toEqual({ kind: "field", fieldId: "f_pri" });
+    expect(groupByField(wide, "f_labels")).toEqual({ kind: "none" });
+    expect(groupByField(wide, "deleted")).toEqual({ kind: "none" });
+    expect(groupByField(wide, undefined)).toEqual({ kind: "none" });
+  });
+
+  test("groups numbers in numeric order, items without a value first", () => {
+    const groups = groupItems(
+      wide,
+      [item("1", {}, est(10)), item("2", {}, est(2)), item("3"), item("4", {}, est(10))],
+      { kind: "field", fieldId: "f_est" },
+    );
+    expect(groups.map((g) => [g.label, g.items.map((i) => i.id)])).toEqual([
+      ["No Estimate", ["3"]],
+      ["2", ["2"]],
+      ["10", ["1", "4"]],
+    ]);
+  });
+
+  test("labels date groups as days without shifting them", () => {
+    const groups = groupItems(
+      wide,
+      [item("1", {}, { f_due: { kind: "date", date: "2026-12-01" } })],
+      { kind: "field", fieldId: "f_due" },
+    );
+    expect(groups[1]?.label).toBe("Dec 1, 2026");
+  });
+
+  test("a second sort breaks ties and empty values stay last", () => {
+    const p = (id: string, option: string | null, n: number) =>
+      item(
+        id,
+        {},
+        {
+          ...est(n),
+          ...(option ? { f_pri: { kind: "option" as const, optionId: option } } : {}),
+        },
+      );
+    const list = [p("1", "p1", 1), p("2", null, 9), p("3", "p0", 1), p("4", "p1", 5)];
+    const ids = (dir: "ASC" | "DESC") =>
+      sortItems(wide, list, [
+        { fieldId: "f_pri", direction: dir },
+        { fieldId: "f_est", direction: "DESC" },
+      ]).map((i) => i.id);
+    expect(ids("ASC")).toEqual(["3", "4", "1", "2"]);
+    expect(ids("DESC")).toEqual(["4", "1", "3", "2"]);
   });
 });

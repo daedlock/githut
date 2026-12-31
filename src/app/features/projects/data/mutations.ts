@@ -4,10 +4,23 @@
  * an Undo needs. Field edits are silent; moves/archives/bulk edits notify.
  */
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
+import { issueKeys } from "@/app/features/issues/keys";
 import * as api from "./api";
+import { errorText } from "./errors";
 import { type ItemsData, projectKeys } from "./queries";
-import type { Field, FieldValue, Item, ItemContent, ProjectMeta, View } from "./types";
+import type {
+  Field,
+  FieldValue,
+  Item,
+  ItemContent,
+  Label,
+  Person,
+  ProjectMeta,
+  View,
+} from "./types";
+
+export { errorText } from "./errors";
 
 // ─── Cache helpers ──────────────────────────────────────────────────────────
 
@@ -44,9 +57,36 @@ export function patchContent(
   }
 }
 
-export function restoreItems(qc: QueryClient, projectId: string, prev: ItemsData | undefined) {
-  if (prev) qc.setQueryData(projectKeys.items(projectId), prev);
+/**
+ * Put items back where they were in `before`, each after its nearest earlier
+ * neighbour that is still listed. A snapshot restore would also undo newer writes.
+ */
+export function putBack(items: Item[], before: Item[], ids: ReadonlySet<string>) {
+  const out = [...items];
+  const present = new Set(items.map((i) => i.id));
+  before.forEach((item, n) => {
+    if (!ids.has(item.id) || present.has(item.id)) return;
+    let at = 0;
+    for (let i = n - 1; i >= 0; i--) {
+      if (!present.has(before[i]!.id)) continue;
+      at = out.findIndex((x) => x.id === before[i]!.id) + 1;
+      break;
+    }
+    out.splice(at, 0, item);
+    present.add(item.id);
+  });
+  return out;
 }
+
+/** The first failure of a batch, rethrown as is (so it can be explained) with the ids that failed. */
+function throwFailed(ids: string[], results: PromiseSettledResult<unknown>[]) {
+  const failed = ids.filter((_, n) => results[n]!.status === "rejected");
+  if (!failed.length) return;
+  const { reason } = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
+  throw Object.assign(reason instanceof Error ? reason : new Error(String(reason)), { failed });
+}
+/** Which items a failed batch left unchanged. */
+export const failedIds = (e: unknown) => (e as { failed?: string[] } | null)?.failed ?? null;
 
 const findItem = (qc: QueryClient, projectId: string, itemId: string) =>
   qc.getQueryData<ItemsData>(projectKeys.items(projectId))?.items.find((i) => i.id === itemId);
@@ -73,6 +113,8 @@ async function reconcile(qc: QueryClient, projectId: string, itemId: string, seq
   } catch {
     // The optimistic value stays; the next refresh reconciles.
   }
+  // The edit may have moved the item in or out of a filter GitHub evaluates.
+  void qc.invalidateQueries({ queryKey: projectKeys.members(projectId) });
 }
 
 // ─── Fields ─────────────────────────────────────────────────────────────────
@@ -109,21 +151,27 @@ export async function setFieldWrite(
     patchItems(qc, projectId, (items) =>
       items.map((i) => (revert.has(i.id) ? withValue(i, field.id, before.get(i.id) ?? null) : i)),
     );
-    const reason = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
-    throw Object.assign(new Error(errorText(reason.reason, `Couldn't update ${field.name}`)), {
-      failed,
-    });
+    throwFailed(itemIds, results);
   }
   if (itemIds.length === 1) void reconcile(qc, projectId, itemIds[0]!, seq.get(itemIds[0]!)!);
   /** Undo: write each item's previous value back. */
   return async () => {
-    for (const id of itemIds) beginWrite(id);
+    const undoSeq = new Map(itemIds.map((id) => [id, beginWrite(id)]));
     patchItems(qc, projectId, (items) =>
       items.map((i) => (before.has(i.id) ? withValue(i, field.id, before.get(i.id) ?? null) : i)),
     );
-    await Promise.all(
+    const undone = await Promise.allSettled(
       itemIds.map((id) => api.setItemField(projectId, id, field, before.get(id) ?? null)),
     );
+    // What couldn't be undone still has the new value.
+    const kept = new Set(
+      itemIds.filter((id, n) => undone[n]!.status === "rejected" && isLatest(id, undoSeq.get(id)!)),
+    );
+    if (kept.size)
+      patchItems(qc, projectId, (items) =>
+        items.map((i) => (kept.has(i.id) ? withValue(i, field.id, value) : i)),
+      );
+    throwFailed(itemIds, undone);
   };
 }
 
@@ -160,11 +208,16 @@ export function useMoveItem(projectId: string | undefined) {
       } catch (e) {
         // Put just this item back (a snapshot restore would undo newer writes too).
         patchItems(qc, projectId, (items) => reorder(items, itemId, previousAfter));
-        throw new Error(errorText(e, "Couldn't move the item"));
+        throw e;
       }
       return async () => {
         patchItems(qc, projectId, (items) => reorder(items, itemId, previousAfter));
-        await api.moveItem(projectId, itemId, previousAfter);
+        try {
+          await api.moveItem(projectId, itemId, previousAfter);
+        } catch (e) {
+          patchItems(qc, projectId, (items) => reorder(items, itemId, afterId));
+          throw e;
+        }
       };
     },
     [qc, projectId],
@@ -182,60 +235,118 @@ function bumpArchived(qc: QueryClient, projectId: string, delta: number) {
   );
 }
 
+/** Archive (or restore) items. Ones GitHub refuses go back to their place; the rest stay done. */
+export async function archiveWrite(
+  qc: QueryClient,
+  projectId: string,
+  itemIds: string[],
+  archived = true,
+) {
+  const from = projectKeys.items(projectId, !archived);
+  const to = projectKeys.items(projectId, archived);
+  const before = qc.getQueryData<ItemsData>(from)?.items ?? [];
+  const patch = (fn: (items: Item[]) => Item[]) =>
+    qc.setQueryData<ItemsData>(from, (d) => (d ? { ...d, items: fn(d.items) } : d));
+  const run = async (ids: string[], on: boolean) => {
+    const set = new Set(ids);
+    const take = (items: Item[]) => items.filter((i) => !set.has(i.id));
+    const back = (which: ReadonlySet<string>) => (items: Item[]) => putBack(items, before, which);
+    patch(on ? take : back(set));
+    const results = await Promise.allSettled(
+      ids.map((id) => api.archiveItem(projectId, id, on ? archived : !archived)),
+    );
+    const failed = new Set(ids.filter((_, n) => results[n]!.status === "rejected"));
+    if (failed.size) patch(on ? back(failed) : (items) => items.filter((i) => !failed.has(i.id)));
+    const done = ids.length - failed.size;
+    bumpArchived(qc, projectId, (on === archived ? 1 : -1) * done);
+    if (done) void qc.invalidateQueries({ queryKey: to });
+    throwFailed(ids, results);
+  };
+  await run(itemIds, true);
+  return () => run(itemIds, false);
+}
+
 export function useArchiveItems(projectId: string | undefined) {
   const qc = useQueryClient();
   return useCallback(
-    async (itemIds: string[], archived = true) => {
-      if (!projectId) return;
-      const ids = new Set(itemIds);
-      const prev = patchItems(qc, projectId, (items) => items.filter((i) => !ids.has(i.id)));
-      const results = await Promise.allSettled(
-        itemIds.map((id) => api.archiveItem(projectId, id, archived)),
-      );
-      if (results.some((r) => r.status === "rejected")) {
-        restoreItems(qc, projectId, prev);
-        throw new Error(
-          `Couldn't ${archived ? "archive" : "restore"} ${itemIds.length === 1 ? "the item" : "every item"}`,
-        );
-      }
-      void qc.invalidateQueries({ queryKey: projectKeys.items(projectId, true) });
-      const delta = (archived ? 1 : -1) * itemIds.length;
-      bumpArchived(qc, projectId, delta);
-      return async () => {
-        restoreItems(qc, projectId, prev);
-        bumpArchived(qc, projectId, -delta);
-        await Promise.all(itemIds.map((id) => api.archiveItem(projectId, id, !archived)));
-      };
-    },
+    (itemIds: string[], archived = true) =>
+      projectId ? archiveWrite(qc, projectId, itemIds, archived) : Promise.resolve(undefined),
     [qc, projectId],
   );
+}
+
+const projectFields = (qc: QueryClient, projectId: string) =>
+  qc
+    .getQueriesData<ProjectMeta>({ queryKey: ["projects", "meta"] })
+    .find(([, m]) => m?.id === projectId)?.[1]?.fields ?? [];
+
+/**
+ * Remove items from the project. Undo adds the issue or pull request again,
+ * which GitHub treats as a new item, so its field values and place are written
+ * back one by one. Drafts are deleted by GitHub and can't come back.
+ */
+export async function removeWrite(qc: QueryClient, projectId: string, itemIds: string[]) {
+  const ids = new Set(itemIds);
+  const before = qc.getQueryData<ItemsData>(projectKeys.items(projectId))?.items ?? [];
+  patchItems(qc, projectId, (items) => items.filter((i) => !ids.has(i.id)));
+  const results = await Promise.allSettled(itemIds.map((id) => api.removeItem(projectId, id)));
+  const failed = new Set(itemIds.filter((_, n) => results[n]!.status === "rejected"));
+  if (failed.size) patchItems(qc, projectId, (items) => putBack(items, before, failed));
+  throwFailed(itemIds, results);
+  const restorable = before.filter(
+    (i) => ids.has(i.id) && i.content.id && i.content.type !== "DraftIssue",
+  );
+  if (!restorable.length) return undefined;
+  return async () => {
+    const fields = new Map(projectFields(qc, projectId).map((f) => [f.id, f]));
+    /** Restored items have new ids; later ones may sit after them. */
+    const renamed = new Map<string, string>();
+    const incomplete = new Set<string>();
+    let cause: unknown;
+    try {
+      for (const item of restorable) {
+        const itemId = await api.addExisting(projectId, item.content.id!);
+        renamed.set(item.id, itemId);
+        const listed = qc.getQueryData<ItemsData>(projectKeys.items(projectId))?.items ?? [];
+        const above = before
+          .slice(0, before.indexOf(item))
+          .reverse()
+          .map((i) => renamed.get(i.id) ?? i.id)
+          .find((id) => listed.some((i) => i.id === id) || [...renamed.values()].includes(id));
+        const writes = Object.entries(item.values).flatMap(([fieldId, value]) => {
+          const field = fields.get(fieldId);
+          // The title belongs to the issue, not to the project.
+          if (!field || field.dataType === "TITLE") return [];
+          return [
+            api.setItemField(projectId, itemId, field, value).catch((e) => {
+              incomplete.add(field.name);
+              cause ??= e;
+            }),
+          ];
+        });
+        await Promise.all([
+          ...writes,
+          api.moveItem(projectId, itemId, above ?? null).catch((e) => {
+            incomplete.add("its position");
+            cause ??= e;
+          }),
+        ]);
+      }
+    } finally {
+      await qc.invalidateQueries({ queryKey: projectKeys.items(projectId) });
+    }
+    if (incomplete.size)
+      throw new Error(
+        errorText(cause, `The item is back, but without ${[...incomplete].join(", ")}`),
+      );
+  };
 }
 
 export function useRemoveItems(projectId: string | undefined) {
   const qc = useQueryClient();
   return useCallback(
-    async (itemIds: string[]) => {
-      if (!projectId) return;
-      const ids = new Set(itemIds);
-      const removed =
-        qc
-          .getQueryData<ItemsData>(projectKeys.items(projectId))
-          ?.items.filter((i) => ids.has(i.id)) ?? [];
-      const prev = patchItems(qc, projectId, (items) => items.filter((i) => !ids.has(i.id)));
-      try {
-        await Promise.all(itemIds.map((id) => api.removeItem(projectId, id)));
-      } catch (e) {
-        restoreItems(qc, projectId, prev);
-        throw new Error(errorText(e, "Couldn't remove the item"));
-      }
-      // Undo re-adds issues/PRs; drafts can't be re-added (GitHub deletes them).
-      const restorable = removed.filter((i) => i.content.id && i.content.type !== "DraftIssue");
-      if (!restorable.length) return undefined;
-      return async () => {
-        for (const i of restorable) await api.addExisting(projectId, i.content.id!);
-        await qc.invalidateQueries({ queryKey: projectKeys.items(projectId) });
-      };
-    },
+    (itemIds: string[]) =>
+      projectId ? removeWrite(qc, projectId, itemIds) : Promise.resolve(undefined),
     [qc, projectId],
   );
 }
@@ -355,84 +466,210 @@ export function useConvertDraft(projectId: string | undefined) {
 
 // ─── Content (shared by every project the issue is in) ──────────────────────
 
+export type ContentPatch = {
+  title?: string;
+  body?: string;
+  state?: "open" | "closed";
+  stateReason?: "completed" | "not_planned" | "reopened";
+};
+
+export async function updateContentWrite(
+  qc: QueryClient,
+  content: ItemContent,
+  patch: ContentPatch,
+) {
+  if (!content.id) return;
+  const { id } = content;
+  const detailKey = projectKeys.detail(id);
+  const before = {
+    ...(patch.title != null ? { title: content.title } : {}),
+    ...(patch.state ? { state: content.state, stateReason: content.stateReason } : {}),
+  };
+  const bodyBefore = qc.getQueryData<{ body: string }>(detailKey)?.body;
+  const setBody = (body: string) =>
+    qc.setQueryData(detailKey, (d: { body: string } | undefined) => (d ? { ...d, body } : d));
+  patchContent(qc, id, (c) => ({
+    ...c,
+    ...(patch.title != null ? { title: patch.title } : {}),
+    ...(patch.state === "open" ? { state: "OPEN", stateReason: null } : {}),
+    ...(patch.state === "closed"
+      ? {
+          state: "CLOSED",
+          stateReason: patch.stateReason === "not_planned" ? "NOT_PLANNED" : "COMPLETED",
+        }
+      : {}),
+  }));
+  if (patch.body != null) setBody(patch.body);
+  try {
+    if (content.type === "DraftIssue")
+      await api.updateDraft(id, {
+        ...(patch.title != null ? { title: patch.title } : {}),
+        ...(patch.body != null ? { body: patch.body } : {}),
+      });
+    else
+      await api.updateIssue(content, {
+        ...(patch.title != null ? { title: patch.title } : {}),
+        ...(patch.body != null ? { body: patch.body } : {}),
+        ...(patch.state ? { state: patch.state } : {}),
+        ...(patch.stateReason ? { state_reason: patch.stateReason } : {}),
+      });
+  } catch (e) {
+    patchContent(qc, id, (c) => ({ ...c, ...before }));
+    if (patch.body != null && bodyBefore != null) setBody(bodyBefore);
+    throw e;
+  }
+  // The issue's own page and lists show the same title, text and state.
+  if (content.repository && content.number != null) {
+    const { owner, name } = content.repository;
+    for (const queryKey of [
+      issueKeys.detail(owner, name, content.number),
+      issueKeys.timeline(owner, name, content.number),
+      issueKeys.all(owner, name),
+    ])
+      void qc.invalidateQueries({ queryKey });
+  }
+}
+
 export function useUpdateContent() {
   const qc = useQueryClient();
   return useCallback(
-    async (
-      content: ItemContent,
-      patch: { title?: string; body?: string; state?: "open" | "closed"; stateReason?: string },
-    ) => {
-      if (!content.id) return;
-      const before = { title: content.title, state: content.state };
-      patchContent(qc, content.id, (c) => ({
-        ...c,
-        ...(patch.title != null ? { title: patch.title } : {}),
-        ...(patch.state ? { state: patch.state === "open" ? "OPEN" : "CLOSED" } : {}),
-      }));
-      try {
-        if (content.type === "DraftIssue")
-          await api.updateDraft(content.id, { title: patch.title, body: patch.body });
-        else
-          await api.updateIssue(content, {
-            ...(patch.title != null ? { title: patch.title } : {}),
-            ...(patch.body != null ? { body: patch.body } : {}),
-            ...(patch.state ? { state: patch.state } : {}),
-            ...(patch.stateReason ? { state_reason: patch.stateReason } : {}),
-          });
-        if (patch.body != null)
-          qc.setQueryData(projectKeys.detail(content.id), (d: { body: string } | undefined) =>
-            d ? { ...d, body: patch.body! } : d,
-          );
-      } catch (e) {
-        patchContent(qc, content.id, (c) => ({ ...c, ...before }));
-        throw new Error(errorText(e, "Couldn't save"));
-      }
-    },
+    (content: ItemContent, patch: ContentPatch) => updateContentWrite(qc, content, patch),
     [qc],
   );
 }
 
-export function useSetAssignees() {
+/** Set edits go out one at a time per issue, so adding then removing the same label ends removed. */
+const queues = new Map<string, Promise<unknown>>();
+function inOrder<T>(contentId: string, run: () => Promise<T>): Promise<T> {
+  const next = (queues.get(contentId) ?? Promise.resolve()).catch(() => {}).then(run);
+  queues.set(contentId, next);
+  void next
+    .finally(() => {
+      if (queues.get(contentId) === next) queues.delete(contentId);
+    })
+    .catch(() => {});
+  return next;
+}
+
+/**
+ * Add to and remove from a set on the issue as it is now. `next` lists are
+ * avoided on purpose: they would drop members we hadn't loaded.
+ */
+function applySet<T>(list: T[], add: T[], remove: T[], key: (x: T) => string) {
+  const drop = new Set(remove.map(key));
+  const kept = list.filter((x) => !drop.has(key(x)));
+  const have = new Set(kept.map(key));
+  return [...kept, ...add.filter((x) => !have.has(key(x)))];
+}
+
+interface SetEdit<T> {
+  list: (c: ItemContent) => T[];
+  patch: (c: ItemContent, next: T[]) => ItemContent;
+  key: (x: T) => string;
+  send: (c: ItemContent, add: string[], remove: string[]) => Promise<unknown>;
+}
+
+const assigneeSet: SetEdit<Person> = {
+  list: (c) => c.assignees,
+  patch: (c, assignees) => ({ ...c, assignees }),
+  key: (p) => p.login,
+  send: (...args) => api.setAssignees(...args),
+};
+const labelSet: SetEdit<Label> = {
+  list: (c) => c.labels,
+  patch: (c, labels) => ({ ...c, labels }),
+  key: (l) => l.name,
+  send: (...args) => api.setLabels(...args),
+};
+
+const latestContent = (qc: QueryClient, content: ItemContent) => {
+  for (const [, data] of qc.getQueriesData<ItemsData>({ queryKey: ["projects", "items"] })) {
+    const hit = data?.items.find((i) => i.content.id === content.id);
+    if (hit) return hit.content;
+  }
+  return content;
+};
+
+/** Returns Undo, which reverses only what this edit really changed. */
+async function editSet<T>(
+  qc: QueryClient,
+  set: SetEdit<T>,
+  content: ItemContent,
+  add: T[],
+  remove: T[],
+): Promise<() => Promise<void>> {
+  const { id } = content;
+  if (!id || (!add.length && !remove.length)) return async () => {};
+  const have = new Set(set.list(latestContent(qc, content)).map(set.key));
+  const added = add.filter((x) => !have.has(set.key(x)));
+  const removed = remove.filter((x) => have.has(set.key(x)));
+  const run = async (a: T[], r: T[], backA: T[], backR: T[]) => {
+    const apply = (x: T[], y: T[]) =>
+      patchContent(qc, id, (c) => set.patch(c, applySet(set.list(c), x, y, set.key)));
+    apply(a, r);
+    try {
+      await inOrder(id, () => set.send(content, a.map(set.key), r.map(set.key)));
+    } catch (e) {
+      apply(backA, backR);
+      throw e;
+    }
+  };
+  await run(add, remove, removed, added);
+  return async () => {
+    if (added.length || removed.length) await run(removed, added, added, removed);
+  };
+}
+
+export const editAssignees = (
+  qc: QueryClient,
+  content: ItemContent,
+  add: Person[],
+  remove: Person[],
+) => editSet(qc, assigneeSet, content, add, remove);
+
+export const editLabels = (qc: QueryClient, content: ItemContent, add: Label[], remove: Label[]) =>
+  editSet(qc, labelSet, content, add, remove);
+
+/** Assignee or label edits on any number of issues. Throws the first failure; returns Undo. */
+export function useEditSet<T extends Person | Label>(
+  edit: (
+    qc: QueryClient,
+    content: ItemContent,
+    add: T[],
+    remove: T[],
+  ) => Promise<() => Promise<void>>,
+) {
   const qc = useQueryClient();
   return useCallback(
-    async (content: ItemContent, next: { login: string; avatarUrl: string }[]) => {
-      if (!content.id) return;
-      const before = content.assignees;
-      const add = next.filter((n) => !before.some((b) => b.login === n.login)).map((n) => n.login);
-      const remove = before
-        .filter((b) => !next.some((n) => n.login === b.login))
-        .map((b) => b.login);
-      patchContent(qc, content.id, (c) => ({ ...c, assignees: next }));
-      try {
-        await api.setAssignees(content, add, remove);
-      } catch (e) {
-        patchContent(qc, content.id, (c) => ({ ...c, assignees: before }));
-        throw new Error(errorText(e, "Couldn't update assignees"));
-      }
+    async (contents: ItemContent[], add: T[], remove: T[]) => {
+      const ids = contents.map((c) => c.id ?? "");
+      const results = await Promise.allSettled(contents.map((c) => edit(qc, c, add, remove)));
+      throwFailed(ids, results);
+      return async () => {
+        const undos = results.flatMap((r) => (r.status === "fulfilled" ? [r.value()] : []));
+        throwFailed(ids, await Promise.allSettled(undos));
+      };
     },
-    [qc],
+    [qc, edit],
   );
 }
 
-export function useSetLabels() {
+/** Load the labels past the first page for an issue that has more, so a picker shows them all. */
+export function useAllLabels(content: ItemContent | null | undefined, enabled = true) {
   const qc = useQueryClient();
-  return useCallback(
-    async (content: ItemContent, next: ItemContent["labels"]) => {
-      if (!content.id) return;
-      const before = content.labels;
-      patchContent(qc, content.id, (c) => ({ ...c, labels: next }));
-      try {
-        await api.setLabels(
-          content,
-          next.map((l) => l.name),
-        );
-      } catch (e) {
-        patchContent(qc, content.id, (c) => ({ ...c, labels: before }));
-        throw new Error(errorText(e, "Couldn't update labels"));
-      }
-    },
-    [qc],
-  );
+  const id = enabled && content && content.moreLabels > 0 ? content.id : null;
+  useEffect(() => {
+    if (!id) return;
+    let live = true;
+    // Best effort: edits are diffs, so an incomplete list is only a display gap.
+    void api.fetchContentLabels(id).then(
+      (labels) => live && patchContent(qc, id, (c) => ({ ...c, labels, moreLabels: 0 })),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [qc, id]);
 }
 
 export function useSetMilestone() {
@@ -452,7 +689,7 @@ export function useSetMilestone() {
         await api.setMilestone(content, next?.number ?? null);
       } catch (e) {
         patchContent(qc, content.id, (c) => ({ ...c, milestone: before }));
-        throw new Error(errorText(e, "Couldn't update milestone"));
+        throw e;
       }
     },
     [qc],
@@ -476,7 +713,7 @@ export function useViewWrites(metaKey: readonly unknown[], projectId: string | u
   return {
     create: useCallback(
       async (name: string, layout: View["layout"]) => {
-        if (!projectId) throw new Error("Project not loaded");
+        if (!projectId) throw new Error("The project is still loading.");
         const view = await api.createView(projectId, name, layout);
         patchMeta(qc, metaKey, (m) => ({ ...m, views: [...m.views, view] }));
         return view;
@@ -503,7 +740,7 @@ export function useViewWrites(metaKey: readonly unknown[], projectId: string | u
           await api.updateView(viewId, patch);
         } catch (e) {
           if (prev) qc.setQueryData(metaKey, prev);
-          throw new Error(errorText(e, "Couldn't save the view"));
+          throw e;
         }
       },
       [qc, metaKey],
@@ -518,7 +755,7 @@ export function useViewWrites(metaKey: readonly unknown[], projectId: string | u
           await api.deleteView(viewId);
         } catch (e) {
           if (prev) qc.setQueryData(metaKey, prev);
-          throw new Error(errorText(e, "Couldn't delete the view"));
+          throw e;
         }
       },
       [qc, metaKey],
@@ -537,19 +774,9 @@ export function useUpdateProject(metaKey: readonly unknown[], projectId: string 
         void qc.invalidateQueries({ queryKey: ["projects", "owner"] });
       } catch (e) {
         if (prev) qc.setQueryData(metaKey, prev);
-        throw new Error(errorText(e, "Couldn't update the project"));
+        throw e;
       }
     },
     [qc, metaKey, projectId],
   );
-}
-
-export function errorText(e: unknown, fallback: string) {
-  const status = (e as { status?: number })?.status;
-  if (status === 403) return `${fallback}: you don't have permission`;
-  if (status === 404) return `${fallback}: not found`;
-  const msg = e instanceof Error ? e.message : "";
-  if (/permission|not authorized|must have/i.test(msg))
-    return `${fallback}: you don't have permission`;
-  return fallback;
 }

@@ -13,6 +13,7 @@ import {
   fetchOwnerProjects,
   fetchOwners,
   fetchProjectMeta,
+  fetchRepoPeople,
   fetchRepoPickers,
   fetchRepoProjects,
   fetchStatusUpdates,
@@ -33,7 +34,10 @@ export const projectKeys = {
     ["projects", "meta", kind, login, number] as const,
   items: (projectId: string, archived = false) =>
     ["projects", "items", projectId, archived] as const,
-  members: (projectId: string, query: string) => ["projects", "members", projectId, query] as const,
+  members: (projectId: string, query = "", archived = false) =>
+    query
+      ? (["projects", "members", projectId, archived, query] as const)
+      : (["projects", "members", projectId] as const),
   detail: (contentId: string) => ["projects", "detail", contentId] as const,
   updates: (projectId: string) => ["projects", "updates", projectId] as const,
   workflows: (projectId: string) => ["projects", "workflows", projectId] as const,
@@ -155,10 +159,11 @@ export function useViewMembers(
   projectId: string | undefined,
   filter: string | null,
   enabled = true,
+  archived = false,
 ) {
   return useQuery({
-    queryKey: projectKeys.members(projectId ?? "", filter ?? ""),
-    queryFn: () => fetchViewMembers(projectId!, filter!),
+    queryKey: projectKeys.members(projectId ?? "", filter ?? "", archived),
+    queryFn: () => fetchViewMembers(projectId!, filter!, archived),
     enabled: enabled && !!projectId && !!filter,
     staleTime: 30_000,
   });
@@ -205,6 +210,17 @@ export function useRepoPickers(nameWithOwner: string | null | undefined) {
     queryFn: () => fetchRepoPickers(nameWithOwner!),
     enabled: !!nameWithOwner,
     staleTime: 5 * 60_000,
+  });
+}
+
+/** People beyond the first page of a big repository, by name. */
+export function useRepoPeopleSearch(nameWithOwner: string | null | undefined, query: string) {
+  return useQuery({
+    queryKey: [...projectKeys.repoPickers(nameWithOwner ?? ""), "people", query],
+    queryFn: () => fetchRepoPeople(nameWithOwner!, query),
+    enabled: !!nameWithOwner && query.length > 0,
+    staleTime: 60_000,
+    placeholderData: (prev) => prev,
   });
 }
 

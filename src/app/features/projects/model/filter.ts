@@ -1,14 +1,13 @@
 /**
  * GitHub Projects filter syntax: parse, format and evaluate locally.
  *
- * A saved view's filter is evaluated by GitHub itself (items(query:)) so the
- * membership is exact. Locally we evaluate the same syntax for temporary
- * filters and instant feedback; anything we can't evaluate is reported as
- * `unsupported` and shown as a raw pill (docs/design/projects.md §10).
+ * What we can evaluate here matches GitHub's own engine (checked against
+ * items(query:) on real projects); every other term makes the whole filter go
+ * to GitHub, so a term is never silently ignored (docs/design/projects.md §10).
  */
 import type { ActiveFilter } from "@/app/components/ui/filter-bar";
-import type { Item } from "../data/types";
-import { iterationOf, iterationPhase, type ProjectSchema } from "./schema";
+import type { Field, Item, Iteration } from "../data/types";
+import { iterationOf, iterationRange, type ProjectSchema } from "./schema";
 
 export interface Term {
   key: string | null;
@@ -36,7 +35,7 @@ export function tokenize(query: string): string[] {
 const unquote = (s: string) => s.replace(/^"(.*)"$/, "$1");
 
 /** Split comma-separated values, respecting quotes. */
-function splitValues(s: string) {
+export function splitValues(s: string) {
   const out: string[] = [];
   let cur = "";
   let quoted = false;
@@ -86,155 +85,269 @@ export function fieldForKey(schema: ProjectSchema, key: string) {
   return schema.custom.find((f) => norm(f.name) === k) ?? null;
 }
 
-const BUILTIN = new Set([
-  "is",
-  "no",
-  "has",
-  "assignee",
-  "assignees",
-  "label",
-  "labels",
-  "repo",
-  "repository",
-  "milestone",
-  "title",
-  "type",
-]);
+/** The qualifier GitHub uses for a field name. */
+export const qualifier = (name: string) => name.trim().toLowerCase().replace(/\s+/g, "-");
 
-/** Can we evaluate this term in the browser? */
-export function supported(schema: ProjectSchema, t: Term) {
-  if (!t.key) return true;
-  if (BUILTIN.has(t.key)) return true;
-  const f = fieldForKey(schema, t.key);
-  return !!f && f.dataType !== "DATE" && f.dataType !== "NUMBER";
+const ALIAS: Record<string, string> = {
+  assignees: "assignee",
+  labels: "label",
+  repository: "repo",
+};
+
+const IS = new Set(["open", "closed", "merged", "draft", "issue", "pr"]);
+const PRESENCE = new Set(["assignee", "label", "milestone", "status", "title", "repo"]);
+
+/** Can we evaluate this term in the browser exactly as GitHub would? */
+export function supported(schema: ProjectSchema, t: Term): boolean {
+  // Free text also searches fields we don't load.
+  if (!t.key || !t.values.length) return false;
+  const key = ALIAS[t.key] ?? t.key;
+  switch (key) {
+    case "is":
+      return t.values.every((v) => IS.has(v.toLowerCase()));
+    case "assignee":
+    case "label":
+    case "repo":
+    case "milestone":
+    case "title":
+    case "reason":
+      return true;
+    case "last-updated":
+      return t.values.every((v) => /^\d+\s*days?$/i.test(v));
+    case "updated":
+    case "created":
+      return t.values.every((v) => parseRange(v, dateValue) !== null);
+    case "no":
+    case "has":
+      return t.values.every((v) => {
+        const k = ALIAS[v.toLowerCase()] ?? v.toLowerCase();
+        return PRESENCE.has(k) || !!fieldForKey(schema, k);
+      });
+  }
+  const f = fieldForKey(schema, key);
+  switch (f?.dataType) {
+    case "TEXT":
+    case "SINGLE_SELECT":
+      return true;
+    case "ITERATION":
+      return t.values.every((v) => parseRange(v, iterationValue(f)) !== null);
+    case "NUMBER":
+      return t.values.every((v) => parseRange(v, numberValue) !== null);
+    case "DATE":
+      return t.values.every((v) => parseRange(v, dateValue) !== null);
+    default:
+      return false;
+  }
 }
 
-function matchText(hay: string | null | undefined, needle: string) {
-  return !!hay && hay.toLowerCase().includes(needle.toLowerCase());
+/** GitHub compares whole values, ignoring case, with `*` as a wildcard. */
+function matches(value: string | null | undefined, want: string) {
+  if (value == null) return false;
+  if (!want.includes("*")) return value.toLowerCase() === want.toLowerCase();
+  const pattern = want
+    .split("*")
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join(".*");
+  return new RegExp(`^${pattern}$`, "is").test(value);
 }
 
-/** Evaluate one term; null if it can't be evaluated locally. */
+// ─── Comparisons and ranges ─────────────────────────────────────────────────
+
+type Comparable = string | number;
+/** Bounds of `>x`, `<=x`, `x..y`, `*..y` or a plain value. */
+interface Range {
+  min: Comparable | null;
+  max: Comparable | null;
+  minOpen: boolean;
+  maxOpen: boolean;
+}
+
+function parseRange(raw: string, read: (s: string) => Comparable | null): Range | null {
+  const s = raw.trim();
+  const closed = { minOpen: false, maxOpen: false };
+  if (s.includes("..")) {
+    const [a = "", b = ""] = s.split("..").map((x) => x.trim());
+    const min = a === "*" ? null : read(a);
+    const max = b === "*" ? null : read(b);
+    if ((a !== "*" && min === null) || (b !== "*" && max === null)) return null;
+    return { min, max, ...closed };
+  }
+  const [, op = "", rest = ""] = /^(>=|<=|>|<)?(.*)$/s.exec(s) ?? [];
+  const value = read(rest.trim());
+  if (value === null) return null;
+  if (op.startsWith(">")) return { min: value, max: null, minOpen: op === ">", maxOpen: false };
+  if (op.startsWith("<")) return { min: null, max: value, minOpen: false, maxOpen: op === "<" };
+  return { min: value, max: value, ...closed };
+}
+
+function inRange(value: Comparable | null | undefined, r: Range | null) {
+  if (value == null || !r) return false;
+  if (r.min !== null && (r.minOpen ? value <= r.min : value < r.min)) return false;
+  if (r.max !== null && (r.maxOpen ? value >= r.max : value > r.max)) return false;
+  return true;
+}
+
+const numberValue = (s: string) => (s !== "" && Number.isFinite(Number(s)) ? Number(s) : null);
+
+/** The local calendar day of a moment, as YYYY-MM-DD. */
+export function localDay(date = new Date()) {
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+}
+
+/** `2026-03-01` or `@today`, `@today-7d`, `@today+2w`, `@today-1m`. */
+function dateValue(s: string): string | null {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const m = /^@today(?:([+-])(\d+)([dwmqy])?)?$/i.exec(s);
+  if (!m) return null;
+  const d = new Date();
+  const n = (m[1] === "-" ? -1 : 1) * Number(m[2] ?? 0);
+  const unit = (m[3] ?? "d").toLowerCase();
+  if (unit === "d" || unit === "w") d.setDate(d.getDate() + n * (unit === "w" ? 7 : 1));
+  else {
+    const date = d.getDate();
+    d.setDate(1);
+    d.setMonth(d.getMonth() + n * (unit === "y" ? 12 : unit === "q" ? 3 : 1));
+    // Dec 31 minus a month is Nov 30, not Dec 1.
+    d.setDate(Math.min(date, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()));
+  }
+  return localDay(d);
+}
+
+const NOWHERE = "none";
+/** An iteration name or `@current`, `@next`, `@previous`, `@current+2`, as its start date. */
+const iterationValue = (field: Field) => (s: string) => {
+  const all: Iteration[] = [
+    ...(field.configuration?.completedIterations ?? []),
+    ...(field.configuration?.iterations ?? []),
+  ].sort((a, b) => a.startDate.localeCompare(b.startDate));
+  const m = /^@(current|next|previous)(?:([+-])(\d+))?$/i.exec(s);
+  if (!m) return all.find((it) => matches(it.title, s))?.startDate ?? null;
+  const now = Date.now();
+  const at = all.findIndex((it) => {
+    const r = iterationRange(it);
+    return r.start <= now && now < r.end;
+  });
+  // Between iterations, "next" is the first one still ahead and "previous" the last one behind.
+  const upcoming = all.findIndex((it) => iterationRange(it).start > now);
+  const ahead = upcoming < 0 ? all.length : upcoming;
+  const word = m[1]!.toLowerCase();
+  const base = word === "current" ? at : word === "next" ? ahead : at >= 0 ? at - 1 : ahead - 1;
+  if (word === "current" && at < 0) return NOWHERE;
+  return all[base + (m[2] === "-" ? -1 : 1) * Number(m[3] ?? 0)]?.startDate ?? NOWHERE;
+};
+
+// ─── Evaluation ─────────────────────────────────────────────────────────────
+
+/** Evaluate one term; null if only GitHub can. */
 export function evaluateTerm(
   schema: ProjectSchema,
   item: Item,
   t: Term,
   viewer: string | null,
 ): boolean | null {
-  const c = item.content;
-  const any = (pred: (v: string) => boolean) => t.values.some(pred);
-  let result: boolean | null;
-  if (!t.key) {
-    const q = t.values[0] ?? "";
-    result =
-      matchText(c.title, q) ||
-      (c.number != null && `#${c.number}`.startsWith(q.startsWith("#") ? q : `#${q}`) && q !== "");
-  } else
-    switch (t.key) {
-      case "is":
-        result = any((v) => {
-          switch (v.toLowerCase()) {
-            case "open":
-              return c.state === "OPEN";
-            case "closed":
-              return c.state === "CLOSED" || c.state === "MERGED";
-            case "merged":
-              return c.state === "MERGED";
-            case "draft":
-              return c.type === "DraftIssue" || c.isDraftPr;
-            case "issue":
-              return c.type === "Issue";
-            case "pr":
-              return c.type === "PullRequest";
-            case "archived":
-              return item.isArchived;
-            default:
-              return false;
-          }
-        });
-        break;
-      case "assignee":
-      case "assignees":
-        result = any((v) => {
-          const login = v === "@me" ? viewer : v;
-          return c.assignees.some((a) => a.login.toLowerCase() === login?.toLowerCase());
-        });
-        break;
-      case "label":
-      case "labels":
-        result = any((v) => c.labels.some((l) => l.name.toLowerCase() === v.toLowerCase()));
-        break;
-      case "repo":
-      case "repository":
-        result = any((v) => {
-          const r = c.repository?.nameWithOwner.toLowerCase();
-          return !!r && (r === v.toLowerCase() || r.endsWith(`/${v.toLowerCase()}`));
-        });
-        break;
-      case "milestone":
-        result = any((v) => c.milestone?.title.toLowerCase() === v.toLowerCase());
-        break;
-      case "title":
-        result = any((v) => matchText(c.title, v));
-        break;
-      case "type":
-        result = any((v) => {
-          const s = v.toLowerCase();
-          return (
-            (s === "issue" && c.type === "Issue") ||
-            (s === "pr" && c.type === "PullRequest") ||
-            (s === "draft" && c.type === "DraftIssue")
-          );
-        });
-        break;
-      case "no":
-      case "has": {
-        const present = (key: string) => {
-          switch (key) {
-            case "assignee":
-            case "assignees":
-              return c.assignees.length > 0;
-            case "label":
-            case "labels":
-              return c.labels.length > 0;
-            case "milestone":
-              return !!c.milestone;
-            default: {
-              const f = fieldForKey(schema, key);
-              return f ? item.values[f.id] != null : null;
-            }
-          }
-        };
-        const checks = t.values.map((v) => present(v.toLowerCase()));
-        if (checks.some((x) => x === null)) return null;
-        result = t.key === "has" ? checks.some(Boolean) : checks.some((x) => !x);
-        break;
-      }
-      default: {
-        const f = fieldForKey(schema, t.key);
-        if (!f) return null;
-        const v = item.values[f.id];
-        if (f.dataType === "SINGLE_SELECT") {
-          const name =
-            v?.kind === "option" ? f.options?.find((o) => o.id === v.optionId)?.name : undefined;
-          result = any((want) => !!name && name.toLowerCase() === want.toLowerCase());
-        } else if (f.dataType === "ITERATION") {
-          const it = iterationOf(schema, item, f);
-          result = any((want) => {
-            if (!it) return false;
-            const w = want.toLowerCase();
-            if (w === "@current" || w === "@next" || w === "@previous")
-              return iterationPhase(f, it.iteration.id) === w.slice(1);
-            return it.iteration.title.toLowerCase() === w;
-          });
-        } else if (f.dataType === "TEXT") {
-          result = any((want) => v?.kind === "text" && matchText(v.text, want));
-        } else return null;
-      }
-    }
+  if (!supported(schema, t)) return null;
+  const result = positive(schema, item, t, viewer);
   return t.negate ? !result : result;
 }
 
-/** Evaluate a whole filter: terms AND together. null if any term is unsupported. */
+function positive(schema: ProjectSchema, item: Item, t: Term, viewer: string | null): boolean {
+  const c = item.content;
+  const any = (pred: (v: string) => boolean) => t.values.some(pred);
+  const key = ALIAS[t.key!] ?? t.key!;
+  // The item's own timestamps, not the issue's; GitHub buckets them by UTC day.
+  const day = (iso: string) => iso.slice(0, 10) || null;
+  const has = (raw: string) => {
+    const k = ALIAS[raw.toLowerCase()] ?? raw.toLowerCase();
+    const f = fieldForKey(schema, k);
+    if (f) return item.values[f.id] != null;
+    switch (k) {
+      case "assignee":
+        return c.assignees.length > 0;
+      case "label":
+        return c.labels.length > 0;
+      case "milestone":
+        return !!c.milestone;
+      case "repo":
+        return !!c.repository;
+      default:
+        return true;
+    }
+  };
+  switch (key) {
+    case "is":
+      return any((v) => {
+        switch (v.toLowerCase()) {
+          // Draft issues are open issues to GitHub.
+          case "open":
+            return c.state === "OPEN" || c.type === "DraftIssue";
+          case "closed":
+            return c.state === "CLOSED" || c.state === "MERGED";
+          case "merged":
+            return c.state === "MERGED";
+          case "draft":
+            return c.type === "DraftIssue" || c.isDraftPr;
+          case "issue":
+            return c.type === "Issue" || c.type === "DraftIssue";
+          default:
+            return c.type === "PullRequest";
+        }
+      });
+    case "assignee":
+      return any((v) => {
+        const login = v === "@me" ? viewer : v;
+        return !!login && c.assignees.some((a) => matches(a.login, login));
+      });
+    case "label":
+      return any((v) => c.labels.some((l) => matches(l.name, v)));
+    case "repo":
+      return any((v) => matches(c.repository?.nameWithOwner, v));
+    case "milestone":
+      return any((v) => matches(c.milestone?.title, v));
+    case "title":
+      return any((v) => matches(c.title, v));
+    case "reason":
+      return any((v) => !!c.stateReason && norm(c.stateReason) === norm(v));
+    case "last-updated":
+      // "Not updated in the last N days".
+      return any((v) =>
+        inRange(day(item.updatedAt), parseRange(`<=@today-${Number.parseInt(v, 10)}d`, dateValue)),
+      );
+    case "updated":
+      return any((v) => inRange(day(item.updatedAt), parseRange(v, dateValue)));
+    case "created":
+      return any((v) => inRange(day(item.createdAt), parseRange(v, dateValue)));
+    case "no":
+      return any((v) => !has(v));
+    case "has":
+      return any(has);
+  }
+  const f = fieldForKey(schema, key)!;
+  const v = item.values[f.id];
+  switch (f.dataType) {
+    case "SINGLE_SELECT": {
+      const name =
+        v?.kind === "option" ? f.options?.find((o) => o.id === v.optionId)?.name : undefined;
+      return any((want) => matches(name, want));
+    }
+    case "ITERATION": {
+      const start = iterationOf(schema, item, f)?.iteration.startDate;
+      return any((want) => inRange(start, parseRange(want, iterationValue(f))));
+    }
+    case "NUMBER":
+      return any((want) =>
+        inRange(v?.kind === "number" ? v.number : null, parseRange(want, numberValue)),
+      );
+    case "DATE":
+      return any((want) =>
+        inRange(v?.kind === "date" ? v.date : null, parseRange(want, dateValue)),
+      );
+    default:
+      return any((want) => matches(v?.kind === "text" ? v.text : null, want));
+  }
+}
+
+/** Evaluate a whole filter: terms AND together. null if any term needs GitHub. */
 export function evaluate(
   schema: ProjectSchema,
   item: Item,
@@ -252,17 +365,29 @@ export function evaluate(
 
 // ─── Filter pills ⇄ syntax ──────────────────────────────────────────────────
 
-/** Pill field ids are qualifier keys; values are single. */
-export function termsToPills(terms: Term[]): { pills: ActiveFilter[]; rest: Term[] } {
-  const pills: ActiveFilter[] = [];
-  const rest: Term[] = [];
-  for (const t of terms) {
-    if (t.key && t.key !== "no" && t.key !== "has" && t.values.length === 1)
-      pills.push({ fieldId: t.key, op: t.negate ? "is_not" : "is", value: t.values[0]! });
-    else rest.push(t);
-  }
-  return { pills, rest };
+/** Pill field for a term the filter menu has no editor for: its value is the raw text. */
+export const RAW = "~raw";
+
+/**
+ * One pill per term, in order, so editing one pill never reorders or drops the
+ * rest of the filter. Pill field ids are qualifiers; several values are comma-separated.
+ */
+export function termsToPills(terms: Term[], known: (key: string) => boolean): ActiveFilter[] {
+  return terms.map((t) => {
+    const key = t.key ? (ALIAS[t.key] ?? t.key) : null;
+    if (!key || !t.values.length || !known(key)) return { fieldId: RAW, op: "is", value: t.raw };
+    const [only] = t.values;
+    return {
+      fieldId: key,
+      op: t.negate ? "is_not" : "is",
+      value: t.values.length === 1 && !only!.includes(",") ? only! : t.values.map(quote).join(","),
+    };
+  });
 }
 
 export const pillsToTerms = (pills: ActiveFilter[]): Term[] =>
-  pills.map((p) => ({ key: p.fieldId, negate: p.op === "is_not", values: [p.value], raw: "" }));
+  pills.flatMap((p) =>
+    p.fieldId === RAW
+      ? parseFilter(p.value)
+      : [{ key: p.fieldId, negate: p.op === "is_not", values: splitValues(p.value), raw: "" }],
+  );

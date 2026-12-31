@@ -171,3 +171,15 @@ export function iterationPhase(
 export function isClosed(item: Item) {
   return item.content.state === "CLOSED" || item.content.state === "MERGED";
 }
+
+/**
+ * Whether a closed or merged item needs its own glyph: only when its Status
+ * doesn't already say so ("Done" on a closed issue would say it twice).
+ */
+export function closedWithoutStatus(schema: ProjectSchema, item: Item): boolean {
+  if (!isClosed(item)) return false;
+  if (!schema.status) return true;
+  const value = item.values[schema.status.id];
+  const { kind } = statusKind(schema.status, value?.kind === "option" ? value.optionId : undefined);
+  return kind !== "done" && kind !== "canceled";
+}

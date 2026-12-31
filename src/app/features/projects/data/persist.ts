@@ -9,7 +9,8 @@ import type { QueryClient } from "@tanstack/react-query";
 import { clear, createStore, del, get, set, type UseStore } from "idb-keyval";
 import { useAuthStore } from "@/app/stores/auth";
 
-const VERSION = 1;
+/** Bump when a cached shape changes: old snapshots are then ignored. */
+const VERSION = 2;
 const MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 
 let store: UseStore | null = null;

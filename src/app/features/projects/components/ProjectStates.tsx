@@ -2,19 +2,14 @@
  * Loading, empty and error states (docs/design/projects.md §9). Skeletons
  * mirror each layout's final geometry exactly.
  */
-import { AlertCircle, Archive, SquareKanban } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { Archive, SearchX, SquareKanban } from "lucide-react";
+import { type ReactNode, useCallback, useState } from "react";
+import { EmptyState, ErrorState } from "@/app/components/PageState";
 import { Button } from "@/app/components/ui/button";
 import { Container } from "@/app/components/ui/Container";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/app/components/ui/dialog";
+import { ConfirmDialog } from "@/app/components/ui/confirm-dialog";
 import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
+import { explain } from "../data/errors";
 import type { Layout } from "../data/types";
 
 const ROW_WIDTHS = ["58%", "42%", "66%", "36%", "52%", "47%", "61%", "39%"];
@@ -23,7 +18,7 @@ function ListSkeleton() {
   return (
     <Container className="pt-2">
       <SkeletonGroup className="flex flex-col gap-1" label="Loading items">
-        <div className="flex min-h-10 items-center gap-2 rounded-md bg-muted/60 px-3">
+        <div className="flex min-h-10 items-center gap-2 rounded-md px-3">
           <Skeleton className="size-3.5 rounded-full" />
           <Skeleton className="h-3 w-24" />
         </div>
@@ -100,15 +95,6 @@ function Loading({ layout }: { layout: Layout }) {
   return <ListSkeleton />;
 }
 
-function Centered({ icon, children }: { icon: ReactNode; children: ReactNode }) {
-  return (
-    <div className="flex flex-col items-center gap-3 px-5 py-16 text-center">
-      {icon}
-      {children}
-    </div>
-  );
-}
-
 function Empty({
   filtered,
   archived,
@@ -119,88 +105,82 @@ function Empty({
   onClear: () => void;
 }) {
   return (
-    <Centered
-      icon={
-        archived ? (
-          <Archive className="size-5 text-(--color-fg-faint)" aria-hidden />
-        ) : (
-          <SquareKanban className="size-5 text-(--color-fg-faint)" aria-hidden />
+    <EmptyState
+      icon={archived ? Archive : filtered ? SearchX : SquareKanban}
+      title={
+        filtered
+          ? `No ${archived ? "archived " : ""}items match`
+          : archived
+            ? "No archived items"
+            : "No items yet"
+      }
+      description={
+        filtered
+          ? "Change or clear the search and filters to see more."
+          : archived
+            ? "Items you archive keep their field values and can be restored from here."
+            : "Issues, pull requests and drafts added to this project show up here."
+      }
+      action={
+        filtered && (
+          <Button variant="secondary" size="sm" onClick={onClear}>
+            Clear filters
+          </Button>
         )
       }
-    >
-      <p className="text-body text-muted-foreground">
-        {archived ? "No archived items." : filtered ? "No items match." : "No items in this view."}
-      </p>
-      {filtered && (
-        <Button variant="link" size="sm" onClick={onClear}>
-          Clear filters
-        </Button>
-      )}
-    </Centered>
+    />
   );
 }
 
-function ErrorState({ error, onRetry }: { error: unknown; onRetry: () => void }) {
-  const message = error instanceof Error ? error.message : "";
-  const scope = /scope|project/i.test(message) && /permission|scope|access/i.test(message);
-  return (
-    <Centered icon={<AlertCircle className="size-5 text-destructive" aria-hidden />}>
-      <p className="text-body text-muted-foreground">
-        {scope
-          ? "Githut needs permission to read your projects."
-          : /unavailable/i.test(message)
-            ? message
-            : "Couldn't load this project."}
-      </p>
-      <Button variant={scope ? "default" : "outline"} size="sm" onClick={onRetry}>
-        {scope ? "Authorize" : "Retry"}
-      </Button>
-    </Centered>
-  );
+function LoadError({
+  title = "Couldn't load this project",
+  error,
+  onRetry,
+}: {
+  title?: string;
+  error: unknown;
+  onRetry: () => void;
+}) {
+  const reason = error instanceof Error && /unavailable/i.test(error.message) ? error.message : "";
+  return <ErrorState title={title} error={new Error(reason || explain(error))} onRetry={onRetry} />;
 }
 
-export const ProjectStates = { Loading, Empty, Error: ErrorState };
+export const ProjectStates = { Loading, Empty, Error: LoadError };
 
-/** A confirm built on the app Dialog (no scroll lock; DESIGN.md › Settings). */
+export interface ConfirmRequest {
+  title: string;
+  body: ReactNode;
+  action: string;
+  destructive?: boolean;
+  /** Runs while the dialog waits; a rejection is shown there and can be retried. */
+  run: () => unknown;
+}
+
+/** One confirm dialog for a page's destructive actions. */
 export function useConfirm() {
-  const [req, setReq] = useState<{
-    title: string;
-    body: ReactNode;
-    action: string;
-    destructive?: boolean;
-    resolve: (ok: boolean) => void;
-  } | null>(null);
-  const confirm = (opts: {
-    title: string;
-    body: ReactNode;
-    action: string;
-    destructive?: boolean;
-  }) => new Promise<boolean>((resolve) => setReq({ ...opts, resolve }));
-  const close = (ok: boolean) => {
-    req?.resolve(ok);
-    setReq(null);
-  };
+  const [open, setOpen] = useState(false);
+  // Outlives `open`, so the text doesn't vanish while the dialog fades out.
+  const [req, setReq] = useState<ConfirmRequest | null>(null);
+  const confirm = useCallback((next: ConfirmRequest) => {
+    setReq(next);
+    setOpen(true);
+  }, []);
   const dialog = (
-    <Dialog open={!!req} onOpenChange={(o) => !o && close(false)}>
-      <DialogContent className="max-w-sm" showCloseButton={false}>
-        <DialogHeader>
-          <DialogTitle>{req?.title}</DialogTitle>
-          <DialogDescription>{req?.body}</DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button variant="ghost" onClick={() => close(false)}>
-            Cancel
-          </Button>
-          <Button
-            variant={req?.destructive ? "destructive" : "default"}
-            onClick={() => close(true)}
-            autoFocus
-          >
-            {req?.action}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <ConfirmDialog
+      open={open}
+      onOpenChange={setOpen}
+      title={req?.title ?? ""}
+      description={req?.body}
+      confirmLabel={req?.action ?? "Continue"}
+      destructive={req?.destructive}
+      onConfirm={async () => {
+        try {
+          await req?.run();
+        } catch (e) {
+          throw new Error(explain(e));
+        }
+      }}
+    />
   );
   return { confirm, dialog };
 }

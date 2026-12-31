@@ -35,7 +35,7 @@ export const STATUS_FIELD = `statusField: field(name: "Status") { ... on Project
 
 const VIEW = `
   id number name layout filter
-  fields(first: 50) { nodes { ${FIELD_ID} } }
+  fields(first: 100) { nodes { ${FIELD_ID} } }
   groupByFields(first: 3) { nodes { ${FIELD_ID} } }
   verticalGroupByFields(first: 3) { nodes { ${FIELD_ID} } }
   sortByFields(first: 5) { nodes { direction field { ${FIELD_ID} } } }
@@ -44,16 +44,18 @@ const VIEW = `
 export const PROJECT_META = `
   ${PROJECT_SUMMARY}
   readme viewerCanClose viewerCanReopen
-  fields(first: 50) { nodes { ${FIELD} } }
-  views(first: 50) { nodes { ${VIEW} } }
+  fields(first: 100) { nodes { ${FIELD} } }
+  views(first: 100) { nodes { ${VIEW} } }
   statusUpdates(first: 1, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { ${STATUS_UPDATE} } }
-  linkedRepositories: repositories(first: 50) { nodes { id name nameWithOwner } }
+  linkedRepositories: repositories(first: 100) { nodes { id name nameWithOwner } }
   archivedItems: items(first: 1, archivedStates: [ARCHIVED]) { totalCount }
 `;
 
 const REPO = "repository { id name nameWithOwner owner { login } }";
-const PEOPLE = "assignees(first: 5) { nodes { login avatarUrl } }";
-const LABELS = "labels(first: 8) { nodes { id name color } }";
+/** GitHub caps an issue at 10 assignees, so this is all of them. */
+export const PEOPLE = "assignees(first: 10) { nodes { login avatarUrl } }";
+/** An issue can carry up to 100; totalCount marks the set as cut short. */
+const LABELS = "labels(first: 20) { totalCount nodes { id name color } }";
 
 const CONTENT = `
   __typename
@@ -63,7 +65,7 @@ const CONTENT = `
     ${REPO} ${PEOPLE} ${LABELS}
     milestone { id title dueOn }
     subIssuesSummary { total completed }
-    closedByPullRequestsReferences(first: 3, includeClosedPrs: true) { nodes { number state isDraft } }
+    closedByPullRequestsReferences(first: 3, includeClosedPrs: true) { nodes { number state isDraft repository { nameWithOwner } } }
   }
   ... on PullRequest {
     id title number url state isDraft updatedAt viewerCanUpdate
@@ -127,9 +129,9 @@ export const Q = {
       fieldValues(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { ${VALUES} } }
     } }
   }`,
-  viewMembers: `query ProjectViewMembers($id: ID!, $query: String!, $after: String) {
+  viewMembers: `query ProjectViewMembers($id: ID!, $query: String!, $after: String, $archived: [ProjectV2ItemArchivedState!]) {
     node(id: $id) { ... on ProjectV2 {
-      items(first: 100, after: $after, query: $query) { pageInfo { hasNextPage endCursor } nodes { id } }
+      items(first: 100, after: $after, query: $query, archivedStates: $archived) { pageInfo { hasNextPage endCursor } nodes { id } }
     } }
   }`,
   itemDetail: `query ProjectItemDetail($id: ID!) {
@@ -138,19 +140,25 @@ export const Q = {
       ... on DraftIssue { id body }
       ... on Issue {
         id body
-        subIssues(first: 50) { nodes { id number title state stateReason repository { nameWithOwner } ${PEOPLE} } }
-        blockedBy(first: 20) { nodes { id number title state repository { nameWithOwner } } }
-        blocking(first: 20) { nodes { id number title state repository { nameWithOwner } } }
-        closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { id number title state isDraft repository { nameWithOwner } } }
-        projectItems(first: 20) { nodes { id project { id title number owner { ${OWNER} } ${STATUS_FIELD} }
+        parent { id number title state repository { nameWithOwner } }
+        subIssues(first: 100) { nodes { id number title state stateReason repository { nameWithOwner } ${PEOPLE} } }
+        blockedBy(first: 50) { nodes { id number title state repository { nameWithOwner } } }
+        blocking(first: 50) { nodes { id number title state repository { nameWithOwner } } }
+        closedByPullRequestsReferences(first: 25, includeClosedPrs: true) { nodes { id number title state isDraft repository { nameWithOwner } } }
+        projectItems(first: 50) { nodes { id project { id title number owner { ${OWNER} } ${STATUS_FIELD} }
           status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { optionId name color } } } }
       }
       ... on PullRequest {
         id body
-        projectItems(first: 20) { nodes { id project { id title number owner { ${OWNER} } ${STATUS_FIELD} }
+        projectItems(first: 50) { nodes { id project { id title number owner { ${OWNER} } ${STATUS_FIELD} }
           status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { optionId name color } } } }
       }
     }
+  }`,
+  contentLabels: `query ProjectContentLabels($id: ID!, $after: String) {
+    node(id: $id) { ... on Labelable {
+      labels(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id name color } }
+    } }
   }`,
   statusUpdates: `query ProjectStatusUpdates($id: ID!, $after: String) {
     node(id: $id) { ... on ProjectV2 {
@@ -169,8 +177,9 @@ export const Q = {
       ... on PullRequest { id number title state isDraft repository { nameWithOwner } }
     } }
   }`,
-  viewerRepos: `query ProjectViewerRepos {
-    viewer { repositories(first: 100, orderBy: { field: PUSHED_AT, direction: DESC }, affiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER]) {
+  viewerRepos: `query ProjectViewerRepos($after: String) {
+    viewer { repositories(first: 100, after: $after, orderBy: { field: PUSHED_AT, direction: DESC }, affiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER]) {
+      pageInfo { hasNextPage endCursor }
       nodes { id name nameWithOwner owner { login } }
     } }
   }`,
@@ -180,9 +189,24 @@ export const Q = {
   repoAssignable: `query ProjectRepoPickers($owner: String!, $name: String!) {
     repository(owner: $owner, name: $name) {
       id
-      labels(first: 100) { nodes { id name color } }
-      assignableUsers(first: 100) { nodes { id login avatarUrl } }
-      milestones(first: 50, states: OPEN) { nodes { id number title dueOn } }
+      labels(first: 100) { pageInfo { hasNextPage endCursor } nodes { id name color } }
+      assignableUsers(first: 100) { pageInfo { hasNextPage } nodes { id login avatarUrl } }
+      milestones(first: 100, states: OPEN) { pageInfo { hasNextPage endCursor } nodes { id number title dueOn } }
+    }
+  }`,
+  repoLabels: `query ProjectRepoLabels($owner: String!, $name: String!, $after: String) {
+    repository(owner: $owner, name: $name) {
+      labels(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id name color } }
+    }
+  }`,
+  repoMilestones: `query ProjectRepoMilestones($owner: String!, $name: String!, $after: String) {
+    repository(owner: $owner, name: $name) {
+      milestones(first: 100, after: $after, states: OPEN) { pageInfo { hasNextPage endCursor } nodes { id number title dueOn } }
+    }
+  }`,
+  repoPeople: `query ProjectRepoPeople($owner: String!, $name: String!, $query: String!) {
+    repository(owner: $owner, name: $name) {
+      assignableUsers(first: 50, query: $query) { nodes { id login avatarUrl } }
     }
   }`,
 };

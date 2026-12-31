@@ -51,6 +51,33 @@ export function parseGroupBy(s: string | null | undefined): GroupBy {
 const fmtDay = (ms: number) =>
   new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 
+const dayLabel = (day: string) =>
+  new Date(`${day}T00:00:00Z`).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+
+/** The grouping a saved GitHub view asks for, or none if we can't show it. */
+export function groupByField(schema: ProjectSchema, fieldId: string | undefined): GroupBy {
+  const field = fieldId ? schema.byId.get(fieldId) : undefined;
+  switch (field?.dataType) {
+    case undefined:
+      return { kind: "none" };
+    case "ASSIGNEES":
+      return { kind: "assignee" };
+    case "REPOSITORY":
+      return { kind: "repository" };
+    case "MILESTONE":
+      return { kind: "milestone" };
+    default:
+      return schema.custom.includes(field!)
+        ? { kind: "field", fieldId: field!.id }
+        : { kind: "none" };
+  }
+}
+
 export function iterationRangeLabel(start: string, duration: number) {
   const r = iterationRange({ id: "", title: "", startDate: start, duration });
   return `${fmtDay(r.start)} – ${fmtDay(r.end - 86_400_000)}`;
@@ -179,7 +206,47 @@ export function groupItems(
         }),
       ]);
     }
-    return groupItems(schema, items, { kind: "none" });
+    // Text, number and date fields: one group per value in use, in order.
+    const buckets = new Map<string, { label: string; items: Item[] }>();
+    const none: Item[] = [];
+    for (const i of items) {
+      const v = i.values[field.id];
+      const raw =
+        v?.kind === "text"
+          ? v.text
+          : v?.kind === "number"
+            ? v.number
+            : v?.kind === "date"
+              ? v.date
+              : null;
+      if (raw === null || raw === "") {
+        none.push(i);
+        continue;
+      }
+      const key = String(raw);
+      const label = v?.kind === "date" ? dayLabel(key) : key;
+      if (!buckets.has(key)) buckets.set(key, { label, items: [] });
+      buckets.get(key)!.items.push(i);
+    }
+    const order = [...buckets].sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));
+    return finish([
+      {
+        key: NONE,
+        label: `No ${field.name}`,
+        lead: { kind: "none" },
+        items: none,
+        value: { fieldId: field.id, kind: "clear" },
+        sum: null,
+      },
+      ...order.map(([key, b]) => ({
+        key,
+        label: b.label,
+        lead: { kind: "none" as const },
+        items: b.items,
+        value: null,
+        sum: null,
+      })),
+    ]);
   }
 
   // Content groupings (assignee / repository / milestone): order by first appearance.
@@ -219,17 +286,58 @@ export function groupItems(
 
 export type SortBy = { fieldId: string; direction: "ASC" | "DESC" } | null;
 
-/** Manual order (GitHub's project order) unless a sort is given. */
-export function sortItems(schema: ProjectSchema, items: Item[], sort: SortBy): Item[] {
-  if (!sort) return items;
-  const field = schema.byId.get(sort.fieldId);
-  const dir = sort.direction === "DESC" ? -1 : 1;
-  const keyOf = (i: Item): string | number | null => {
-    if (sort.fieldId === "title") return i.content.title.toLowerCase();
-    if (sort.fieldId === "updated") return i.content.updatedAt || i.updatedAt;
-    if (sort.fieldId === "created") return i.createdAt;
-    if (!field) return null;
-    const v = i.values[field.id];
+/** GitHub's project order unless sorts are given; later ones break ties. */
+export function sortItems(
+  schema: ProjectSchema,
+  items: Item[],
+  sort: SortBy | NonNullable<SortBy>[],
+): Item[] {
+  const sorts = (Array.isArray(sort) ? sort : [sort]).filter((s) => s !== null);
+  if (!sorts.length) return items;
+  const readers = sorts.map((s) => ({
+    read: sortKey(schema, s.fieldId),
+    dir: s.direction === "DESC" ? -1 : 1,
+  }));
+  return items
+    .map((item, index) => ({ item, index, keys: readers.map((r) => r.read(item)) }))
+    .sort((a, b) => {
+      for (const [n, { dir }] of readers.entries()) {
+        const x = a.keys[n] ?? null;
+        const y = b.keys[n] ?? null;
+        if (x === y) continue;
+        // Empty values last regardless of direction.
+        if (x === null) return 1;
+        if (y === null) return -1;
+        return x < y ? -dir : dir;
+      }
+      return a.index - b.index;
+    })
+    .map((x) => x.item);
+}
+
+function sortKey(schema: ProjectSchema, fieldId: string): (i: Item) => string | number | null {
+  const field = schema.byId.get(fieldId);
+  switch (field?.dataType ?? fieldId) {
+    case "TITLE":
+    case "title":
+      return (i) => i.content.title.toLowerCase();
+    case "UPDATED":
+    case "updated":
+      return (i) => i.updatedAt;
+    case "CREATED":
+    case "created":
+      return (i) => i.createdAt;
+    case "ASSIGNEES":
+      return (i) => i.content.assignees[0]?.login.toLowerCase() ?? null;
+    case "LABELS":
+      return (i) => i.content.labels[0]?.name.toLowerCase() ?? null;
+    case "MILESTONE":
+      return (i) => i.content.milestone?.title.toLowerCase() ?? null;
+    case "REPOSITORY":
+      return (i) => i.content.repository?.nameWithOwner.toLowerCase() ?? null;
+  }
+  return (i) => {
+    const v = field && i.values[field.id];
     if (!v) return null;
     switch (v.kind) {
       case "option":
@@ -244,16 +352,4 @@ export function sortItems(schema: ProjectSchema, items: Item[], sort: SortBy): I
         return v.text.toLowerCase();
     }
   };
-  return [...items]
-    .map((item, index) => ({ item, index, key: keyOf(item) }))
-    .sort((a, b) => {
-      // Empty values last regardless of direction, then stable.
-      if (a.key == null && b.key == null) return a.index - b.index;
-      if (a.key == null) return 1;
-      if (b.key == null) return -1;
-      if (a.key < b.key) return -dir;
-      if (a.key > b.key) return dir;
-      return a.index - b.index;
-    })
-    .map((x) => x.item);
 }

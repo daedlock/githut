@@ -8,11 +8,10 @@
  * and a popover that mounted already open would close on StrictMode's replay.
  */
 import { createContext, useCallback, useContext, useMemo, useRef } from "react";
-import { Avatar } from "@/app/components/ui/avatar";
-import { type PickerItem, SidebarPicker } from "@/app/features/pulls/components/SidebarPicker";
-import { useRepoPickers } from "../data/queries";
-import type { Field, FieldValue, Item, ItemContent } from "../data/types";
+import { SidebarPicker } from "@/app/features/pulls/components/SidebarPicker";
+import type { Field, FieldValue, Item, Label, Person } from "../data/types";
 import type { ProjectSchema } from "../model/schema";
+import { ContentPicker } from "./ContentPicker";
 import { DatePicker, InlineValueInput, useFieldOptions } from "./fields";
 import type { EditTarget } from "./ItemRow";
 
@@ -55,10 +54,10 @@ function Anchor({
 }
 
 type ContentSetters = {
-  onSetAssignees: (content: ItemContent, next: { login: string; avatarUrl: string }[]) => void;
-  onSetLabels: (content: ItemContent, next: ItemContent["labels"]) => void;
+  onEditAssignees: (items: Item[], add: Person[], remove: Person[]) => void;
+  onEditLabels: (items: Item[], add: Label[], remove: Label[]) => void;
   onSetMilestone: (
-    content: ItemContent,
+    items: Item[],
     next: { id: string; title: string; dueOn: string | null; number: number } | null,
   ) => void;
 };
@@ -148,7 +147,7 @@ export function EditorHost({
       )}
       <ContentHost
         open={kind === "content"}
-        item={kind === "content" ? (items[0] ?? null) : null}
+        items={kind === "content" ? items : NO_ITEMS}
         target={kind === "content" ? (target ?? null) : null}
         rect={rect}
         onClose={onClose}
@@ -227,90 +226,44 @@ function OptionHost({
   );
 }
 
-/** Assignees, labels, milestone: from the item's repository. */
+const NO_ITEMS: Item[] = [];
+
+/**
+ * Assignees, labels and milestone, from the items' repository. A selection can
+ * be edited together when it's all in one repository.
+ */
 function ContentHost({
   open,
-  item,
+  items,
   target,
   rect,
   onClose,
-  onSetAssignees,
-  onSetLabels,
+  onEditAssignees,
+  onEditLabels,
   onSetMilestone,
 }: {
   open: boolean;
-  item: Item | null;
+  items: Item[];
   target: EditTarget | null;
   rect: Rect;
   onClose: () => void;
 } & ContentSetters) {
-  const c = item?.content;
-  const repo = useRepoPickers(open ? c?.repository?.nameWithOwner : null);
-  const kind = target?.kind;
-  const items: PickerItem[] = useMemo(() => {
-    const data = repo.data;
-    if (!data) return [];
-    if (kind === "assignees")
-      return data.people.map((p) => ({
-        id: p.login,
-        label: p.login,
-        icon: <Avatar login={p.login} avatarUrl={p.avatarUrl} size="sm" />,
-      }));
-    if (kind === "labels")
-      return data.labels.map((l) => ({ id: l.name, label: l.name, color: l.color }));
-    return data.milestones.map((m) => ({ id: m.id, label: m.title }));
-  }, [repo.data, kind]);
-  const selected = useMemo(
-    () =>
-      new Set(
-        !c
-          ? []
-          : kind === "assignees"
-            ? c.assignees.map((a) => a.login)
-            : kind === "labels"
-              ? c.labels.map((l) => l.name)
-              : c.milestone
-                ? [c.milestone.id]
-                : [],
-      ),
-    [c, kind],
+  const editable = useMemo(
+    () => items.filter((i) => i.content.repository && i.content.number != null),
+    [items],
   );
-  const title =
-    kind === "assignees" ? "Assign people" : kind === "labels" ? "Apply labels" : "Set milestone";
+  const contents = useMemo(() => editable.map((i) => i.content), [editable]);
+  const kind = target?.kind;
   return (
-    <SidebarPicker
-      title={title}
-      ariaLabel={title}
-      items={items}
-      selectedIds={selected}
-      loading={open && repo.isPending && !!c?.repository}
-      emptyText={c?.repository ? "No matches" : "Drafts have no repository"}
+    <ContentPicker
+      kind={kind === "labels" || kind === "milestone" ? kind : "assignees"}
+      contents={contents}
       open={open}
       onOpenChange={(o) => !o && onClose()}
-      closeOnSelect={kind === "milestone"}
-      align="start"
+      onAssignees={(add, remove) => onEditAssignees(editable, add, remove)}
+      onLabels={(add, remove) => onEditLabels(editable, add, remove)}
+      onMilestone={(next) => onSetMilestone(editable, next)}
       trigger={<Anchor rect={open ? rect : NO_RECT} />}
-      onToggle={(id, next) => {
-        if (!c) return;
-        if (kind === "assignees") {
-          const person = repo.data?.people.find((p) => p.login === id);
-          onSetAssignees(
-            c,
-            next
-              ? [...c.assignees, { login: id, avatarUrl: person?.avatarUrl ?? "" }]
-              : c.assignees.filter((a) => a.login !== id),
-          );
-        } else if (kind === "labels") {
-          const label = repo.data?.labels.find((l) => l.name === id);
-          onSetLabels(
-            c,
-            next && label ? [...c.labels, label] : c.labels.filter((l) => l.name !== id),
-          );
-        } else {
-          const m = repo.data?.milestones.find((x) => x.id === id);
-          onSetMilestone(c, next && m ? m : null);
-        }
-      }}
     />
   );
 }

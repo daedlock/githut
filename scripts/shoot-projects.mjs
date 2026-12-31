@@ -116,16 +116,25 @@ const PROJECTS = [
     shortDescription: "Everything found during the Nov 12 bug bash",
     items: { totalCount: 3 },
   }),
-  project(userOwner, 4, "Launch checklist", { shortDescription: "Marketing + docs for launch day" }),
+  project(userOwner, 4, "Launch checklist", {
+    shortDescription: "Marketing + docs for launch day",
+  }),
   project(userOwner, 5, "Sprint template", { template: true }),
-  project(userOwner, 6, "Q2 launch", { closed: true, viewerCanClose: false, viewerCanReopen: true }),
+  project(userOwner, 6, "Q2 launch", {
+    closed: true,
+    viewerCanClose: false,
+    viewerCanReopen: true,
+  }),
   project(orgOwner, 2, "Platform roadmap", {
     public: true,
     shortDescription: "Org-wide infrastructure and reliability work",
     items: { totalCount: 6 },
   }),
   project(orgOwner, 7, "Design system", { shortDescription: "Tokens, components, docs" }),
-  project(userOwner, 9, "Load test", { shortDescription: "2,000 synthetic items", items: { totalCount: 2000 } }),
+  project(userOwner, 9, "Load test", {
+    shortDescription: "2,000 synthetic items",
+    items: { totalCount: 2000 },
+  }),
 ];
 const projectById = new Map(PROJECTS.map((p) => [p.id, p]));
 const HUSHBOX = PROJECTS[0];
@@ -399,7 +408,12 @@ const gqlRef = (key) => {
     state: c.state,
     url: `https://github.com/${c.repo}/${c.kind === "PullRequest" ? "pull" : "issues"}/${c.number}`,
     isDraft: false,
-    repository: { id: `R_${c.repo}`, nameWithOwner: c.repo, name: c.repo.split("/")[1], owner: { login: c.repo.split("/")[0] } },
+    repository: {
+      id: `R_${c.repo}`,
+      nameWithOwner: c.repo,
+      name: c.repo.split("/")[1],
+      owner: { login: c.repo.split("/")[0] },
+    },
   };
 };
 function gqlContent(key) {
@@ -447,18 +461,49 @@ const draftContent = (id, title, body, assignees = [], createdAt = day("11-10"))
 const fv = {
   status: (id) => {
     const o = STATUS.find((s) => s.id === id);
-    return { __typename: "ProjectV2ItemFieldSingleSelectValue", name: o.name, optionId: o.id, color: o.color, field: { id: "f_status", name: "Status" } };
+    return {
+      __typename: "ProjectV2ItemFieldSingleSelectValue",
+      name: o.name,
+      optionId: o.id,
+      color: o.color,
+      field: { id: "f_status", name: "Status" },
+    };
   },
   priority: (id) => {
     const o = PRIORITY.find((s) => s.id === id);
-    return { __typename: "ProjectV2ItemFieldSingleSelectValue", name: o.name, optionId: o.id, color: o.color, field: { id: "f_priority", name: "Priority" } };
+    return {
+      __typename: "ProjectV2ItemFieldSingleSelectValue",
+      name: o.name,
+      optionId: o.id,
+      color: o.color,
+      field: { id: "f_priority", name: "Priority" },
+    };
   },
-  estimate: (n) => ({ __typename: "ProjectV2ItemFieldNumberValue", number: n, field: { id: "f_estimate", name: "Estimate" } }),
-  start: (d) => ({ __typename: "ProjectV2ItemFieldDateValue", date: d, field: { id: "f_start", name: "Start date" } }),
-  target: (d) => ({ __typename: "ProjectV2ItemFieldDateValue", date: d, field: { id: "f_target", name: "Target date" } }),
+  estimate: (n) => ({
+    __typename: "ProjectV2ItemFieldNumberValue",
+    number: n,
+    field: { id: "f_estimate", name: "Estimate" },
+  }),
+  start: (d) => ({
+    __typename: "ProjectV2ItemFieldDateValue",
+    date: d,
+    field: { id: "f_start", name: "Start date" },
+  }),
+  target: (d) => ({
+    __typename: "ProjectV2ItemFieldDateValue",
+    date: d,
+    field: { id: "f_target", name: "Target date" },
+  }),
   iteration: (id) => {
     const it = allIterations.find((i) => i.id === id);
-    return { __typename: "ProjectV2ItemFieldIterationValue", title: it.title, iterationId: it.id, startDate: it.startDate, duration: it.duration, field: { id: "f_iteration", name: "Iteration" } };
+    return {
+      __typename: "ProjectV2ItemFieldIterationValue",
+      title: it.title,
+      iterationId: it.id,
+      startDate: it.startDate,
+      duration: it.duration,
+      field: { id: "f_iteration", name: "Iteration" },
+    };
   },
 };
 function item(projectKey, n, contentOrKey, v = {}, extra = {}) {
@@ -472,42 +517,169 @@ function item(projectKey, n, contentOrKey, v = {}, extra = {}) {
   if (v.iteration) values.push(fv.iteration(v.iteration));
   return {
     id: `PVTI_${projectKey}_${n}`,
-    fullDatabaseId: String(9000 + (projectKey.charCodeAt(0) * 100) + n),
+    fullDatabaseId: String(9000 + projectKey.charCodeAt(0) * 100 + n),
     createdAt: c.createdAt ?? day("10-20"),
     updatedAt: c.updatedAt ?? NOW,
     isArchived: false,
-    type: c.__typename === "DraftIssue" ? "DRAFT_ISSUE" : c.__typename === "PullRequest" ? "PULL_REQUEST" : "ISSUE",
+    type:
+      c.__typename === "DraftIssue"
+        ? "DRAFT_ISSUE"
+        : c.__typename === "PullRequest"
+          ? "PULL_REQUEST"
+          : "ISSUE",
     content: c,
     fieldValues: conn(values),
     ...extra,
   };
 }
 const HUSHBOX_ITEMS = [
-  item("hb", 1, "hushbox#41", { status: "inprogress", priority: "p1", estimate: 5, start: "2026-11-10", target: "2026-11-21", iteration: "it22" }),
-  item("hb", 2, "hushbox#57", { status: "review", priority: "p1", estimate: 3, start: "2026-11-11", target: "2026-11-19", iteration: "it22" }),
-  item("hb", 3, draftContent("migration", "Write migration guide for v2 vaults", "Cover:\n\n- Re-encrypting legacy exports\n- Rotating keys after upgrade\n- **Rollback** steps\n\nDraft lives in `docs/migrate-v2.md`.", ["mira"]), { status: "todo", priority: "p2", estimate: 2, start: "2026-11-24", target: "2026-11-28", iteration: "it23" }),
-  item("hb", 4, "hushbox#38", { status: "blocked", priority: "p0", estimate: 8, start: "2026-11-03", target: "2026-11-20", iteration: "it22" }),
-  item("hb", 5, "hushbox-cli#12", { status: "todo", priority: "p1", estimate: 3, target: "2026-11-27", iteration: "it23" }),
-  item("hb", 6, "hushbox-cli#15", { status: "inprogress", priority: "p1", estimate: 2, start: "2026-11-12", target: "2026-11-20", iteration: "it22" }),
-  item("hb", 7, "hushbox#33", { status: "done", priority: "p0", estimate: 5, start: "2026-10-26", target: "2026-11-04", iteration: "it21" }),
-  item("hb", 8, "hushbox#52", { status: "done", priority: "p0", estimate: 3, start: "2026-10-28", target: "2026-11-04", iteration: "it21" }),
-  item("hb", 9, draftContent("passkey", "Spike: passkey unlock on macOS", "Timebox 2 days. Questions:\n\n1. Can we bind the vault key to a platform passkey?\n2. What happens on a new Mac?"), { status: "todo", priority: "p3" }),
-  item("hb", 10, "hushbox#44", { status: "inprogress", priority: "p2", estimate: 5, start: "2026-11-09", target: "2026-11-25", iteration: "it22" }),
-  item("hb", 11, "hushbox-cli#9", { status: "done", priority: "p3", estimate: 1, start: "2026-10-27", target: "2026-11-05", iteration: "it21" }),
-  item("hb", 12, "hushbox#46", { status: "review", priority: "p3", estimate: 1, target: "2026-11-19", iteration: "it22" }),
-  item("hb", 13, draftContent("pricing", "Pricing page copy for Teams plan", "Need final numbers from finance before this can move.", [], day("11-14")), { priority: "p2" }),
-  item("hb", 14, "hushbox#49", { status: "todo", priority: "p2", estimate: 3, start: "2026-11-24", target: "2026-12-04", iteration: "it23" }),
+  item("hb", 1, "hushbox#41", {
+    status: "inprogress",
+    priority: "p1",
+    estimate: 5,
+    start: "2026-11-10",
+    target: "2026-11-21",
+    iteration: "it22",
+  }),
+  item("hb", 2, "hushbox#57", {
+    status: "review",
+    priority: "p1",
+    estimate: 3,
+    start: "2026-11-11",
+    target: "2026-11-19",
+    iteration: "it22",
+  }),
+  item(
+    "hb",
+    3,
+    draftContent(
+      "migration",
+      "Write migration guide for v2 vaults",
+      "Cover:\n\n- Re-encrypting legacy exports\n- Rotating keys after upgrade\n- **Rollback** steps\n\nDraft lives in `docs/migrate-v2.md`.",
+      ["mira"],
+    ),
+    {
+      status: "todo",
+      priority: "p2",
+      estimate: 2,
+      start: "2026-11-24",
+      target: "2026-11-28",
+      iteration: "it23",
+    },
+  ),
+  item("hb", 4, "hushbox#38", {
+    status: "blocked",
+    priority: "p0",
+    estimate: 8,
+    start: "2026-11-03",
+    target: "2026-11-20",
+    iteration: "it22",
+  }),
+  item("hb", 5, "hushbox-cli#12", {
+    status: "todo",
+    priority: "p1",
+    estimate: 3,
+    target: "2026-11-27",
+    iteration: "it23",
+  }),
+  item("hb", 6, "hushbox-cli#15", {
+    status: "inprogress",
+    priority: "p1",
+    estimate: 2,
+    start: "2026-11-12",
+    target: "2026-11-20",
+    iteration: "it22",
+  }),
+  item("hb", 7, "hushbox#33", {
+    status: "done",
+    priority: "p0",
+    estimate: 5,
+    start: "2026-10-26",
+    target: "2026-11-04",
+    iteration: "it21",
+  }),
+  item("hb", 8, "hushbox#52", {
+    status: "done",
+    priority: "p0",
+    estimate: 3,
+    start: "2026-10-28",
+    target: "2026-11-04",
+    iteration: "it21",
+  }),
+  item(
+    "hb",
+    9,
+    draftContent(
+      "passkey",
+      "Spike: passkey unlock on macOS",
+      "Timebox 2 days. Questions:\n\n1. Can we bind the vault key to a platform passkey?\n2. What happens on a new Mac?",
+    ),
+    { status: "todo", priority: "p3" },
+  ),
+  item("hb", 10, "hushbox#44", {
+    status: "inprogress",
+    priority: "p2",
+    estimate: 5,
+    start: "2026-11-09",
+    target: "2026-11-25",
+    iteration: "it22",
+  }),
+  item("hb", 11, "hushbox-cli#9", {
+    status: "done",
+    priority: "p3",
+    estimate: 1,
+    start: "2026-10-27",
+    target: "2026-11-05",
+    iteration: "it21",
+  }),
+  item("hb", 12, "hushbox#46", {
+    status: "review",
+    priority: "p3",
+    estimate: 1,
+    target: "2026-11-19",
+    iteration: "it22",
+  }),
+  item(
+    "hb",
+    13,
+    draftContent(
+      "pricing",
+      "Pricing page copy for Teams plan",
+      "Need final numbers from finance before this can move.",
+      [],
+      day("11-14"),
+    ),
+    { priority: "p2" },
+  ),
+  item("hb", 14, "hushbox#49", {
+    status: "todo",
+    priority: "p2",
+    estimate: 3,
+    start: "2026-11-24",
+    target: "2026-12-04",
+    iteration: "it23",
+  }),
   item("hb", 15, "hushbox#21", { status: "done", priority: "p3" }, { isArchived: true }),
 ];
 const LOAD_TEST = PROJECTS.find((p) => p.number === 9);
 const LOAD_ITEMS = Array.from({ length: 2000 }, (_, i) =>
-  item("lt", i + 1, draftContent(`lt${i}`, `Synthetic task ${i + 1}: ${["Encrypt", "Sync", "Audit", "Rotate", "Export", "Import"][i % 6]} ${["vault", "keys", "CLI", "dashboard", "exports"][i % 5]} ${i % 7 === 0 ? "with a deliberately longer title that truncates" : ""}`, "", i % 3 ? ["mira"] : ["octo"]), {
-    status: ["todo", "inprogress", "review", "done", "blocked"][i % 5],
-    priority: ["p0", "p1", "p2", "p3"][i % 4],
-    estimate: (i % 8) + 1,
-    iteration: ["it21", "it22", "it23"][i % 3],
-    ...(i % 4 ? { start: "2026-11-1" + (i % 9), target: "2026-11-2" + (i % 9) } : {}),
-  }),
+  item(
+    "lt",
+    i + 1,
+    draftContent(
+      `lt${i}`,
+      `Synthetic task ${i + 1}: ${["Encrypt", "Sync", "Audit", "Rotate", "Export", "Import"][i % 6]} ${["vault", "keys", "CLI", "dashboard", "exports"][i % 5]} ${i % 7 === 0 ? "with a deliberately longer title that truncates" : ""}`,
+      "",
+      i % 3 ? ["mira"] : ["octo"],
+    ),
+    {
+      status: ["todo", "inprogress", "review", "done", "blocked"][i % 5],
+      priority: ["p0", "p1", "p2", "p3"][i % 4],
+      estimate: (i % 8) + 1,
+      iteration: ["it21", "it22", "it23"][i % 3],
+      ...(i % 4 ? { start: "2026-11-1" + (i % 9), target: "2026-11-2" + (i % 9) } : {}),
+    },
+  ),
 );
 const ITEMS_BY_PROJECT = {
   [LOAD_TEST.id]: LOAD_ITEMS,
@@ -518,26 +690,120 @@ const ITEMS_BY_PROJECT = {
     item("bb", 3, "hushbox#46", { status: "review", priority: "p3" }),
   ],
   [PROJECTS[5].id]: [
-    item("pr", 1, "hushbox#41", { status: "inprogress", priority: "p1", start: "2026-11-10", target: "2026-11-21", iteration: "it22" }),
-    item("pr", 2, "hushbox#44", { status: "todo", priority: "p2", target: "2026-12-02", iteration: "it23" }),
+    item("pr", 1, "hushbox#41", {
+      status: "inprogress",
+      priority: "p1",
+      start: "2026-11-10",
+      target: "2026-11-21",
+      iteration: "it22",
+    }),
+    item("pr", 2, "hushbox#44", {
+      status: "todo",
+      priority: "p2",
+      target: "2026-12-02",
+      iteration: "it23",
+    }),
     item("pr", 3, "hushbox#51", { status: "todo", priority: "p2", iteration: "it23" }),
-    item("pr", 4, draftContent("sla", "Define on-call SLA for sync service", "Draft an SLA with the infra team."), { status: "inprogress", priority: "p1" }),
+    item(
+      "pr",
+      4,
+      draftContent(
+        "sla",
+        "Define on-call SLA for sync service",
+        "Draft an SLA with the infra team.",
+      ),
+      { status: "inprogress", priority: "p1" },
+    ),
     item("pr", 5, "hushbox#33", { status: "done", priority: "p0", iteration: "it21" }),
     item("pr", 6, "hushbox-cli#12", { status: "review", priority: "p1", iteration: "it22" }),
   ],
 };
 const VIEWS = {
   [HUSHBOX.id]: [
-    { id: "PVTV_0", name: "Backlog", number: 1, layout: "TABLE_LAYOUT", filter: "", fields: conn(["f_assignees", "f_status", "f_labels", "f_priority", "f_estimate", "f_target", "f_iteration", "f_subprogress", "f_linked"].map((id) => ({ id }))), verticalGroupByFields: conn([]), groupByFields: conn([{ id: "f_status" }]), sortByFields: conn([]) },
-    { id: "PVTV_3", name: "Release plan", number: 4, layout: "ROADMAP_LAYOUT", filter: "", fields: conn(["f_assignees", "f_status", "f_priority", "f_start", "f_target"].map((id) => ({ id }))), verticalGroupByFields: conn([]), groupByFields: conn([]), sortByFields: conn([]) },
-    { id: "PVTV_1", name: "Sprint board", number: 2, layout: "BOARD_LAYOUT", filter: "iteration:@current", fields: conn(["f_assignees", "f_status", "f_labels", "f_priority", "f_estimate", "f_iteration"].map((id) => ({ id }))), verticalGroupByFields: conn([{ id: "f_status" }]), groupByFields: conn([]), sortByFields: conn([]) },
-    { id: "PVTV_2", name: "My work", number: 3, layout: "TABLE_LAYOUT", filter: "assignee:@me", fields: conn(FIELDS.map((f) => ({ id: f.id }))), verticalGroupByFields: conn([]), groupByFields: conn([]), sortByFields: conn([]) },
+    {
+      id: "PVTV_0",
+      name: "Backlog",
+      number: 1,
+      layout: "TABLE_LAYOUT",
+      filter: "",
+      fields: conn(
+        [
+          "f_assignees",
+          "f_status",
+          "f_labels",
+          "f_priority",
+          "f_estimate",
+          "f_target",
+          "f_iteration",
+          "f_subprogress",
+          "f_linked",
+        ].map((id) => ({ id })),
+      ),
+      verticalGroupByFields: conn([]),
+      groupByFields: conn([{ id: "f_status" }]),
+      sortByFields: conn([]),
+    },
+    {
+      id: "PVTV_3",
+      name: "Release plan",
+      number: 4,
+      layout: "ROADMAP_LAYOUT",
+      filter: "",
+      fields: conn(
+        ["f_assignees", "f_status", "f_priority", "f_start", "f_target"].map((id) => ({ id })),
+      ),
+      verticalGroupByFields: conn([]),
+      groupByFields: conn([]),
+      sortByFields: conn([]),
+    },
+    {
+      id: "PVTV_1",
+      name: "Sprint board",
+      number: 2,
+      layout: "BOARD_LAYOUT",
+      filter: "iteration:@current",
+      fields: conn(
+        ["f_assignees", "f_status", "f_labels", "f_priority", "f_estimate", "f_iteration"].map(
+          (id) => ({ id }),
+        ),
+      ),
+      verticalGroupByFields: conn([{ id: "f_status" }]),
+      groupByFields: conn([]),
+      sortByFields: conn([]),
+    },
+    {
+      id: "PVTV_2",
+      name: "My work",
+      number: 3,
+      layout: "TABLE_LAYOUT",
+      filter: "assignee:@me",
+      fields: conn(FIELDS.map((f) => ({ id: f.id }))),
+      verticalGroupByFields: conn([]),
+      groupByFields: conn([]),
+      sortByFields: conn([]),
+    },
   ],
 };
 const UPDATES = {
   [HUSHBOX.id]: [
-    { id: "SU_2", body: "Export encryption is in review. Sync conflict fix is **blocked** on the audit log perf work — moving #44 up.", status: "AT_RISK", startDate: "2026-11-09", targetDate: "2026-12-05", createdAt: day("11-16"), creator: gqlUser("octo") },
-    { id: "SU_1", body: "Key rotation shipped. CLI completions landed early.", status: "ON_TRACK", startDate: "2026-10-26", targetDate: "2026-12-05", createdAt: day("11-05"), creator: gqlUser("mira") },
+    {
+      id: "SU_2",
+      body: "Export encryption is in review. Sync conflict fix is **blocked** on the audit log perf work — moving #44 up.",
+      status: "AT_RISK",
+      startDate: "2026-11-09",
+      targetDate: "2026-12-05",
+      createdAt: day("11-16"),
+      creator: gqlUser("octo"),
+    },
+    {
+      id: "SU_1",
+      body: "Key rotation shipped. CLI completions landed early.",
+      status: "ON_TRACK",
+      startDate: "2026-10-26",
+      targetDate: "2026-12-05",
+      createdAt: day("11-05"),
+      creator: gqlUser("mira"),
+    },
   ],
 };
 const WORKFLOWS = [
@@ -558,7 +824,9 @@ const restRepo = (full) => ({
   private: false,
   fork: false,
   html_url: `https://github.com/${full}`,
-  description: full.endsWith("cli") ? "Command line client for Hushbox" : "End-to-end encrypted secrets for small teams",
+  description: full.endsWith("cli")
+    ? "Command line client for Hushbox"
+    : "End-to-end encrypted secrets for small teams",
   homepage: null,
   language: "TypeScript",
   default_branch: "main",
@@ -576,7 +844,18 @@ const restRepo = (full) => ({
   has_issues: true,
   has_projects: true,
 });
-const reactions = { url: "", total_count: 0, "+1": 0, "-1": 0, laugh: 0, hooray: 0, confused: 0, heart: 0, rocket: 0, eyes: 0 };
+const reactions = {
+  url: "",
+  total_count: 0,
+  "+1": 0,
+  "-1": 0,
+  laugh: 0,
+  hooray: 0,
+  confused: 0,
+  heart: 0,
+  rocket: 0,
+  eyes: 0,
+};
 function restIssue(c) {
   const pr = c.kind === "PullRequest";
   return {
@@ -597,12 +876,30 @@ function restIssue(c) {
     user: restUser(c.author),
     assignee: c.assignees[0] ? restUser(c.assignees[0]) : null,
     assignees: c.assignees.map((l) => restUser(l)),
-    labels: c.labels.map((name, i) => ({ id: i + 1, name, color: LABELS[name], description: null })),
-    milestone: c.milestone ? { ...MILESTONES[c.milestone], due_on: MILESTONES[c.milestone].dueOn } : null,
+    labels: c.labels.map((name, i) => ({
+      id: i + 1,
+      name,
+      color: LABELS[name],
+      description: null,
+    })),
+    milestone: c.milestone
+      ? { ...MILESTONES[c.milestone], due_on: MILESTONES[c.milestone].dueOn }
+      : null,
     reactions: { ...reactions, "+1": c.number % 4, heart: c.number % 3 === 0 ? 1 : 0 },
     author_association: "OWNER",
-    sub_issues_summary: { total: c.subIssues.length, completed: c.subIssues.filter((k) => CONTENT[k].state !== "OPEN").length, percent_completed: 0 },
-    ...(pr ? { pull_request: { url: `https://api.github.com/repos/${c.repo}/pulls/${c.number}`, merged_at: c.state === "MERGED" ? c.closedAt : null } } : {}),
+    sub_issues_summary: {
+      total: c.subIssues.length,
+      completed: c.subIssues.filter((k) => CONTENT[k].state !== "OPEN").length,
+      percent_completed: 0,
+    },
+    ...(pr
+      ? {
+          pull_request: {
+            url: `https://api.github.com/repos/${c.repo}/pulls/${c.number}`,
+            merged_at: c.state === "MERGED" ? c.closedAt : null,
+          },
+        }
+      : {}),
   };
 }
 const issuesFor = (repo) =>
@@ -612,9 +909,21 @@ const issuesFor = (repo) =>
     .map(restIssue);
 const COMMENTS = {
   "hushbox#41": [
-    ["mira", day("11-10"), "I prototyped this with `age` 1.2 — decrypt of a 40 MB export takes ~180 ms on an M2. 👍"],
-    ["jules", day("11-12"), "Should we keep the legacy JSON export behind a flag for one release?\n\n> Imports of legacy JSON exports keep working for one release.\n\nAh, already covered."],
-    ["octo", day("11-15"), "Split into sub-issues. PR #57 covers the exporter; import wizard is #47."],
+    [
+      "mira",
+      day("11-10"),
+      "I prototyped this with `age` 1.2 — decrypt of a 40 MB export takes ~180 ms on an M2. 👍",
+    ],
+    [
+      "jules",
+      day("11-12"),
+      "Should we keep the legacy JSON export behind a flag for one release?\n\n> Imports of legacy JSON exports keep working for one release.\n\nAh, already covered.",
+    ],
+    [
+      "octo",
+      day("11-15"),
+      "Split into sub-issues. PR #57 covers the exporter; import wizard is #47.",
+    ],
   ],
 };
 const restComments = (key) =>
@@ -632,7 +941,16 @@ const restComments = (key) =>
 
 // ─── GitHub fixture router ──────────────────────────────────────────────────
 
-const report = { round, base, pageErrors: [], consoleErrors: [], warnings: [], unknownGraphql: [], unhandledRest: [], refusedWrites: [] };
+const report = {
+  round,
+  base,
+  pageErrors: [],
+  consoleErrors: [],
+  warnings: [],
+  unknownGraphql: [],
+  unhandledRest: [],
+  refusedWrites: [],
+};
 const warn = (shot, message) => {
   report.warnings.push({ shot, message });
   console.warn(`  WARN [${shot}] ${message}`);
@@ -646,41 +964,109 @@ const fail = (shot, message) => {
 const unhandledRest = new Set();
 
 function contentByNode(id) {
-  return Object.values(CONTENT).find((c) => `${c.kind === "PullRequest" ? "PR" : "I"}_${c.key}` === id);
+  return Object.values(CONTENT).find(
+    (c) => `${c.kind === "PullRequest" ? "PR" : "I"}_${c.key}` === id,
+  );
 }
 function graphqlData(query, v = {}, state = {}) {
   const q = query.replace(/\s+/g, " ");
   const op = q.match(/^\s*(?:query|mutation)\s+(\w+)/)?.[1];
   const items = (state.items ??= structuredClone(ITEMS_BY_PROJECT));
-  const findItem = (id) => Object.values(items).flat().find((i) => i.id === id);
+  const findItem = (id) =>
+    Object.values(items)
+      .flat()
+      .find((i) => i.id === id);
   const fieldValue = (f, value) => {
-    if (value.singleSelectOptionId) { const o = f.options.find((x) => x.id === value.singleSelectOptionId); return { __typename: "ProjectV2ItemFieldSingleSelectValue", name: o.name, optionId: o.id, color: o.color, field: { id: f.id, name: f.name } }; }
-    if (value.iterationId) { const it = allIterations.find((x) => x.id === value.iterationId); return { __typename: "ProjectV2ItemFieldIterationValue", title: it.title, iterationId: it.id, startDate: it.startDate, duration: it.duration, field: { id: f.id, name: f.name } }; }
-    if (value.date) return { __typename: "ProjectV2ItemFieldDateValue", date: value.date, field: { id: f.id, name: f.name } };
-    if (value.number != null) return { __typename: "ProjectV2ItemFieldNumberValue", number: value.number, field: { id: f.id, name: f.name } };
-    return { __typename: "ProjectV2ItemFieldTextValue", text: value.text, field: { id: f.id, name: f.name } };
+    if (value.singleSelectOptionId) {
+      const o = f.options.find((x) => x.id === value.singleSelectOptionId);
+      return {
+        __typename: "ProjectV2ItemFieldSingleSelectValue",
+        name: o.name,
+        optionId: o.id,
+        color: o.color,
+        field: { id: f.id, name: f.name },
+      };
+    }
+    if (value.iterationId) {
+      const it = allIterations.find((x) => x.id === value.iterationId);
+      return {
+        __typename: "ProjectV2ItemFieldIterationValue",
+        title: it.title,
+        iterationId: it.id,
+        startDate: it.startDate,
+        duration: it.duration,
+        field: { id: f.id, name: f.name },
+      };
+    }
+    if (value.date)
+      return {
+        __typename: "ProjectV2ItemFieldDateValue",
+        date: value.date,
+        field: { id: f.id, name: f.name },
+      };
+    if (value.number != null)
+      return {
+        __typename: "ProjectV2ItemFieldNumberValue",
+        number: value.number,
+        field: { id: f.id, name: f.name },
+      };
+    return {
+      __typename: "ProjectV2ItemFieldTextValue",
+      text: value.text,
+      field: { id: f.id, name: f.name },
+    };
   };
   if (state.writes === "refuse" && /^\s*mutation/.test(q)) return { refused: true };
   switch (op) {
     case "ProjectOwners":
-      return { viewer: { ...userOwner, avatarUrl: avatar("octo"), organizations: conn([{ ...orgOwner, avatarUrl: avatar("hushlabs") }]) } };
+      return {
+        viewer: {
+          ...userOwner,
+          avatarUrl: avatar("octo"),
+          organizations: conn([{ ...orgOwner, avatarUrl: avatar("hushlabs") }]),
+        },
+      };
     case "OwnerProjects":
       return { owner: { projectsV2: conn(PROJECTS.filter((p) => p.owner.login === v.login)) } };
     case "RepoProjects":
-      return { repository: { projectsV2: conn(v.repo === "hushbox" ? [HUSHBOX, PROJECTS[1], PROJECTS[5]] : []) } };
+      return {
+        repository: {
+          projectsV2: conn(v.repo === "hushbox" ? [HUSHBOX, PROJECTS[1], PROJECTS[5]] : []),
+        },
+      };
     case "ProjectMeta": {
       const kind = q.includes("organization(") ? "Organization" : "User";
-      const p = PROJECTS.find((x) => x.owner.__typename === kind && x.owner.login === v.login && x.number === v.number);
+      const p = PROJECTS.find(
+        (x) => x.owner.__typename === kind && x.owner.login === v.login && x.number === v.number,
+      );
       if (!p) return { owner: { projectV2: null } };
       return {
         owner: {
           projectV2: {
             ...p,
             fields: conn(projectById.has(p.id) ? FIELDS : []),
-            views: conn(VIEWS[p.id] ?? [{ id: `PVTV_${p.id}`, name: "View 1", number: 1, layout: "TABLE_LAYOUT", filter: "", fields: conn(["f_assignees", "f_status", "f_priority"].map((id) => ({ id }))), verticalGroupByFields: conn([]), groupByFields: conn([]), sortByFields: conn([]) }]),
+            views: conn(
+              VIEWS[p.id] ?? [
+                {
+                  id: `PVTV_${p.id}`,
+                  name: "View 1",
+                  number: 1,
+                  layout: "TABLE_LAYOUT",
+                  filter: "",
+                  fields: conn(["f_assignees", "f_status", "f_priority"].map((id) => ({ id }))),
+                  verticalGroupByFields: conn([]),
+                  groupByFields: conn([]),
+                  sortByFields: conn([]),
+                },
+              ],
+            ),
             statusUpdates: conn((UPDATES[p.id] ?? []).slice(0, 1)),
             archivedItems: { totalCount: (items[p.id] ?? []).filter((i) => i.isArchived).length },
-            linkedRepositories: conn((p.id === HUSHBOX.id ? REPOS : p.id === PROJECTS[5].id ? ["octo/hushbox"] : []).map((r) => ({ id: `R_${r}`, nameWithOwner: r, name: r.split("/")[1] }))),
+            linkedRepositories: conn(
+              (p.id === HUSHBOX.id ? REPOS : p.id === PROJECTS[5].id ? ["octo/hushbox"] : []).map(
+                (r) => ({ id: `R_${r}`, nameWithOwner: r, name: r.split("/")[1] }),
+              ),
+            ),
           },
         },
       };
@@ -692,7 +1078,15 @@ function graphqlData(query, v = {}, state = {}) {
       const start = v.after ? Number(v.after) : 0;
       const page = list.slice(start, start + 100);
       const end = start + page.length;
-      return { node: { items: { nodes: page, totalCount: list.length, pageInfo: { hasNextPage: end < list.length, endCursor: String(end) } } } };
+      return {
+        node: {
+          items: {
+            nodes: page,
+            totalCount: list.length,
+            pageInfo: { hasNextPage: end < list.length, endCursor: String(end) },
+          },
+        },
+      };
     }
     case "ProjectItem":
       return { node: findItem(v.id) ?? null };
@@ -700,15 +1094,36 @@ function graphqlData(query, v = {}, state = {}) {
       return { node: { items: conn((items[v.id] ?? []).filter((i) => !i.isArchived)) } };
     case "ProjectItemDetail": {
       const c = contentByNode(v.id);
-      const draft = Object.values(items).flat().find((i) => i.content?.id === v.id);
-      if (!c) return { node: draft ? { __typename: "DraftIssue", id: v.id, body: draft.content.body ?? "" } : null };
-      const memberships = Object.entries(items).flatMap(([pid, list]) => list.filter((i) => i.content?.id === v.id).map((i) => ({ id: i.id, project: { ...projectById.get(pid), statusField: fieldsById.get("f_status") }, status: i.fieldValues.nodes.find((n) => n.field.id === "f_status") ?? null })));
+      const draft = Object.values(items)
+        .flat()
+        .find((i) => i.content?.id === v.id);
+      if (!c)
+        return {
+          node: draft
+            ? { __typename: "DraftIssue", id: v.id, body: draft.content.body ?? "" }
+            : null,
+        };
+      const memberships = Object.entries(items).flatMap(([pid, list]) =>
+        list
+          .filter((i) => i.content?.id === v.id)
+          .map((i) => ({
+            id: i.id,
+            project: { ...projectById.get(pid), statusField: fieldsById.get("f_status") },
+            status: i.fieldValues.nodes.find((n) => n.field.id === "f_status") ?? null,
+          })),
+      );
       return {
         node: {
           __typename: c.kind,
           id: v.id,
           body: c.body ?? "",
-          subIssues: conn(c.subIssues.map((k) => ({ ...gqlRef(k), stateReason: null, assignees: conn(CONTENT[k].assignees.map(gqlUser)) }))),
+          subIssues: conn(
+            c.subIssues.map((k) => ({
+              ...gqlRef(k),
+              stateReason: null,
+              assignees: conn(CONTENT[k].assignees.map(gqlUser)),
+            })),
+          ),
           blockedBy: conn((c.blockedBy ?? []).map(gqlRef)),
           blocking: conn([]),
           closedByPullRequestsReferences: conn((c.closedBy ?? []).map(gqlRef)),
@@ -721,30 +1136,78 @@ function graphqlData(query, v = {}, state = {}) {
     case "ProjectWorkflows":
       return { node: { workflows: conn(WORKFLOWS) } };
     case "ProjectViewerRepos":
-      return { viewer: { repositories: conn(REPOS.map((r) => ({ id: `R_${r}`, name: r.split("/")[1], nameWithOwner: r, owner: { login: "octo" } }))) } };
+      return {
+        viewer: {
+          repositories: conn(
+            REPOS.map((r) => ({
+              id: `R_${r}`,
+              name: r.split("/")[1],
+              nameWithOwner: r,
+              owner: { login: "octo" },
+            })),
+          ),
+        },
+      };
     case "ProjectRepoPickers":
-      return { repository: { id: `R_${v.owner}/${v.name}`, labels: conn(Object.keys(LABELS).map(gqlLabel)), assignableUsers: conn(people.map((p) => ({ id: p.node_id, login: p.login, avatarUrl: p.avatar_url }))), milestones: conn(Object.entries(MILESTONES).map(([k, m]) => ({ id: `MI_${k}`, number: m.number, title: m.title, dueOn: m.dueOn }))) } };
+      return {
+        repository: {
+          id: `R_${v.owner}/${v.name}`,
+          labels: conn(Object.keys(LABELS).map(gqlLabel)),
+          assignableUsers: conn(
+            people.map((p) => ({ id: p.node_id, login: p.login, avatarUrl: p.avatar_url })),
+          ),
+          milestones: conn(
+            Object.entries(MILESTONES).map(([k, m]) => ({
+              id: `MI_${k}`,
+              number: m.number,
+              title: m.title,
+              dueOn: m.dueOn,
+            })),
+          ),
+        },
+      };
     case "RepoFavicons":
       return {}; // no favicons in fixtures (every alias resolves null)
     case "ProjectSearchIssues":
-      return { search: { nodes: Object.keys(CONTENT).slice(0, 8).map((k) => ({ ...gqlRef(k), stateReason: null })) } };
+      return {
+        search: {
+          nodes: Object.keys(CONTENT)
+            .slice(0, 8)
+            .map((k) => ({ ...gqlRef(k), stateReason: null })),
+        },
+      };
     case "IssueProjects": {
       const c = CONTENT[`${v.repo}#${v.number}`];
       const id = c ? `${c.kind === "PullRequest" ? "PR" : "I"}_${c.key}` : null;
-      const memberships = Object.entries(items).flatMap(([pid, list]) => list.filter((i) => i.content?.id === id && !i.isArchived).map((i) => ({ id: i.id, isArchived: false, project: { ...projectById.get(pid), statusField: fieldsById.get("f_status") }, status: i.fieldValues.nodes.find((n) => n.field.id === "f_status") ?? null })));
-      return { repository: { issueOrPullRequest: c ? { id, projectItems: conn(memberships) } : null } };
+      const memberships = Object.entries(items).flatMap(([pid, list]) =>
+        list
+          .filter((i) => i.content?.id === id && !i.isArchived)
+          .map((i) => ({
+            id: i.id,
+            isArchived: false,
+            project: { ...projectById.get(pid), statusField: fieldsById.get("f_status") },
+            status: i.fieldValues.nodes.find((n) => n.field.id === "f_status") ?? null,
+          })),
+      );
+      return {
+        repository: { issueOrPullRequest: c ? { id, projectItems: conn(memberships) } : null },
+      };
     }
     // ─── Writes (applied to this browser context's copy) ───
     case "UpdateProjectV2ItemFieldValue": {
       const it = findItem(v.input.itemId);
       const f = fieldsById.get(v.input.fieldId);
       if (!it || !f) return { result: null };
-      it.fieldValues.nodes = [...it.fieldValues.nodes.filter((n) => n.field.id !== f.id), fieldValue(f, v.input.value)];
+      it.fieldValues.nodes = [
+        ...it.fieldValues.nodes.filter((n) => n.field.id !== f.id),
+        fieldValue(f, v.input.value),
+      ];
       return { result: { clientMutationId: null } };
     }
     case "ClearProjectV2ItemFieldValue": {
       const it = findItem(v.input.itemId);
-      if (it) it.fieldValues.nodes = it.fieldValues.nodes.filter((n) => n.field.id !== v.input.fieldId);
+      if (it)
+        it.fieldValues.nodes = it.fieldValues.nodes.filter((n) => n.field.id !== v.input.fieldId);
       return { result: { clientMutationId: null } };
     }
     case "UpdateProjectV2ItemPosition": {
@@ -757,7 +1220,11 @@ function graphqlData(query, v = {}, state = {}) {
     }
     case "AddProjectV2DraftIssue": {
       const list = (items[v.input.projectId] ??= []);
-      const it = item("new", list.length + 100 + Math.floor(Math.random() * 1000), draftContent(`n${Date.now()}`, v.input.title, v.input.body ?? ""));
+      const it = item(
+        "new",
+        list.length + 100 + Math.floor(Math.random() * 1000),
+        draftContent(`n${Date.now()}`, v.input.title, v.input.body ?? ""),
+      );
       list.push(it);
       return { result: { projectItem: it } };
     }
@@ -776,16 +1243,23 @@ function graphqlData(query, v = {}, state = {}) {
   if (/^\s*mutation/.test(q)) return { refused: true };
   // Shell / reference-page queries that only need a harmless shape.
   if (/query TabStatuses/.test(q)) return { viewer: { id: "U_octo" } };
-  if (q.includes("reactionGroups")) return { repository: { issue: { reactionGroups: [], comments: conn([]) }, pullRequest: null } };
-  if (/repository\(owner/.test(q) && q.includes("pullRequest(")) return { repository: { pullRequest: null } };
-  if (/viewer\s*\{\s*id login/.test(q) || /viewer\s*\{\s*login/.test(q)) return { viewer: { ...userOwner, name: "Octo Cat", avatarUrl: avatar("octo") } };
+  if (q.includes("reactionGroups"))
+    return { repository: { issue: { reactionGroups: [], comments: conn([]) }, pullRequest: null } };
+  if (/repository\(owner/.test(q) && q.includes("pullRequest("))
+    return { repository: { pullRequest: null } };
+  if (/viewer\s*\{\s*id login/.test(q) || /viewer\s*\{\s*login/.test(q))
+    return { viewer: { ...userOwner, name: "Octo Cat", avatarUrl: avatar("octo") } };
   unknownGql.add(q.slice(0, 160));
   return {};
 }
 const FIXTURE_ITEMS_BY_NUMBER = Object.fromEntries(
-  [[HUSHBOX, 2, (i) => i.fieldValues.nodes.some((n) => n.iterationId === "it22")], [HUSHBOX, 3, (i) => i.content?.assignees?.nodes?.some((a) => a.login === "octo")]].map(
-    ([p, n, pick]) => [`${p.number}/${n}`, ITEMS_BY_PROJECT[p.id].filter((i) => !i.isArchived && pick(i))],
-  ),
+  [
+    [HUSHBOX, 2, (i) => i.fieldValues.nodes.some((n) => n.iterationId === "it22")],
+    [HUSHBOX, 3, (i) => i.content?.assignees?.nodes?.some((a) => a.login === "octo")],
+  ].map(([p, n, pick]) => [
+    `${p.number}/${n}`,
+    ITEMS_BY_PROJECT[p.id].filter((i) => !i.isArchived && pick(i)),
+  ]),
 );
 
 async function installFixtures(context, state) {
@@ -793,11 +1267,23 @@ async function installFixtures(context, state) {
     const req = route.request();
     if (LIVE) {
       // Read-only pass against real GitHub: reads go through, every write is refused.
-      const body = req.method() === "POST" && new URL(req.url()).pathname === "/graphql" ? (req.postDataJSON()?.query ?? "") : "";
-      const write = req.method() !== "GET" && !(req.method() === "POST" && !/^\s*mutation/.test(body));
+      const body =
+        req.method() === "POST" && new URL(req.url()).pathname === "/graphql"
+          ? (req.postDataJSON()?.query ?? "")
+          : "";
+      const write =
+        req.method() !== "GET" && !(req.method() === "POST" && !/^\s*mutation/.test(body));
       if (write) {
-        report.refusedWrites.push({ shot: state.shot, method: req.method(), path: new URL(req.url()).pathname });
-        return route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify({ message: "Live pass is read-only" }) });
+        report.refusedWrites.push({
+          shot: state.shot,
+          method: req.method(),
+          path: new URL(req.url()).pathname,
+        });
+        return route.fulfill({
+          status: 403,
+          contentType: "application/json",
+          body: JSON.stringify({ message: "Live pass is read-only" }),
+        });
       }
       return route.continue();
     }
@@ -805,7 +1291,9 @@ async function installFixtures(context, state) {
     const path = url.pathname;
     const method = req.method();
     const json = (body, status = 200) =>
-      route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) }).catch(() => {});
+      route
+        .fulfill({ status, contentType: "application/json", body: JSON.stringify(body) })
+        .catch(() => {});
     if (path === "/graphql") {
       const { query = "", variables = {} } = req.postDataJSON() ?? {};
       if (state.hold?.(path, query)) return new Promise(() => {}); // never answered: loading state
@@ -813,7 +1301,9 @@ async function installFixtures(context, state) {
       if (data.refused) {
         report.refusedWrites.push({ shot: state.shot, query: query.slice(0, 120) });
         warn(state.shot, `refused GraphQL mutation: ${query.slice(0, 80)}`);
-        return json({ errors: [{ message: "Fixture: writes are disabled in the screenshot harness" }] });
+        return json({
+          errors: [{ message: "Fixture: writes are disabled in the screenshot harness" }],
+        });
       }
       return json({ data });
     }
@@ -824,25 +1314,55 @@ async function installFixtures(context, state) {
       return json({ message: "Fixture: writes are disabled in the screenshot harness" }, 403);
     }
     let m;
-    if (path === "/user") return json({ ...viewer, public_repos: 2, followers: 40, following: 3, created_at: "2020-01-01T00:00:00Z" });
-    if ((m = path.match(/^\/users\/([^/]+)$/))) return json({ ...restUser(m[1]), bio: null, company: null, blog: null, location: null, email: null, twitter_username: null, public_repos: 2, followers: 40, following: 3, created_at: "2020-01-01T00:00:00Z" });
+    if (path === "/user")
+      return json({
+        ...viewer,
+        public_repos: 2,
+        followers: 40,
+        following: 3,
+        created_at: "2020-01-01T00:00:00Z",
+      });
+    if ((m = path.match(/^\/users\/([^/]+)$/)))
+      return json({
+        ...restUser(m[1]),
+        bio: null,
+        company: null,
+        blog: null,
+        location: null,
+        email: null,
+        twitter_username: null,
+        public_repos: 2,
+        followers: 40,
+        following: 3,
+        created_at: "2020-01-01T00:00:00Z",
+      });
     if (/^\/(users|orgs)\/[^/]+\/projectsV2\/\d+\/views\/\d+\/items$/.test(path)) {
       const [, , , , number, , view] = path.split("/");
-      return json((FIXTURE_ITEMS_BY_NUMBER[`${number}/${view}`] ?? []).map((i) => ({ node_id: i.id, id: 1 })));
+      return json(
+        (FIXTURE_ITEMS_BY_NUMBER[`${number}/${view}`] ?? []).map((i) => ({ node_id: i.id, id: 1 })),
+      );
     }
-    if (path === "/user/orgs" || /^\/users\/[^/]+\/orgs$/.test(path)) return json([{ id: 9, login: "hushlabs", avatar_url: avatar("hushlabs"), node_id: "O_hushlabs" }]);
-    if (path === "/user/repos" || /^\/(users|orgs)\/[^/]+\/repos$/.test(path)) return json(REPOS.map(restRepo));
+    if (path === "/user/orgs" || /^\/users\/[^/]+\/orgs$/.test(path))
+      return json([
+        { id: 9, login: "hushlabs", avatar_url: avatar("hushlabs"), node_id: "O_hushlabs" },
+      ]);
+    if (path === "/user/repos" || /^\/(users|orgs)\/[^/]+\/repos$/.test(path))
+      return json(REPOS.map(restRepo));
     if (path === "/search/issues") {
       const q = url.searchParams.get("q") ?? "";
       const repo = q.match(/repo:(\S+)/)?.[1];
-      let rows = (repo ? issuesFor(repo) : REPOS.flatMap(issuesFor));
+      let rows = repo ? issuesFor(repo) : REPOS.flatMap(issuesFor);
       if (q.includes("is:pr") || q.includes("type:pr")) rows = rows.filter((r) => r.pull_request);
-      if (q.includes("is:issue") || q.includes("type:issue")) rows = rows.filter((r) => !r.pull_request);
-      if (q.includes("is:open") || q.includes("state:open")) rows = rows.filter((r) => r.state === "open");
-      if (q.includes("is:closed") || q.includes("state:closed")) rows = rows.filter((r) => r.state === "closed");
+      if (q.includes("is:issue") || q.includes("type:issue"))
+        rows = rows.filter((r) => !r.pull_request);
+      if (q.includes("is:open") || q.includes("state:open"))
+        rows = rows.filter((r) => r.state === "open");
+      if (q.includes("is:closed") || q.includes("state:closed"))
+        rows = rows.filter((r) => r.state === "closed");
       return json({ total_count: rows.length, incomplete_results: false, items: rows });
     }
-    if (path === "/search/users") return json({ total_count: people.length, incomplete_results: false, items: people });
+    if (path === "/search/users")
+      return json({ total_count: people.length, incomplete_results: false, items: people });
     if (path === "/notifications") return json([]);
     if ((m = path.match(/^\/repos\/([^/]+\/[^/]+)(\/.*)?$/))) {
       const repo = m[1];
@@ -854,7 +1374,8 @@ async function installFixtures(context, state) {
         const c = CONTENT[`${repo.split("/")[1]}#${m[1]}`];
         return c ? json(restIssue(c)) : json({ message: "Not Found" }, 404);
       }
-      if ((m = rest.match(/^\/issues\/(\d+)\/comments$/))) return json(restComments(`${repo.split("/")[1]}#${m[1]}`));
+      if ((m = rest.match(/^\/issues\/(\d+)\/comments$/)))
+        return json(restComments(`${repo.split("/")[1]}#${m[1]}`));
       if ((m = rest.match(/^\/issues\/(\d+)\/dependencies\/blocked_by$/))) {
         const c = CONTENT[`${repo.split("/")[1]}#${m[1]}`];
         return json((c?.blockedBy ?? []).map((k) => restIssue(CONTENT[k])));
@@ -865,13 +1386,35 @@ async function installFixtures(context, state) {
       }
       if (rest.endsWith("/timeline") || rest.endsWith("/events")) return json([]);
       if (rest.endsWith("/reactions")) return json([]);
-      if (rest === "/labels") return json(Object.entries(LABELS).map(([name, color], i) => ({ id: i + 1, name, color, description: null })));
+      if (rest === "/labels")
+        return json(
+          Object.entries(LABELS).map(([name, color], i) => ({
+            id: i + 1,
+            name,
+            color,
+            description: null,
+          })),
+        );
       if (rest === "/collaborators" || rest === "/assignees") return json(people);
-      if (rest === "/milestones") return json(Object.values(MILESTONES).map((x) => ({ ...x, due_on: x.dueOn })));
+      if (rest === "/milestones")
+        return json(Object.values(MILESTONES).map((x) => ({ ...x, due_on: x.dueOn })));
       if (rest === "/languages") return json({ TypeScript: 9000, Rust: 1200 });
-      if (rest === "/branches") return json([{ name: "main", commit: { sha: "a".repeat(40), url: "" }, protected: true }]);
-      if (rest.startsWith("/readme")) return json({ type: "file", name: "README.md", path: "README.md", sha: "a".repeat(40), size: 20, encoding: "base64", content: Buffer.from("# Hushbox\n\nEncrypted secrets.").toString("base64"), html_url: "", download_url: "" });
-      if (/^\/pulls(\/\d+\/(reviews|comments|commits|files|requested_reviewers))?$/.test(rest)) return json([]);
+      if (rest === "/branches")
+        return json([{ name: "main", commit: { sha: "a".repeat(40), url: "" }, protected: true }]);
+      if (rest.startsWith("/readme"))
+        return json({
+          type: "file",
+          name: "README.md",
+          path: "README.md",
+          sha: "a".repeat(40),
+          size: 20,
+          encoding: "base64",
+          content: Buffer.from("# Hushbox\n\nEncrypted secrets.").toString("base64"),
+          html_url: "",
+          download_url: "",
+        });
+      if (/^\/pulls(\/\d+\/(reviews|comments|commits|files|requested_reviewers))?$/.test(rest))
+        return json([]);
     }
     unhandledRest.add(`${method} ${path}`);
     return json([]);
@@ -926,7 +1469,10 @@ async function clickFirst(page, shot, label, candidates, { timeout = 2500 } = {}
       const tag = await loc.evaluate((e) => e.tagName).catch(() => "");
       if (tag === "SELECT") {
         // Native <select> popups are drawn by the OS and never appear in screenshots.
-        warn(shot, `${label}: trigger is a native <select> (popup not capturable); focused it instead`);
+        warn(
+          shot,
+          `${label}: trigger is a native <select> (popup not capturable); focused it instead`,
+        );
         await loc.focus();
         return "native-select";
       }
@@ -975,7 +1521,10 @@ const LIVE_SHOTS = [
       await page.waitForTimeout(2500);
     },
   },
-  { name: "live-project-overview", url: `${process.env.LIVE_PROJECT || "/projects/users/daedlock/4"}?view=overview` },
+  {
+    name: "live-project-overview",
+    url: `${process.env.LIVE_PROJECT || "/projects/users/daedlock/4"}?view=overview`,
+  },
 ];
 
 // ─── Shot list ──────────────────────────────────────────────────────────────
@@ -987,10 +1536,16 @@ const SHOTS = [
     name: "create-project",
     url: "/projects",
     async act(page, shot) {
-      const r = await clickFirst(page, shot, "new project", [(p) => p.getByRole("button", { name: /new project/i })]);
+      const r = await clickFirst(page, shot, "new project", [
+        (p) => p.getByRole("button", { name: /new project/i }),
+      ]);
       if (!r) return;
       await page.waitForTimeout(300);
-      await page.getByRole("dialog").getByLabel("Title").fill("Hushbox v2.1").catch(() => warn(shot, "no title field"));
+      await page
+        .getByRole("dialog")
+        .getByLabel("Title")
+        .fill("Hushbox v2.1")
+        .catch(() => warn(shot, "no title field"));
     },
   },
   { name: "repo-projects", url: "/octo/hushbox/projects" },
@@ -999,7 +1554,9 @@ const SHOTS = [
     name: "project-list-status-picker",
     url: projectUrl(HUSHBOX, { view: "1" }),
     async act(page, shot) {
-      await clickFirst(page, shot, "row status glyph", [(p) => p.getByRole("button", { name: /^Status:/ })]);
+      await clickFirst(page, shot, "row status glyph", [
+        (p) => p.getByRole("button", { name: /^Status:/ }),
+      ]);
       await page.waitForTimeout(350);
     },
   },
@@ -1007,7 +1564,9 @@ const SHOTS = [
     name: "project-display",
     url: projectUrl(HUSHBOX, { view: "1" }),
     async act(page, shot) {
-      await clickFirst(page, shot, "display", [(p) => p.getByRole("button", { name: /^Display options/ })]);
+      await clickFirst(page, shot, "display", [
+        (p) => p.getByRole("button", { name: /^Display options/ }),
+      ]);
       await page.waitForTimeout(350);
     },
   },
@@ -1019,7 +1578,21 @@ const SHOTS = [
   {
     name: "project-board-swimlanes",
     url: projectUrl(HUSHBOX, { view: "2", f: "" }),
-    storage: { "githut.project-views": JSON.stringify({ state: { views: { [`${HUSHBOX.id}/PVTV_1`]: { subGroupBy: "field:f_priority", collapsed: [], hiddenLanes: [] } }, lastView: {} }, version: 0 }) },
+    storage: {
+      "githut.project-views": JSON.stringify({
+        state: {
+          views: {
+            [`${HUSHBOX.id}/PVTV_1`]: {
+              subGroupBy: "field:f_priority",
+              collapsed: [],
+              hiddenLanes: [],
+            },
+          },
+          lastView: {},
+        },
+        version: 0,
+      }),
+    },
   },
   { name: "project-roadmap", url: projectUrl(HUSHBOX, { view: "4" }) },
   { name: "project-mywork", url: projectUrl(HUSHBOX, { view: "3" }) },
@@ -1028,9 +1601,13 @@ const SHOTS = [
     name: "project-settings",
     url: projectUrl(HUSHBOX, { view: "1" }),
     async act(page, shot) {
-      await clickFirst(page, shot, "project actions", [(p) => p.getByRole("button", { name: "Project actions" })]);
+      await clickFirst(page, shot, "project actions", [
+        (p) => p.getByRole("button", { name: "Project actions" }),
+      ]);
       await page.waitForTimeout(250);
-      await clickFirst(page, shot, "settings", [(p) => p.getByRole("menuitem", { name: /settings/i })]);
+      await clickFirst(page, shot, "settings", [
+        (p) => p.getByRole("menuitem", { name: /settings/i }),
+      ]);
       await page.waitForTimeout(400);
     },
   },
@@ -1038,18 +1615,28 @@ const SHOTS = [
     name: "project-settings-fields",
     url: projectUrl(HUSHBOX, { view: "1" }),
     async act(page, shot) {
-      await clickFirst(page, shot, "project actions", [(p) => p.getByRole("button", { name: "Project actions" })]);
+      await clickFirst(page, shot, "project actions", [
+        (p) => p.getByRole("button", { name: "Project actions" }),
+      ]);
       await page.waitForTimeout(250);
-      await clickFirst(page, shot, "settings", [(p) => p.getByRole("menuitem", { name: /settings/i })]);
+      await clickFirst(page, shot, "settings", [
+        (p) => p.getByRole("menuitem", { name: /settings/i }),
+      ]);
       await page.waitForTimeout(300);
       // Phones pick the section from a dropdown.
-      if ((page.viewportSize()?.width ?? 0) < 640) await page.getByRole("button", { name: /^Settings section:/ }).click().catch(() => {});
+      if ((page.viewportSize()?.width ?? 0) < 640)
+        await page
+          .getByRole("button", { name: /^Settings section:/ })
+          .click()
+          .catch(() => {});
       await clickFirst(page, shot, "fields", [
         (p) => p.getByRole("button", { name: "Fields", exact: true }),
         (p) => p.getByRole("menuitemradio", { name: "Fields" }),
       ]);
       await page.waitForTimeout(300);
-      await clickFirst(page, shot, "options", [(p) => p.getByRole("button", { name: "Options" }).first()]);
+      await clickFirst(page, shot, "options", [
+        (p) => p.getByRole("button", { name: "Edit Status values" }),
+      ]);
       await page.waitForTimeout(300);
     },
   },
@@ -1062,11 +1649,15 @@ const SHOTS = [
     name: "task-peek",
     url: projectUrl(HUSHBOX, { view: "1" }),
     async act(page, shot) {
-      await page.locator(`[data-item-link="${itemOf(1).id}"]`).first().focus();
+      await page
+        .locator(`[data-item-link="${itemOf(1).id}"]`)
+        .first()
+        .focus();
       await page.keyboard.press(" ");
       await page.waitForTimeout(400);
       if (!(await page.locator("[data-item-panel]").count())) fail(shot, "peek: no panel");
-      if (new URL(page.url()).searchParams.get("item")) fail(shot, "peek: should not change the URL");
+      if (new URL(page.url()).searchParams.get("item"))
+        fail(shot, "peek: should not change the URL");
     },
   },
   {
@@ -1080,8 +1671,11 @@ const SHOTS = [
       if (!new URL(page.url()).searchParams.get("item")) fail(shot, "page: ?item= not set");
       await page.keyboard.press("Escape");
       await page.waitForTimeout(500);
-      if (new URL(page.url()).searchParams.get("item")) fail(shot, "page: Esc didn't return to the view");
-      const focused = await page.evaluate(() => document.activeElement?.getAttribute("data-item-link"));
+      if (new URL(page.url()).searchParams.get("item"))
+        fail(shot, "page: Esc didn't return to the view");
+      const focused = await page.evaluate(() =>
+        document.activeElement?.getAttribute("data-item-link"),
+      );
       if (focused !== id) fail(shot, `page: focus returned to ${focused}, expected ${id}`);
     },
   },
@@ -1089,7 +1683,10 @@ const SHOTS = [
     name: "composer",
     url: projectUrl(HUSHBOX, { view: "1" }),
     async act(page, shot) {
-      await page.locator("[data-project-canvas]").click({ position: { x: 5, y: 5 } }).catch(() => {});
+      await page
+        .locator("[data-project-canvas]")
+        .click({ position: { x: 5, y: 5 } })
+        .catch(() => {});
       await page.keyboard.press("c");
       await page.waitForTimeout(300);
       await page.keyboard.type("Rotate staging keys");
@@ -1103,19 +1700,36 @@ const SHOTS = [
       if ((page.viewportSize()?.width ?? 0) < 480) {
         // Phones: selection starts from the row's menu; then the checkboxes show.
         await page.locator("[data-item-row]").first().click({ button: "right" });
-        await page.getByRole("menuitem", { name: "Select" }).click().catch(() => warn(shot, "no Select item"));
+        await page
+          .getByRole("menuitem", { name: "Select" })
+          .click()
+          .catch(() => warn(shot, "no Select item"));
         await page.waitForTimeout(200);
-        await boxes.nth(1).click({ force: true }).catch(() => warn(shot, "no checkbox after Select"));
+        await boxes
+          .nth(1)
+          .click({ force: true })
+          .catch(() => warn(shot, "no checkbox after Select"));
         await page.waitForTimeout(400);
         return;
       }
-      await boxes.nth(0).click({ force: true }).catch(() => warn(shot, "no checkbox"));
-      await boxes.nth(1).click({ force: true }).catch(() => {});
+      await boxes
+        .nth(0)
+        .click({ force: true })
+        .catch(() => warn(shot, "no checkbox"));
+      await boxes
+        .nth(1)
+        .click({ force: true })
+        .catch(() => {});
       await page.waitForTimeout(400);
     },
   },
   { name: "project-empty", url: projectUrl(PROJECTS[2], {}) },
-  { name: "project-loading", url: projectUrl(HUSHBOX, { view: "1" }), loading: true, holdOp: "query ProjectItems" },
+  {
+    name: "project-loading",
+    url: projectUrl(HUSHBOX, { view: "1" }),
+    loading: true,
+    holdOp: "query ProjectItems",
+  },
   { name: "org-project-list", url: projectUrl(PROJECTS[5], {}) },
   // ─── Performance: 2,000 items (§13) ───
   {
@@ -1123,9 +1737,17 @@ const SHOTS = [
     url: projectUrl(LOAD_TEST, {}),
     async act(page, shot) {
       const t0 = Date.now();
-      await page.waitForFunction(() => document.querySelectorAll("[data-item-row]").length > 0, null, { timeout: 15000 });
+      await page.waitForFunction(
+        () => document.querySelectorAll("[data-item-row]").length > 0,
+        null,
+        { timeout: 15000 },
+      );
       const firstRows = Date.now() - t0;
-      await page.waitForFunction(() => !document.querySelector("[role=status]")?.textContent?.startsWith("Loading"), null, { timeout: 30000 });
+      await page.waitForFunction(
+        () => !document.querySelector("[role=status]")?.textContent?.startsWith("Loading"),
+        null,
+        { timeout: 30000 },
+      );
       const allLoaded = Date.now() - t0;
       const cdp = process.env.PROFILE ? await page.context().newCDPSession(page) : null;
       if (cdp) {
@@ -1164,7 +1786,10 @@ const SHOTS = [
           self.set(key, (self.get(key) ?? 0) + 1);
         }
         const top = [...self].sort((a, b) => b[1] - a[1]).slice(0, 25);
-        console.log("  PROFILE (self %):\n" + top.map(([k, v]) => `    ${((v / total) * 100).toFixed(1)}%  ${k}`).join("\n"));
+        console.log(
+          "  PROFILE (self %):\n" +
+            top.map(([k, v]) => `    ${((v / total) * 100).toFixed(1)}%  ${k}`).join("\n"),
+        );
       }
       // j/k latency: keydown → focused row changes.
       const jk = await page.evaluate(async () => {
@@ -1181,7 +1806,9 @@ const SHOTS = [
         out.sort((a, b) => a - b);
         return { moves: out.length, medianMs: Math.round(out[Math.floor(out.length / 2)] ?? -1) };
       });
-      console.log(`  PERF ${shot}: first rows ${firstRows}ms, all 2000 loaded ${allLoaded}ms, ${JSON.stringify(result)}, j/k ${JSON.stringify(jk)}`);
+      console.log(
+        `  PERF ${shot}: first rows ${firstRows}ms, all 2000 loaded ${allLoaded}ms, ${JSON.stringify(result)}, j/k ${JSON.stringify(jk)}`,
+      );
       if (result.mounted > 120) fail(shot, `virtualization: ${result.mounted} rows mounted`);
     },
   },
@@ -1198,18 +1825,23 @@ const SHOTS = [
         page.evaluate(() => {
           const entries = [...document.querySelectorAll("[data-entry]")];
           const i = entries.findIndex((e) => e.getAttribute("data-entry") === "PVTI_hb_9");
-          const header = entries.slice(0, i).reverse().find((e) => e.getAttribute("data-entry")?.startsWith("h:"));
+          const header = entries
+            .slice(0, i)
+            .reverse()
+            .find((e) => e.getAttribute("data-entry")?.startsWith("h:"));
           return { group: header?.getAttribute("data-entry"), tag: entries[i]?.textContent ?? "" };
         });
       let at = await where();
       if (at.group !== "h:inprogress") {
         // The new group is off screen: the departure hold keeps the row, tagged, until focus moves on.
-        if (!at.tag.includes("Moved to In Progress")) fail(shot, `status edit: held row has no "Moved to" tag (under ${at.group})`);
+        if (!at.tag.includes("Moved to In Progress"))
+          fail(shot, `status edit: held row has no "Moved to" tag (under ${at.group})`);
         await page.keyboard.press("j");
         await page.waitForTimeout(700);
         at = await where();
       }
-      if (at.group !== "h:inprogress") fail(shot, `status edit: row is under ${at.group}, expected h:inprogress`);
+      if (at.group !== "h:inprogress")
+        fail(shot, `status edit: row is under ${at.group}, expected h:inprogress`);
     },
   },
   {
@@ -1223,7 +1855,10 @@ const SHOTS = [
       await page.waitForTimeout(900);
       const found = await page.getByText("Rotate staging keys", { exact: true }).count();
       if (!found) fail(shot, "composer: created draft not rendered");
-      const value = await page.getByRole("textbox", { name: "New item title" }).inputValue().catch(() => "missing");
+      const value = await page
+        .getByRole("textbox", { name: "New item title" })
+        .inputValue()
+        .catch(() => "missing");
       if (value !== "") fail(shot, `composer: input should clear and stay open, got "${value}"`);
     },
   },
@@ -1238,8 +1873,14 @@ const SHOTS = [
       await link.focus();
       await page.keyboard.press("Shift+ArrowRight");
       await page.waitForTimeout(900);
-      const lane = await page.evaluate(() => document.querySelector('[data-item-row="PVTI_hb_1"]')?.closest("section")?.getAttribute("aria-label"));
-      if (!lane?.startsWith("Review")) fail(shot, `board move: card is in "${lane}", expected Review`);
+      const lane = await page.evaluate(() =>
+        document
+          .querySelector('[data-item-row="PVTI_hb_1"]')
+          ?.closest("section")
+          ?.getAttribute("aria-label"),
+      );
+      if (!lane?.startsWith("Review"))
+        fail(shot, `board move: card is in "${lane}", expected Review`);
     },
   },
   {
@@ -1260,9 +1901,14 @@ const SHOTS = [
       const group = await page.evaluate(() => {
         const entries = [...document.querySelectorAll("[data-entry]")];
         const i = entries.findIndex((e) => e.getAttribute("data-entry") === "PVTI_hb_9");
-        return entries.slice(0, i).reverse().find((e) => e.getAttribute("data-entry")?.startsWith("h:"))?.getAttribute("data-entry");
+        return entries
+          .slice(0, i)
+          .reverse()
+          .find((e) => e.getAttribute("data-entry")?.startsWith("h:"))
+          ?.getAttribute("data-entry");
       });
-      if (group !== "h:inprogress") fail(shot, `list drag: row is under ${group}, expected h:inprogress`);
+      if (group !== "h:inprogress")
+        fail(shot, `list drag: row is under ${group}, expected h:inprogress`);
     },
   },
   {
@@ -1284,22 +1930,30 @@ const SHOTS = [
   },
   { name: "ref-issues-list", url: "/octo/hushbox/issues" },
   { name: "ref-issue-detail", url: "/octo/hushbox/issues/41" },
-].filter((s) => !LIVE).concat(LIVE ? LIVE_SHOTS : []).map((s, i) => ({ ...s, file: `${String(i + 1).padStart(2, "0")}-${s.name}` }));
+]
+  .filter((s) => !LIVE)
+  .concat(LIVE ? LIVE_SHOTS : [])
+  .map((s, i) => ({ ...s, file: `${String(i + 1).padStart(2, "0")}-${s.name}` }));
 
 // ─── Runner ─────────────────────────────────────────────────────────────────
 
 // Playwright's pinned browser may be missing; fall back to any cached Chromium or system Chrome.
 async function launch() {
   const opts = { headless: true, args: ["--no-sandbox"] };
-  if (process.env.CHROME_BIN) return chromium.launch({ ...opts, executablePath: process.env.CHROME_BIN });
+  if (process.env.CHROME_BIN)
+    return chromium.launch({ ...opts, executablePath: process.env.CHROME_BIN });
   try {
     return await chromium.launch(opts);
   } catch (error) {
     const cache = join(homedir(), ".cache/ms-playwright");
     const dirs = (await readdir(cache).catch(() => [])).sort().reverse();
     const candidates = [
-      ...dirs.filter((d) => d.startsWith("chromium_headless_shell-")).map((d) => join(cache, d, "chrome-headless-shell-linux64/chrome-headless-shell")),
-      ...dirs.filter((d) => /^chromium-\d/.test(d)).map((d) => join(cache, d, "chrome-linux64/chrome")),
+      ...dirs
+        .filter((d) => d.startsWith("chromium_headless_shell-"))
+        .map((d) => join(cache, d, "chrome-headless-shell-linux64/chrome-headless-shell")),
+      ...dirs
+        .filter((d) => /^chromium-\d/.test(d))
+        .map((d) => join(cache, d, "chrome-linux64/chrome")),
       "/usr/bin/google-chrome-stable",
       "/usr/bin/chromium",
     ];
@@ -1311,7 +1965,9 @@ async function launch() {
     throw error;
   }
 }
-const LIVE_TOKEN = LIVE ? (await import("node:child_process")).execSync("gh auth token").toString().trim() : null;
+const LIVE_TOKEN = LIVE
+  ? (await import("node:child_process")).execSync("gh auth token").toString().trim()
+  : null;
 const browser = await launch();
 const produced = [];
 const jobs = [];
@@ -1335,8 +1991,14 @@ async function runJob({ vp, theme, s }) {
   await context.addInitScript(
     ({ theme, token }) => {
       try {
-        localStorage.setItem("githut.auth", JSON.stringify({ state: { token: token ?? "fixture" }, version: 0 }));
-        localStorage.setItem("githut.theme", JSON.stringify({ state: { palette: "main", preference: theme }, version: 0 }));
+        localStorage.setItem(
+          "githut.auth",
+          JSON.stringify({ state: { token: token ?? "fixture" }, version: 0 }),
+        );
+        localStorage.setItem(
+          "githut.theme",
+          JSON.stringify({ state: { palette: "main", preference: theme }, version: 0 }),
+        );
       } catch {}
     },
     { theme, token: LIVE_TOKEN },
@@ -1351,17 +2013,27 @@ async function runJob({ vp, theme, s }) {
       for (const [k, v] of Object.entries(entries)) localStorage.setItem(k, v);
     }, s.storage);
   const state = { shot, hold: null };
-  if (s.loading) state.hold = (path, query = "") => path === "/graphql" && (!s.holdOp || query.includes(s.holdOp));
+  if (s.loading)
+    state.hold = (path, query = "") =>
+      path === "/graphql" && (!s.holdOp || query.includes(s.holdOp));
   await installFixtures(context, state);
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
   page.on("pageerror", (e) => {
-    report.pageErrors.push({ shot, message: e.message, stack: e.stack?.split("\n").slice(0, 4).join("\n") });
+    report.pageErrors.push({
+      shot,
+      message: e.message,
+      stack: e.stack?.split("\n").slice(0, 4).join("\n"),
+    });
     console.error(`  PAGE ERROR [${shot}] ${e.message}`);
   });
   page.on("console", (msg) => {
-    if (msg.type() === "error") report.consoleErrors.push({ shot, text: msg.text().slice(0, 500), args: msg.args().length });
-    if (process.env.FULL_ERRORS && msg.type() === "error") void Promise.all(msg.args().map((a) => a.jsonValue().catch(() => "?"))).then((v) => console.log("CONSOLE", shot, JSON.stringify(v).slice(0, 900)));
+    if (msg.type() === "error")
+      report.consoleErrors.push({ shot, text: msg.text().slice(0, 500), args: msg.args().length });
+    if (process.env.FULL_ERRORS && msg.type() === "error")
+      void Promise.all(msg.args().map((a) => a.jsonValue().catch(() => "?"))).then((v) =>
+        console.log("CONSOLE", shot, JSON.stringify(v).slice(0, 900)),
+      );
   });
   try {
     if (s.url) {
@@ -1371,7 +2043,8 @@ async function runJob({ vp, theme, s }) {
     }
     if (s.act) await s.act(page, shot);
     await page.waitForTimeout(250);
-    if (process.env.EVAL) console.log(`\nEVAL[${shot}]`, JSON.stringify(await page.evaluate(process.env.EVAL)));
+    if (process.env.EVAL)
+      console.log(`\nEVAL[${shot}]`, JSON.stringify(await page.evaluate(process.env.EVAL)));
   } catch (e) {
     warn(shot, `step failed, screenshotting anyway: ${e.message.split("\n")[0]}`);
   }
@@ -1405,9 +2078,12 @@ report.unhandledRest = [...unhandledRest];
 report.produced = produced.sort();
 report.durationSeconds = Math.round((Date.now() - t0) / 1000);
 await writeFile(join(out, "errors.json"), JSON.stringify(report, null, 2));
-console.log(`${produced.length} screenshots, ${report.warnings.length} warnings, ${report.consoleErrors.length} console errors, ${report.pageErrors.length} page errors (${report.durationSeconds}s)`);
+console.log(
+  `${produced.length} screenshots, ${report.warnings.length} warnings, ${report.consoleErrors.length} console errors, ${report.pageErrors.length} page errors (${report.durationSeconds}s)`,
+);
 console.log(`Report: ${join(out, "errors.json")}`);
-if (report.unknownGraphql.length) console.log(`Unknown GraphQL queries: ${report.unknownGraphql.length} (see errors.json)`);
+if (report.unknownGraphql.length)
+  console.log(`Unknown GraphQL queries: ${report.unknownGraphql.length} (see errors.json)`);
 if (report.failures.length) {
   console.error(`\nFAIL: ${report.failures.length} interaction check(s) failed`);
   process.exitCode = 1;

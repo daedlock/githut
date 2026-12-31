@@ -41,6 +41,7 @@ import {
 import { Input } from "@/app/components/ui/input";
 import { SubTabs } from "@/app/components/ui/SubTabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/app/components/ui/tooltip";
+import { cn } from "@/app/lib/cn";
 import type { Layout, View } from "../data/types";
 
 export const LAYOUT_ICON: Record<Layout, typeof List> = {
@@ -67,7 +68,9 @@ export function ViewTabs({
   onLayout,
   onDelete,
   onCopyLink,
+  className,
 }: {
+  className?: string;
   views: View[];
   /** "overview" or a view number. */
   activeKey: string;
@@ -143,7 +146,7 @@ export function ViewTabs({
   return (
     <SubTabs
       label="Project views"
-      className="py-2"
+      className={cn("py-0", className)}
       iconClassName="@max-sm/pane:hidden"
       tabs={[
         {
@@ -201,16 +204,21 @@ export function ViewTabs({
             ),
             menu: (
               <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={`${v.name} view actions`}
-                    className="size-5"
-                  >
-                    <MoreHorizontal />
-                  </Button>
-                </DropdownMenuTrigger>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={`${v.name} view actions`}
+                        className="text-muted-foreground"
+                      >
+                        <MoreHorizontal />
+                      </Button>
+                    </DropdownMenuTrigger>
+                  </TooltipTrigger>
+                  <TooltipContent>View actions</TooltipContent>
+                </Tooltip>
                 <DropdownMenuContent align="start" className="w-48">
                   {viewMenu(v, "dropdown")}
                 </DropdownMenuContent>
@@ -244,7 +252,7 @@ export function ViewTabs({
                     }}
                   >
                     <I />
-                    New {LAYOUT_LABEL[l]} view
+                    New {LAYOUT_LABEL[l].toLowerCase()} view
                   </DropdownMenuItem>
                 );
               })}

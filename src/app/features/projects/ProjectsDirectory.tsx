@@ -4,8 +4,10 @@
  */
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { AlertCircle, ChevronDown, FileText, Plus, Search, SquareKanban } from "lucide-react";
-import { useMemo, useState } from "react";
+import { ChevronDown, FileText, Plus, Search, SquareKanban } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
+import { EmptyState, ErrorState } from "@/app/components/PageState";
 import { Avatar } from "@/app/components/ui/avatar";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
@@ -20,7 +22,6 @@ import {
 } from "@/app/components/ui/dialog";
 import { Field, FieldGroup, FieldLabel } from "@/app/components/ui/field";
 import { Input } from "@/app/components/ui/input";
-import { Skeleton, SkeletonGroup } from "@/app/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/app/components/ui/toggle-group";
 import { StateTab } from "@/app/features/issues/components/StateTab";
 import { type PickerItem, SidebarPicker } from "@/app/features/pulls/components/SidebarPicker";
@@ -30,15 +31,16 @@ import { useListNavigation } from "@/app/hooks/useListNavigation";
 import { cn } from "@/app/lib/cn";
 import { formatRelativeTime } from "@/app/lib/time";
 import { useProjectViewPrefs } from "@/app/stores/projectViewPrefs";
+import { DirectoryRowsSkeleton } from "./components/DirectorySkeleton";
 import * as api from "./data/api";
-import { errorText } from "./data/mutations";
+import { errorText, explain } from "./data/errors";
+import { restore } from "./data/persist";
 import {
   ownerProjectsQuery,
   projectKeys,
   repoProjectsQuery,
   seedMetaFromSummary,
   useProjectOwners,
-  useRestore,
   useViewerRepos,
 } from "./data/queries";
 import type { Layout, ProjectOwner, ProjectSummary } from "./data/types";
@@ -58,12 +60,10 @@ export function ProjectsDirectory({
       ? [repoProjectsQuery(repository.owner, repository.repo) as never]
       : ownerLogins.map((login) => ownerProjectsQuery(login) as never);
   const results = useQueries({ queries });
-  useRestore(
-    repository
-      ? projectKeys.repoProjects(repository.owner, repository.repo)
-      : projectKeys.ownerProjects(ownerLogins[0] ?? ""),
-    !!repository || ownerLogins.length > 0,
-  );
+  const keysHash = JSON.stringify(queries.map((q) => q.queryKey));
+  useEffect(() => {
+    for (const key of JSON.parse(keysHash) as unknown[][]) void restore(qc, key);
+  }, [qc, keysHash]);
   const [state, setState] = useState<"open" | "closed">("open");
   const [query, setQuery] = useState("");
   const groupKey = `directory/${repository ? `${repository.owner}/${repository.repo}` : "all"}`;
@@ -86,7 +86,18 @@ export function ProjectsDirectory({
   }, [results]);
   const loading =
     (!repository && owners.isPending) || (results.length > 0 && results.every((r) => r.isPending));
-  const error = owners.isError || (results.length > 0 && results.every((r) => r.isError));
+  // A failed refresh keeps showing what we have; only a list we never got is an error.
+  const failed = results.filter((r) => r.isError && !r.data);
+  const failedLogins = ownerLogins.filter((_, i) => results[i]?.isError && !results[i]?.data);
+  const listError =
+    (!owners.data && owners.error) ||
+    (results.length > 0 && failed.length === results.length ? failed[0]?.error : null);
+  const error = !!listError;
+  const retry = () => {
+    if (owners.isError) void owners.refetch();
+    for (const r of failed) void r.refetch();
+  };
+  const stillLoading = results.some((r) => r.isPending);
   const counts = {
     open: all.filter((p) => !p.closed).length,
     closed: all.filter((p) => p.closed).length,
@@ -96,7 +107,10 @@ export function ProjectsDirectory({
     const list = all.filter(
       (p) =>
         p.closed === (state === "closed") &&
-        (!q || p.title.toLowerCase().includes(q) || String(p.number) === q.replace("#", "")),
+        (!q ||
+          p.title.toLowerCase().includes(q) ||
+          !!p.shortDescription?.toLowerCase().includes(q) ||
+          String(p.number) === q.replace("#", "")),
     );
     return [...list].sort((a, b) =>
       sort === "title"
@@ -148,8 +162,8 @@ export function ProjectsDirectory({
             onClick={() => setState("closed")}
           />
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
+        <div className="flex items-center gap-2 @max-[640px]/pane:w-full">
+          <div className="relative min-w-0 @max-[640px]/pane:flex-1">
             <Search
               className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
               aria-hidden
@@ -161,7 +175,7 @@ export function ProjectsDirectory({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search…"
-              className="h-7 w-44 pl-8 text-ui"
+              className="h-7 w-44 pl-8 text-ui @max-[640px]/pane:w-full"
             />
           </div>
           <ListDisplayMenu<Sort, "owner" | "none">
@@ -193,45 +207,56 @@ export function ProjectsDirectory({
         </div>
       </div>
       <div className="mt-4 flex flex-col gap-1">
-        {loading ? (
-          <SkeletonGroup className="flex flex-col gap-1" label="Loading projects">
-            {["52%", "38%", "61%", "44%", "33%"].map((w) => (
-              <div key={w} className="flex items-start gap-3 px-4 py-2.5">
-                <Skeleton className="mt-0.5 size-4 rounded-md" />
-                <div className="flex flex-1 flex-col gap-2 pt-0.5">
-                  <Skeleton className="h-3.5" style={{ width: w }} />
-                  <Skeleton className="h-3 w-48" />
-                </div>
-              </div>
-            ))}
-          </SkeletonGroup>
-        ) : error ? (
-          <div className="flex flex-col items-center gap-3 px-5 py-16 text-center">
-            <AlertCircle className="size-5 text-destructive" aria-hidden />
-            <p className="text-body text-muted-foreground">Couldn't load projects.</p>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                for (const r of results) void r.refetch();
-              }}
-            >
-              Retry
+        {!error && failedLogins.length > 0 && (
+          <div role="alert" className="flex items-center gap-2 px-4 pb-2 text-ui text-destructive">
+            <span className="min-w-0">
+              Couldn't load projects from {failedLogins.join(", ")}. {explain(failed[0]?.error)}
+            </span>
+            <Button size="xs" variant="secondary" onClick={retry}>
+              Try again
             </Button>
           </div>
-        ) : !visible.length ? (
-          <div className="px-5 py-16 text-center">
-            <SquareKanban className="mx-auto mb-3 size-5 text-(--color-fg-faint)" aria-hidden />
-            <p className="text-body text-muted-foreground">
-              {query
-                ? "No projects match."
+        )}
+        {loading || (stillLoading && !visible.length && !error) ? (
+          <DirectoryRowsSkeleton />
+        ) : error ? (
+          <ErrorState
+            title="Couldn't load projects"
+            error={new Error(explain(listError))}
+            onRetry={retry}
+          />
+        ) : !visible.length && !(failed.length > 0 && !query) ? (
+          <EmptyState
+            icon={SquareKanban}
+            title={
+              query
+                ? `No ${state} projects match “${query.trim()}”`
+                : state === "closed"
+                  ? "No closed projects"
+                  : repository
+                    ? `No projects are linked to ${repository.repo}`
+                    : "No projects yet"
+            }
+            description={
+              query || state === "closed"
+                ? undefined
                 : repository
-                  ? `No projects linked to ${repository.repo}.`
-                  : state === "open"
-                    ? "No projects yet."
-                    : "No closed projects."}
-            </p>
-          </div>
+                  ? "Link this repository from a project's settings, and it shows up here."
+                  : "A project tracks issues, pull requests and drafts across repositories."
+            }
+            action={
+              query ? (
+                <Button size="sm" variant="secondary" onClick={() => setQuery("")}>
+                  Clear search
+                </Button>
+              ) : !repository && state === "open" ? (
+                <Button size="sm" onClick={() => setCreating(true)}>
+                  <Plus data-icon="inline-start" />
+                  New project
+                </Button>
+              ) : undefined
+            }
+          />
         ) : (
           <GroupedList
             groups={groups}
@@ -293,7 +318,7 @@ function ProjectRow({ project: p, onHover }: { project: ProjectSummary; onHover:
               </Badge>
             )}
           </Link>
-          <div className="mt-0.5 flex flex-wrap items-center gap-x-1 text-ui text-muted-foreground">
+          <div className="mt-0.5 flex min-w-0 items-center gap-x-1 text-ui whitespace-nowrap text-muted-foreground">
             <span className="font-mono">#{p.number}</span>
             <span>· {p.public ? "Public" : "Private"}</span>
             <span>· updated {formatRelativeTime(p.updatedAt)}</span>
@@ -303,7 +328,9 @@ function ProjectRow({ project: p, onHover }: { project: ProjectSummary; onHover:
               </span>
             )}
             {p.shortDescription && (
-              <span className="hidden truncate @3xl/pane:inline">· {p.shortDescription}</span>
+              <span className="hidden min-w-0 truncate @3xl/pane:block">
+                · {p.shortDescription}
+              </span>
             )}
           </div>
         </div>
@@ -319,7 +346,9 @@ function NewProjectDialog({ owners, onClose }: { owners: ProjectOwner[]; onClose
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [title, setTitle] = useState("");
-  const [owner, setOwner] = useState<ProjectOwner | undefined>(owners[0]);
+  // Owners may still be loading when the dialog opens.
+  const [picked, setPicked] = useState<ProjectOwner | undefined>();
+  const owner = picked ?? owners[0];
   const [start, setStart] = useState<Layout | "template">("TABLE_LAYOUT");
   const [template, setTemplate] = useState<{ id: string; title: string } | null>(null);
   const [repo, setRepo] = useState<{ id: string; nameWithOwner: string } | null>(null);
@@ -350,10 +379,15 @@ function NewProjectDialog({ owners, onClose }: { owners: ProjectOwner[]; onClose
         created = p;
         const firstView = (p as { views?: { nodes: { id: string }[] } }).views?.nodes[0];
         if (firstView && start !== "TABLE_LAYOUT" && start !== "template")
-          await api.updateView(firstView.id, {
-            layout: start,
-            name: start === "BOARD_LAYOUT" ? "Board" : "Roadmap",
-          });
+          // The project exists by now: failing here must not invite a second create.
+          await api
+            .updateView(firstView.id, {
+              layout: start,
+              name: start === "BOARD_LAYOUT" ? "Board" : "Roadmap",
+            })
+            .catch((e) =>
+              toast.error(errorText(e, "The project was created, but its view stayed a list")),
+            );
       }
       void qc.invalidateQueries({ queryKey: projectKeys.ownerProjects(owner.login) });
       onClose();
@@ -403,7 +437,12 @@ function NewProjectDialog({ owners, onClose }: { owners: ProjectOwner[]; onClose
                 selectedIds={new Set(owner ? [owner.login] : [])}
                 closeOnSelect
                 align="start"
-                onToggle={(login) => setOwner(owners.find((o) => o.login === login))}
+                onToggle={(login) => {
+                  setPicked(owners.find((o) => o.login === login));
+                  // Templates belong to one organization.
+                  setTemplate(null);
+                  if (start === "template") setStart("TABLE_LAYOUT");
+                }}
                 trigger={
                   <Button type="button" variant="outline" className="justify-between text-ui">
                     <span className="flex items-center gap-2">
@@ -483,7 +522,11 @@ function NewProjectDialog({ owners, onClose }: { owners: ProjectOwner[]; onClose
                 />
               </Field>
             )}
-            {error && <p className="text-ui text-destructive">{error}</p>}
+            {error && (
+              <p role="alert" className="text-ui text-destructive">
+                {error}
+              </p>
+            )}
           </FieldGroup>
           <DialogFooter className="mt-6">
             <Button type="button" variant="ghost" onClick={onClose}>
